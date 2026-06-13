@@ -2387,22 +2387,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "gumpla-ctl"
+version = "0.1.0"
+
+[[package]]
 name = "gumpla-engine"
 version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "chrono",
- "flate2",
- "hex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
+
+[[package]]
+name = "gumpla-server"
+version = "0.1.0"
+
+[[package]]
+name = "gumpla-taskmaster"
+version = "0.1.0"
 
 [[package]]
 name = "gumpla_capture"
