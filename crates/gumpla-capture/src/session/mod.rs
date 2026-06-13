@@ -3,7 +3,6 @@ use crate::frame::{CaptureFrame, Headers};
 use anyhow::{Result, anyhow};
 use base64::Engine;
 use dashmap::DashMap;
-use std::borrow::Cow;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -104,14 +103,14 @@ impl FlowState {
 #[derive(Debug, Clone)]
 pub struct CaptureState {
     flows: Arc<DashMap<String, FlowState>>,
-    completed_tx: mpsc::Sender<CompletedFlow>,
+    warc_tx: mpsc::Sender<CompletedFlow>,
 }
 
 impl CaptureState {
-    pub fn new(completed_tx: mpsc::Sender<CompletedFlow>) -> Self {
+    pub fn new(warc_tx: mpsc::Sender<CompletedFlow>) -> Self {
         Self {
             flows: Arc::new(DashMap::new()),
-            completed_tx,
+            warc_tx,
         }
     }
 
@@ -210,7 +209,7 @@ impl CaptureState {
 
         if should_complete {
             if let Some((_, flow)) = self.flows.remove(&key) {
-                self.completed_tx.send(flow.into_completed()).await?;
+                self.warc_tx.send(flow.into_completed()).await?;
             }
         }
 
