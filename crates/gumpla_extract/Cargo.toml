@@ -3,4 +3,26 @@ name = "gumpla_extract"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["pdf"]
+pdf = ["dep:pdf-extract", "dep:lopdf"]
+ocr = ["pdf", "dep:leptess"]
+
 [dependencies]
+anyhow = "1"
+regex = "1"
+scraper = "0.20"
+serde = { version = "1", features = ["derive"] }
+url = "2"
+sha2 = "0.10"
+hex = "0.4"
+
+pdf-extract = { version = "0.9", optional = true }
+lopdf = { version = "0.36", optional = true }
+
+leptess = { version = "0.14", optional = true }
+
+image = "0.25"
+kamadak-exif = "0.6"
+lofty = "0.22"
+symphonia = { version = "0.6", features = ["all"] }
