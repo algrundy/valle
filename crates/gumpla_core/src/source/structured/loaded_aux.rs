@@ -1,13 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use gumpla_proto::source::spec_vanilla::SourceSpec;
-
-use crate::crate_vanilla::LoadedSource;
+use crate::source::structured::{loaded::LoadedSource, spec::StructuredSourceSpec};
 
 pub async fn load_source(path: &Path) -> anyhow::Result<LoadedSource> {
     let bytes = tokio::fs::read(path).await?;
     let doc = serde_yaml::from_slice::<serde_yaml::Value>(&bytes)?;
-    let spec = serde_yaml::from_value::<SourceSpec>(doc.clone())?;
+    let spec = serde_yaml::from_value::<StructuredSourceSpec>(doc.clone())?;
 
     Ok(LoadedSource { spec, doc })
 }

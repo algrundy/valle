@@ -2,10 +2,10 @@ use std::time::Duration;
 
 use crate::server::CaptureServer;
 use crate::session::{CaptureState, CompletedFlow};
-use crate::sink::CapturedResponse;
-use crate::uploader::{self, ObjectStorageUploader};
+
+use crate::uploader::ObjectStorageUploader;
 use crate::warc::writer::{WarcWriter, WarcWriterConfig};
-use anyhow::{Result, bail};
+use anyhow::Result;
 use aws_config::BehaviorVersion;
 
 use tokio::sync::mpsc;
