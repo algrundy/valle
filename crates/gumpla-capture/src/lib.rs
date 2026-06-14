@@ -6,3 +6,4 @@ pub mod session;
 pub mod sink;
 pub mod uploader;
 pub mod warc;
+pub mod service;

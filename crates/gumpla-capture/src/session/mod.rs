@@ -26,6 +26,20 @@ pub struct CompletedFlow {
     pub response_body: BodyResult,
 }
 
+pub struct ArtifactCompleted {
+    pub source_id: String,
+    pub artifact_kind: String,
+
+    pub bucket: String,
+    pub object_key: String,
+
+    pub size_bytes: u64,
+    pub sha256: String,
+
+    pub config_hash: String,
+    pub completed_at: String,
+}
+
 #[derive(Debug)]
 struct FlowState {
     session_id: String,
