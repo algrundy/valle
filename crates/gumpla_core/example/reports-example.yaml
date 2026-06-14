@@ -1,0 +1,35 @@
+source_id: congressional_reports
+source_kind: document_corpus
+
+extraction:
+  text:
+    extractor: pdf_text_v1
+
+  entities:
+    backends:
+      - rules
+      - onnx_ner_v1
+
+  keywords:
+    dictionaries:
+      - political_actions
+      - legal_actions
+      - infrastructure_terms
+      - financial_terms
+
+  stance:
+    enabled: true
+    target_from_mentions: true
+    window_tokens: 40
+    lexicons:
+      critical:
+        - criticized
+        - accused
+        - condemned
+        - warned
+        - opposed
+      supportive:
+        - praised
+        - endorsed
+        - supported
+        - approved

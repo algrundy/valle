@@ -15,6 +15,32 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+  clickhouse:
+    image: clickhouse/clickhouse-server:latest
+    container_name: clickhouse
+    restart: unless-stopped
 
+    ports:
+      - "8123:8123" # HTTP
+      - "9000:9000" # Native protocol
+
+    environment:
+      CLICKHOUSE_DB: gumpla
+      CLICKHOUSE_USER: gumpla
+      CLICKHOUSE_PASSWORD: gumpla_dev_password
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - clickhouse_logs:/var/log/clickhouse-server
+
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
 volumes:
+  clickhouse_data:
+  clickhouse_logs:
   minio-data:

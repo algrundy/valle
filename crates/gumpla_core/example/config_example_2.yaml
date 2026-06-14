@@ -1,0 +1,37 @@
+source_id: fec_candidate_master
+source_kind: structured_dataset
+
+artifact:
+  media_type: text/csv
+  format: delimited
+  delimiter: "|"
+
+identity:
+  artifact_id_template: "artifact:fec:candidate_master:{sha256}"
+
+outputs:
+  entities:
+    - entity_type: person
+      id_template: "fec_candidate:{CAND_ID}"
+      name_from: CAND_NAME
+
+  aliases:
+    - entity_id_template: "fec_candidate:{CAND_ID}"
+      alias_from: CAND_NAME
+      alias_type: legal_or_reported_name
+
+  topics:
+    - entity_id_template: "fec_candidate:{CAND_ID}"
+      topic_id: us_federal_politician
+
+  facts:
+    - fact_type: candidacy
+      subject:
+        type: person
+        id_template: "fec_candidate:{CAND_ID}"
+      predicate: candidate_for
+      object:
+        type: office
+        id_template: "office:us_federal:{CAND_OFFICE}:{CAND_OFFICE_ST}:{CAND_OFFICE_DISTRICT}"
+      confidence: 1.0
+      evidence_ref: "row:{row_number}"

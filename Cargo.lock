@@ -1929,12 +1929,36 @@ name = "gumpla-engine"
 version = "0.1.0"
 
 [[package]]
+name = "gumpla-ner"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "blake3",
+ "chrono",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "gumpla-server"
 version = "0.1.0"
 
 [[package]]
 name = "gumpla-taskmaster"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gumpla_core",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
 
 [[package]]
 name = "gumpla_capture"
