@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::server::{ArtifactServer, CaptureServer};
-use crate::service::{ArtifactIngestConfig, ArtifactIngestService};
+use crate::service::artifact::{ArtifactIngestConfig, ArtifactIngestService};
 use crate::session::{CaptureState, CompletedFlow};
 
 use crate::uploader::ObjectStorageUploader;
@@ -40,8 +40,10 @@ impl CaptureEngine {
         let config = aws_config::load_defaults(BehaviorVersion::latest()).await;
         let client = aws_sdk_s3::Client::new(&config);
 
-        let warc_uploader = ObjectStorageUploader::new(client.clone(), self.cfg.warc_bucket.clone());
-        let artifact_uploader = ObjectStorageUploader::new(client, self.cfg.artifact_bucket.clone());
+        let warc_uploader =
+            ObjectStorageUploader::new(client.clone(), self.cfg.warc_bucket.clone());
+        let artifact_uploader =
+            ObjectStorageUploader::new(client, self.cfg.artifact_bucket.clone());
 
         let (warc_tx, warc_rx) = mpsc::channel::<CompletedFlow>(4096);
         let state = CaptureState::new(warc_tx);
@@ -73,7 +75,10 @@ impl CaptureEngine {
         let artifact_service = ArtifactIngestService::new(artifact_cfg, artifact_uploader)?;
         let recovered = artifact_service.recover_orphaned_artifacts().await?;
         if !recovered.is_empty() {
-            warn!(count=recovered.len(), "recovered orphaned artifacts on startup");
+            warn!(
+                count = recovered.len(),
+                "recovered orphaned artifacts on startup"
+            );
         }
 
         let capture_server = CaptureServer::new(self.cfg.capture_addr.clone(), state);

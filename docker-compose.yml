@@ -10,36 +10,37 @@ services:
       MINIO_ROOT_PASSWORD: gumshoe-dev-password
     volumes:
       - minio-data:/data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
+
   clickhouse:
     image: clickhouse/clickhouse-server:latest
     container_name: clickhouse
     restart: unless-stopped
-
     ports:
-      - "8123:8123" # HTTP
-      - "9000:9000" # Native protocol
-
+      - "8123:8123"
+      - "9002:9000"
     environment:
       CLICKHOUSE_DB: gumpla
       CLICKHOUSE_USER: gumpla
       CLICKHOUSE_PASSWORD: gumpla_dev_password
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
-
     volumes:
       - clickhouse_data:/var/lib/clickhouse
       - clickhouse_logs:/var/log/clickhouse-server
 
-    healthcheck:
-      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
+  gumpla-ner:
+    build:
+      context: .
+      dockerfile: Dockerfile.ner
+    container_name: gumpla-ner
+    environment:
+      GUMPLA_NER_BACKEND: onnx
+      GUMPLA_NER_MODEL_DIR: /opt/gumpla/models/bert-base-ner
+      GUMPLA_NER_MAX_LENGTH: 512
+      GUMPLA_NER_SCORE_THRESHOLD: 0.70
+    depends_on:
+      clickhouse:
+        condition: service_started
+
 volumes:
   clickhouse_data:
   clickhouse_logs:

@@ -1,7 +1,7 @@
 use crate::frame::CaptureFrame;
-use crate::service::{ArtifactIngestService, ArtifactStart};
+use crate::service::artifact::{ArtifactIngestService, ArtifactStart};
 use crate::session::CaptureState;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -203,6 +203,7 @@ where
     let mut buf = vec![0u8; len as usize];
     reader.read_exact(&mut buf).await?;
 
-    let frame = serde_json::from_slice::<CaptureFrame>(&buf).context("decode capture frame json")?;
+    let frame =
+        serde_json::from_slice::<CaptureFrame>(&buf).context("decode capture frame json")?;
     Ok(Some(frame))
 }

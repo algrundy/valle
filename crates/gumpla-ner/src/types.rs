@@ -21,39 +21,8 @@ pub struct TextSegment {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ExtractionConfig {
-    pub entity_rules: Vec<EntityRule>,
-    pub keyword_rules: Vec<KeywordRule>,
-    pub stance_rules: Vec<StanceRule>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EntityRule {
-    pub entity_type: String,
-    pub extractor: String,
-    pub pattern: String,
-    pub confidence: f32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct KeywordRule {
-    pub keyword: String,
-    pub keyword_type: String,
-    pub score: f32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StanceRule {
-    pub term: String,
-    pub polarity: SignalPolarity,
-    pub score: f32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ExtractedRows {
     pub mentions: Vec<Mention>,
-    pub keyword_hits: Vec<KeywordHit>,
-    pub document_signals: Vec<DocumentSignal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,10 +46,7 @@ pub struct Mention {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum MentionSource {
-    Regex,
     OnnxNer,
-    Gazetteer,
-    StructuredField,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,46 +92,6 @@ impl NerMention {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct KeywordHit {
-    pub keyword_hit_id: String,
-    pub artifact_id: String,
-    pub document_id: String,
-    pub keyword: String,
-    pub keyword_type: String,
-    pub score: f32,
-    pub extractor: String,
-    pub evidence_ref: String,
-    pub observed_at: DateTime<Utc>,
-    pub properties_json: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DocumentSignal {
-    pub signal_id: String,
-    pub artifact_id: String,
-    pub document_id: String,
-    pub signal_type: String,
-    pub target_entity_id: Option<String>,
-    pub target_surface_text: Option<String>,
-    pub polarity: SignalPolarity,
-    pub score: f32,
-    pub extractor: String,
-    pub evidence_ref: String,
-    pub observed_at: DateTime<Utc>,
-    pub properties_json: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SignalPolarity {
-    Critical,
-    Supportive,
-    Neutral,
-    Risk,
-    Unknown,
-}
-
 #[async_trait::async_trait]
 pub trait NerBackend {
     async fn extract_mentions(&self, segment: &TextSegment) -> Result<Vec<NerMention>>;
@@ -180,7 +106,6 @@ pub fn normalize_surface(s: &str) -> String {
 }
 
 pub fn deterministic_id(parts: &[&str]) -> String {
-    // Scaffold only: stable enough for tests, not the final ID strategy.
     let joined = parts.join("|");
     format!("gx:{}", blake3::hash(joined.as_bytes()).to_hex())
 }

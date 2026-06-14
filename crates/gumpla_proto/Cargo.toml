@@ -2,6 +2,7 @@
 name = "gumpla_proto"
 version = "0.1.0"
 edition = "2024"
+description = "vanilla crate for cross crate objects"
 
 [dependencies]
 rust_decimal = "1.42.0"

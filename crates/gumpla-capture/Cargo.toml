@@ -2,6 +2,7 @@
 name = "gumpla_capture"
 version = "0.1.0"
 edition = "2024"
+description = "capturing core to receive data from proxies"
 
 [dependencies]
 anyhow = "1"
