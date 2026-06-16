@@ -2079,12 +2079,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "gumpla-chread"
+version = "0.1.0"
+
+[[package]]
+name = "gumpla-chwrite"
+version = "0.1.0"
+
+[[package]]
+name = "gumpla-clerk"
+version = "0.1.0"
+
+[[package]]
 name = "gumpla-ctl"
 version = "0.1.0"
 
 [[package]]
 name = "gumpla-engine"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "gumpla-ner",
+ "gumpla_core",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "gumpla-extract"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "image",
+ "kamadak-exif",
+ "leptess",
+ "lofty",
+ "lopdf",
+ "pdf-extract",
+ "regex",
+ "scraper",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "symphonia",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+]
 
 [[package]]
 name = "gumpla-ner"
@@ -2102,22 +2149,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "gumpla-server"
+name = "gumpla-tweak"
 version = "0.1.0"
-
-[[package]]
-name = "gumpla-taskmaster"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "gumpla_core",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
 
 [[package]]
 name = "gumpla_capture"
@@ -2142,10 +2175,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gumpla_catalog"
-version = "0.1.0"
-
-[[package]]
 name = "gumpla_core"
 version = "0.1.0"
 dependencies = [
@@ -2160,34 +2189,6 @@ dependencies = [
  "serde_yaml",
  "tokio",
 ]
-
-[[package]]
-name = "gumpla_data"
-version = "0.1.0"
-
-[[package]]
-name = "gumpla_extract"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "hex",
- "image",
- "kamadak-exif",
- "leptess",
- "lofty",
- "lopdf",
- "pdf-extract",
- "regex",
- "scraper",
- "serde",
- "sha2 0.10.9",
- "symphonia",
- "url",
-]
-
-[[package]]
-name = "gumpla_facts"
-version = "0.1.0"
 
 [[package]]
 name = "gumpla_proto"
@@ -2211,14 +2212,6 @@ dependencies = [
  "toml",
  "tonic",
 ]
-
-[[package]]
-name = "gumpla_search"
-version = "0.1.0"
-
-[[package]]
-name = "gumpla_verify"
-version = "0.1.0"
 
 [[package]]
 name = "gumplapi"
