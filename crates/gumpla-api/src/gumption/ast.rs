@@ -95,7 +95,7 @@ pub struct TimelineOp {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct OutliersOp {
-    pub items: Vec<OpItem>
+    pub items: Vec<OpItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

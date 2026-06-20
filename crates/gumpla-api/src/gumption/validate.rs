@@ -6,6 +6,9 @@ use crate::gumption::ast::{
 };
 use crate::gumption::ast::GumptionScript;
 
+const MAX_STRING_LITERAL_LEN: usize = 8_192;
+const MAX_REGEX_LITERAL_LEN: usize = 2_048;
+
 pub fn validate_gumption(script: &GumptionScript) -> anyhow::Result<()> {
     if script.queries.is_empty() {
         anyhow::bail!("Gumption script must contain at least one query");
@@ -67,7 +70,8 @@ fn validate_filter(label: &str, filter: &Filter) -> anyhow::Result<()> {
     match (&filter.op, &filter.value) {
         (Operator::In, Expr::List(_)) => Ok(()),
         (Operator::In, _) => anyhow::bail!("{label} `in` requires a list value"),
-        (Operator::Like | Operator::Regex, Expr::String(_)) => Ok(()),
+        (Operator::Like, Expr::String(value)) => validate_search_literal(label, "~", value, MAX_STRING_LITERAL_LEN),
+        (Operator::Regex, Expr::String(value)) => validate_search_literal(label, "#", value, MAX_REGEX_LITERAL_LEN),
         (Operator::Like, _) => anyhow::bail!("{label} `~` requires a string value"),
         (Operator::Regex, _) => anyhow::bail!("{label} `#` requires a string value"),
         _ => Ok(()),
@@ -106,7 +110,8 @@ fn validate_assignments(label: &str, assignments: &[Assignment]) -> anyhow::Resu
 fn validate_expr(expr: &Expr) -> anyhow::Result<()> {
     match expr {
         Expr::Path(path) => validate_path("expression", path),
-        Expr::String(_) | Expr::Number(_) | Expr::Bool(_) | Expr::Date(_) => Ok(()),
+        Expr::String(value) => validate_string_literal(value),
+        Expr::Number(_) | Expr::Bool(_) | Expr::Date(_) => Ok(()),
         Expr::List(items) => {
             for item in items {
                 validate_expr(item)?;
@@ -124,6 +129,33 @@ fn validate_expr(expr: &Expr) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+fn validate_string_literal(value: &str) -> anyhow::Result<()> {
+    validate_search_literal("string", "literal", value, MAX_STRING_LITERAL_LEN)
+}
+
+fn validate_search_literal(
+    label: &str,
+    operator: &str,
+    value: &str,
+    max_len: usize,
+) -> anyhow::Result<()> {
+    if value.len() > max_len {
+        anyhow::bail!(
+            "{label} {operator} literal is too long: {} bytes; max is {max_len}",
+            value.len()
+        );
+    }
+
+    // This is not SQL injection protection. SQL safety comes from ClickHouse
+    // placeholders in lower.rs. This check only rejects control bytes that make
+    // logs, diagnostics, or downstream regex engines uglier than they need to be.
+    if value.chars().any(|ch| ch == '\0' || (ch.is_control() && ch != '\n' && ch != '\r' && ch != '\t')) {
+        anyhow::bail!("{label} {operator} literal contains unsupported control characters");
+    }
+
+    Ok(())
 }
 
 fn validate_path(label: &str, path: &Path) -> anyhow::Result<()> {
