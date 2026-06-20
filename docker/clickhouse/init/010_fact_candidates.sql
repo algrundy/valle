@@ -29,4 +29,5 @@ CREATE TABLE IF NOT EXISTS gumpla.fact_candidates
     properties_json String
 )
 ENGINE = MergeTree
-ORDER BY (candidate_type, subject_entity_id, predicate, confidence, fact_candidate_id);
+ORDER BY (candidate_type, subject_entity_id, predicate, confidence, fact_candidate_id)
+SETTINGS allow_nullable_key = 1;

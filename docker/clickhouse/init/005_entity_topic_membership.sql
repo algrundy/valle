@@ -15,4 +15,5 @@ CREATE TABLE IF NOT EXISTS gumpla.entity_topic_membership
     properties_json String
 )
 ENGINE = ReplacingMergeTree(observed_at)
-ORDER BY (topic_id, entity_type, entity_id, membership_id);
+ORDER BY (topic_id, entity_type, entity_id, membership_id)
+SETTINGS allow_nullable_key = 1;

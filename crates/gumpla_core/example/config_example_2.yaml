@@ -1,5 +1,6 @@
 source_id: fec_candidate_master
 source_kind: structured_dataset
+bucket: unknown
 
 artifact:
   media_type: text/csv

@@ -90,10 +90,10 @@ pub struct FactDerivationSpec {
     pub value_string: Option<FieldRef>,
 
     #[serde(default)]
-    pub value_float: Option<FieldRef>,
+    pub value_number: Option<FieldRef>,
 
     #[serde(default)]
-    pub event_time: Option<FieldRef>,
+    pub value_date: Option<FieldRef>,
 
     #[serde(default = "default_confidence")]
     pub confidence: f32,

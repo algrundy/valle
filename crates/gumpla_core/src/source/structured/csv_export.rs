@@ -4,15 +4,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
 use csv::{StringRecord, Writer};
 use serde_json::json;
 
-use crate::source::structured::{
-    mapping::{FieldRef, TemplateSpec},
-    rows::{EntityAliasRow, EntityRow, EntityTopicMembershipRow, FactRow},
-    spec::{EntityDerivationSpec, FactDerivationSpec, FactEntitySide, InputFormatSpec, StructuredSourceSpec},
+use crate::source::{
+    self,
+    structured::{
+        mapping::{FieldRef, TemplateSpec},
+        rows::{EntityAliasRow, EntityRow, EntityTopicMembershipRow, FactRow},
+        spec::{
+            EntityDerivationSpec, FactDerivationSpec, FactEntitySide, InputFormatSpec,
+            StructuredSourceSpec,
+        },
+    },
 };
 
 #[derive(Debug, Clone)]
@@ -64,6 +70,7 @@ pub fn export_structured_source_to_csv(
         }
 
         let row = row.with_context(|| format!("failed reading {}", cfg.input_path.display()))?;
+
         batch.push(row);
         report.rows_read += 1;
 
@@ -109,14 +116,15 @@ fn write_batch(
                             confidence: topic.confidence,
                             reason: format!("source:{}", spec.source_id),
                         };
-                        report.topic_memberships_written += sink.write_topic_membership(membership)? as usize;
+                        report.topic_memberships_written +=
+                            sink.write_topic_membership(membership)? as usize;
                     }
                 }
             }
         }
 
         for fact_spec in &spec.facts {
-            if let Some(fact) = derive_fact(spec, fact_spec, headers, row)? {
+            if let Some(fact) = derive_fact(spec, fact_spec, headers, row, &observed_at)? {
                 report.facts_written += sink.write_fact(fact)? as usize;
             }
         }
@@ -221,11 +229,15 @@ impl HeaderRow for EntityRow {
             "entity_id",
             "entity_type",
             "canonical_name",
+            "external_id",
             "source_id",
             "source_kind",
-            "external_id",
-            "properties_json",
+            "artifact_id",
+            "first_seen",
+            "last_seen",
             "observed_at",
+            "confidence",
+            "properties_json",
         ]
     }
 }
@@ -268,8 +280,9 @@ impl HeaderRow for FactRow {
             "object_type",
             "object_id",
             "value_string",
-            "value_float",
-            "event_time",
+            "value_number",
+            "value_date",
+            "observed_at",
             "evidence_ref",
             "confidence",
             "properties_json",
@@ -282,7 +295,11 @@ fn open_reader(spec: &StructuredSourceSpec, path: &Path) -> Result<csv::Reader<F
     builder.flexible(true);
 
     match &spec.input {
-        InputFormatSpec::Delimited { delimiter, has_headers, .. } => {
+        InputFormatSpec::Delimited {
+            delimiter,
+            has_headers,
+            ..
+        } => {
             builder.delimiter(char_to_delimiter(*delimiter)?);
             builder.has_headers(*has_headers);
         }
@@ -290,17 +307,25 @@ fn open_reader(spec: &StructuredSourceSpec, path: &Path) -> Result<csv::Reader<F
             builder.delimiter(b',');
             builder.has_headers(*has_headers);
         }
-        InputFormatSpec::Jsonl => return Err(anyhow!("jsonl structured export not implemented yet")),
+        InputFormatSpec::Jsonl => {
+            return Err(anyhow!("jsonl structured export not implemented yet"));
+        }
     }
 
     Ok(builder.from_path(path)?)
 }
 
-fn resolve_headers(spec: &StructuredSourceSpec, reader: &mut csv::Reader<File>) -> Result<StringRecord> {
+fn resolve_headers(
+    spec: &StructuredSourceSpec,
+    reader: &mut csv::Reader<File>,
+) -> Result<StringRecord> {
     match &spec.input {
-        InputFormatSpec::Delimited { has_headers: true, .. } | InputFormatSpec::Csv { has_headers: true, .. } => {
-            Ok(reader.headers()?.clone())
+        InputFormatSpec::Delimited {
+            has_headers: true, ..
         }
+        | InputFormatSpec::Csv {
+            has_headers: true, ..
+        } => Ok(reader.headers()?.clone()),
         InputFormatSpec::Delimited { columns, .. } | InputFormatSpec::Csv { columns, .. } => {
             Ok(StringRecord::from(columns.clone()))
         }
@@ -318,7 +343,7 @@ fn derive_entity(
     let entity_id = render_template(&entity.entity_id, headers, row);
     let canonical_name = field_value(&entity.canonical_name, headers, row).unwrap_or_default();
 
-    if entity_id.is_empty() || canonical_name.trim().is_empty() {
+    if entity_id.trim().is_empty() || canonical_name.trim().is_empty() {
         return Ok(None);
     }
 
@@ -327,6 +352,8 @@ fn derive_entity(
         .as_ref()
         .and_then(|field| field_value(field, headers, row))
         .unwrap_or_default();
+
+    let artifact_id = render_artifact_id(spec, headers, row);
 
     let properties_json = json!({
         "source_object_key": spec.artifact.object_key,
@@ -338,12 +365,25 @@ fn derive_entity(
         entity_id,
         entity_type: entity.entity_type.clone(),
         canonical_name,
+        external_id,
         source_id: spec.source_id.clone(),
         source_kind: spec.source_kind.clone(),
-        external_id,
-        properties_json,
+        artifact_id,
+        first_seen: observed_at.to_string(),
+        last_seen: observed_at.to_string(),
         observed_at: observed_at.to_string(),
+        confidence: "1.0".to_string(),
+        properties_json,
     }))
+}
+
+fn render_artifact_id(
+    spec: &StructuredSourceSpec,
+    headers: &StringRecord,
+    row: &StringRecord,
+) -> String {
+    let _ = (headers, row);
+    spec.artifact.object_key.clone()
 }
 
 fn derive_aliases(
@@ -379,6 +419,7 @@ fn derive_fact(
     fact: &FactDerivationSpec,
     headers: &StringRecord,
     row: &StringRecord,
+    observed_at: &str,
 ) -> Result<Option<FactRow>> {
     let subject_id = render_template(&fact.subject.entity_id, headers, row);
     let object_id = render_template(&fact.object.entity_id, headers, row);
@@ -394,24 +435,35 @@ fn derive_fact(
         .or_else(|| fact.value_string_literal.clone())
         .unwrap_or_default();
 
-    let value_float = fact
-        .value_float
+    let value_number = fact
+        .value_number
         .as_ref()
         .and_then(|field| field_value(field, headers, row))
         .unwrap_or_default();
 
-    let event_time = fact
-        .event_time
+    let value_date = fact
+        .value_date
         .as_ref()
         .and_then(|field| field_value(field, headers, row))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .to_string();
 
     let fact_id = fact
         .fact_id
         .as_ref()
         .map(|template| render_template(template, headers, row))
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| stable_fact_id(spec, fact, &subject_id, &object_id, &value_string, &value_float, &event_time));
+        .unwrap_or_else(|| {
+            stable_fact_id(
+                spec,
+                fact,
+                &subject_id,
+                &object_id,
+                &value_string,
+                &value_number,
+                &value_date,
+            )
+        });
 
     let properties_json = json!({
         "source_object_key": spec.artifact.object_key,
@@ -431,11 +483,12 @@ fn derive_fact(
         object_type: fact.object.entity_type.clone(),
         object_id,
         value_string,
-        value_float,
-        event_time,
+        value_number,
+        observed_at: observed_at.to_string(),
         evidence_ref: spec.artifact.object_key.clone(),
         confidence: fact.confidence,
         properties_json,
+        value_date,
     }))
 }
 
@@ -457,7 +510,14 @@ fn render_template(template: &TemplateSpec, headers: &StringRecord, row: &String
     for header in headers.iter() {
         let needle = format!("{{{header}}}");
         if out.contains(&needle) {
-            let value = field_value(&FieldRef { field: header.to_string() }, headers, row).unwrap_or_default();
+            let value = field_value(
+                &FieldRef {
+                    field: header.to_string(),
+                },
+                headers,
+                row,
+            )
+            .unwrap_or_default();
             out = out.replace(&needle, value.trim());
         }
     }
@@ -501,7 +561,9 @@ fn normalize_alias(value: &str) -> String {
 
 fn char_to_delimiter(c: char) -> Result<u8> {
     if c.len_utf8() != 1 {
-        return Err(anyhow!("CSV delimiter must be a single-byte ASCII character"));
+        return Err(anyhow!(
+            "CSV delimiter must be a single-byte ASCII character"
+        ));
     }
     Ok(c as u8)
 }

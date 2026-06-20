@@ -24,4 +24,5 @@ CREATE TABLE IF NOT EXISTS gumpla.mentions
     properties_json String
 )
 ENGINE = MergeTree
-ORDER BY (entity_type, normalized_text, document_id, mention_id);
+ORDER BY (entity_type, normalized_text, document_id, mention_id)
+SETTINGS allow_nullable_key = 1;

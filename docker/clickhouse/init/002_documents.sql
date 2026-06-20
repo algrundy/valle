@@ -19,4 +19,5 @@ CREATE TABLE IF NOT EXISTS gumpla.documents
     properties_json String
 )
 ENGINE = MergeTree
-ORDER BY (document_type, source_id, observed_at, document_id);
+ORDER BY (document_type, source_id, observed_at, document_id)
+SETTINGS allow_nullable_key = 1;

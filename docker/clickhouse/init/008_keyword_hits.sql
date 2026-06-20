@@ -17,4 +17,5 @@ CREATE TABLE IF NOT EXISTS gumpla.keyword_hits
     properties_json String
 )
 ENGINE = MergeTree
-ORDER BY (keyword_type, keyword, score, document_id, keyword_hit_id);
+ORDER BY (keyword_type, keyword, score, document_id, keyword_hit_id)
+SETTINGS allow_nullable_key = 1;

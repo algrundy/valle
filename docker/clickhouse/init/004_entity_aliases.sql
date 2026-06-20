@@ -16,4 +16,5 @@ CREATE TABLE IF NOT EXISTS gumpla.entity_aliases
     properties_json String
 )
 ENGINE = ReplacingMergeTree(observed_at)
-ORDER BY (entity_type, normalized_alias, entity_id, alias_id);
+ORDER BY (entity_type, normalized_alias, entity_id, alias_id)
+SETTINGS allow_nullable_key = 1;

@@ -19,4 +19,5 @@ CREATE TABLE IF NOT EXISTS gumpla.document_signals
     properties_json String
 )
 ENGINE = MergeTree
-ORDER BY (signal_type, target_entity_id, polarity, score, document_id, signal_id);
+ORDER BY (signal_type, target_entity_id, polarity, score, document_id, signal_id)
+SETTINGS allow_nullable_key = 1;

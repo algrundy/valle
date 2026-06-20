@@ -127,6 +127,7 @@ impl ArtifactIngestService {
                     object_key,
                     path,
                     content_type,
+                    
                     None,
                 )
                 .await?;

@@ -17,4 +17,5 @@ CREATE TABLE IF NOT EXISTS gumpla.task_runs
     properties_json String
 )
 ENGINE = MergeTree
-ORDER BY (task_type, task_status, started_at, task_run_id);
+ORDER BY (task_type, task_status, started_at, task_run_id)
+SETTINGS allow_nullable_key = 1;

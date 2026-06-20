@@ -17,4 +17,5 @@ CREATE TABLE IF NOT EXISTS gumpla.artifacts
     properties_json String
 )
 ENGINE = MergeTree
-ORDER BY (artifact_type, source_id, observed_at, artifact_id);
+ORDER BY (artifact_type, source_id, observed_at, artifact_id)
+SETTINGS allow_nullable_key = 1;
