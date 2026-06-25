@@ -12,14 +12,13 @@ pub struct EntityRow {
     pub entity_id: String,
     pub entity_type: String,
     pub canonical_name: String,
+    pub artifact_id: String,
     pub source_kind: String,
     pub source_id: String,
-    pub source_entity_id: Option<String>,
+    pub external_id: Option<String>,
     pub confidence: f32,
     #[serde(with = "clickhouse::serde::time::datetime64::millis")]
-    pub first_seen: OffsetDateTime,
-    #[serde(with = "clickhouse::serde::time::datetime64::millis")]
-    pub last_seen: OffsetDateTime,
+    pub observed_at: OffsetDateTime,
     pub properties_json: String,
 }
 
@@ -85,12 +84,12 @@ impl TryFrom<CsvRecord> for EntityRow {
             entity_id: required(&row, "entity_id")?,
             entity_type: required(&row, "entity_type")?,
             canonical_name: required(&row, "canonical_name")?,
+            artifact_id: required(&row, "artifact_id")?,
             source_kind: required(&row, "source_kind")?,
             source_id: required(&row, "source_id")?,
-            source_entity_id: optional_string(&row, "source_entity_id"),
+            external_id: optional_string(&row, "external_id"),
             confidence: optional_f32(&row, "confidence")?.unwrap_or(1.0),
-            first_seen: required_datetime(&row, "first_seen")?,
-            last_seen: required_datetime(&row, "last_seen")?,
+            observed_at: required_datetime(&row, "observed_at")?,
             properties_json: properties_json(&row),
         })
     }
@@ -224,19 +223,29 @@ fn properties_json(row: &CsvRecord) -> String {
 }
 
 fn parse_datetime(value: &str) -> anyhow::Result<OffsetDateTime> {
+    // existing Rfc3339
     if let Ok(dt) = OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339) {
         return Ok(dt);
     }
 
-    // Accept ClickHouse-ish strings emitted by ad-hoc tools.
+    // existing ClickHouse-ish
     let full = format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
     if let Ok(dt) = PrimitiveDateTime::parse(value, &full) {
         return Ok(dt.assume_utc());
     }
 
-    // Accept date-only fields and treat them as midnight UTC.
+    // existing date-only
     let date_only = format_description!("[year]-[month]-[day]");
     if let Ok(date) = time::Date::parse(value, &date_only) {
+        return Ok(date.midnight().assume_utc());
+    }
+
+    // FEC MMDDYYYY format
+    if value.len() == 8 && value.chars().all(|c| c.is_ascii_digit()) {
+        let month: u8 = value[0..2].parse()?;
+        let day: u8 = value[2..4].parse()?;
+        let year: i32 = value[4..8].parse()?;
+        let date = time::Date::from_calendar_date(year, time::Month::try_from(month)?, day)?;
         return Ok(date.midnight().assume_utc());
     }
 

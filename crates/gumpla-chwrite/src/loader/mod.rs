@@ -106,11 +106,25 @@ where
     for record in reader.records() {
         let record =
             record.with_context(|| format!("failed to read CSV record: {}", path.display()))?;
-        let mapped = headers
+
+        let mapped: HashMap<_, _> = headers
             .iter()
             .zip(record.iter())
-            .map(|(key, value)| (key.to_string(), value.to_string()))
-            .collect::<HashMap<_, _>>();
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+
+        // skip repeated header rows — check one known column
+        if mapped
+            .get("entity_id")
+            .map(|v| v == "entity_id")
+            .unwrap_or(false)
+            || mapped
+                .get("fact_id")
+                .map(|v| v == "fact_id")
+                .unwrap_or(false)
+        {
+            continue;
+        }
 
         rows.push(T::try_from(mapped)?);
 

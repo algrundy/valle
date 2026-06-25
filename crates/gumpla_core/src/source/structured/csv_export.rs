@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     path::{Path, PathBuf},
 };
@@ -9,15 +9,12 @@ use chrono::Utc;
 use csv::{StringRecord, Writer};
 use serde_json::json;
 
-use crate::source::{
-    self,
-    structured::{
-        mapping::{FieldRef, TemplateSpec},
-        rows::{EntityAliasRow, EntityRow, EntityTopicMembershipRow, FactRow},
-        spec::{
-            EntityDerivationSpec, FactDerivationSpec, FactEntitySide, InputFormatSpec,
-            StructuredSourceSpec,
-        },
+use crate::source::structured::{
+    mapping::{FieldRef, TemplateSpec},
+    rows::{EntityAliasRow, EntityRow, EntityTopicMembershipRow, FactRow},
+    spec::{
+        EntityDerivationSpec, FactDerivationSpec, FactEntitySide, InputFormatSpec, LookupSpec,
+        StructuredSourceSpec,
     },
 };
 
@@ -39,6 +36,31 @@ pub struct StructuredCsvExportReport {
     pub facts_written: usize,
 }
 
+#[derive(Debug, Clone, Default)]
+struct DerivationContext {
+    lookups: HashMap<String, LookupTable>,
+}
+
+impl DerivationContext {
+    fn lookup_value(&self, table: &str, key: &str, value_field: &str) -> Option<String> {
+        self.lookups.get(table)?.value(key, value_field)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LookupTable {
+    headers: StringRecord,
+    rows_by_key: HashMap<String, StringRecord>,
+}
+
+impl LookupTable {
+    fn value(&self, key: &str, value_field: &str) -> Option<String> {
+        let row = self.rows_by_key.get(key.trim())?;
+        let index = self.headers.iter().position(|h| h == value_field)?;
+        row.get(index).map(str::trim).map(str::to_string)
+    }
+}
+
 /// Stream a configured structured source into Gumpla-normalized CSV files.
 ///
 /// This intentionally mirrors the old neoteric broad export shape:
@@ -51,8 +73,11 @@ pub fn export_structured_source_to_csv(
     cfg: StructuredCsvExportConfig,
 ) -> Result<StructuredCsvExportReport> {
     let mut sink = StructuredCsvSink::new(&cfg.output_dir)?;
-    let mut reader = open_reader(spec, &cfg.input_path)?;
-    let headers = resolve_headers(spec, &mut reader)?;
+    let ctx = DerivationContext {
+        lookups: load_lookup_tables(spec, &cfg.input_path)?,
+    };
+    let mut reader = open_reader(&spec.input, &cfg.input_path)?;
+    let headers = resolve_headers(&spec.input, &mut reader)?;
 
     let mut report = StructuredCsvExportReport {
         source_id: spec.source_id.clone(),
@@ -75,13 +100,13 @@ pub fn export_structured_source_to_csv(
         report.rows_read += 1;
 
         if batch.len() >= batch_size {
-            write_batch(spec, &headers, &batch, &mut sink, &mut report)?;
+            write_batch(spec, &ctx, &headers, &batch, &mut sink, &mut report)?;
             batch.clear();
         }
     }
 
     if !batch.is_empty() {
-        write_batch(spec, &headers, &batch, &mut sink, &mut report)?;
+        write_batch(spec, &ctx, &headers, &batch, &mut sink, &mut report)?;
     }
 
     sink.flush()?;
@@ -90,6 +115,7 @@ pub fn export_structured_source_to_csv(
 
 fn write_batch(
     spec: &StructuredSourceSpec,
+    ctx: &DerivationContext,
     headers: &StringRecord,
     rows: &[StringRecord],
     sink: &mut StructuredCsvSink,
@@ -99,10 +125,11 @@ fn write_batch(
         let observed_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
         for entity_spec in &spec.entities {
-            if let Some(entity) = derive_entity(spec, entity_spec, headers, row, &observed_at)? {
+            if let Some(entity) = derive_entity(spec, ctx, entity_spec, headers, row, &observed_at)?
+            {
                 report.entities_written += sink.write_entity(entity)? as usize;
 
-                for alias in derive_aliases(spec, entity_spec, headers, row)? {
+                for alias in derive_aliases(spec, ctx, entity_spec, headers, row)? {
                     report.aliases_written += sink.write_alias(alias)? as usize;
                 }
 
@@ -124,13 +151,70 @@ fn write_batch(
         }
 
         for fact_spec in &spec.facts {
-            if let Some(fact) = derive_fact(spec, fact_spec, headers, row, &observed_at)? {
+            if let Some(fact) = derive_fact(spec, ctx, fact_spec, headers, row, &observed_at)? {
                 report.facts_written += sink.write_fact(fact)? as usize;
             }
         }
     }
 
     Ok(())
+}
+
+fn load_lookup_tables(
+    spec: &StructuredSourceSpec,
+    primary_input_path: &Path,
+) -> Result<HashMap<String, LookupTable>> {
+    let mut out = HashMap::new();
+
+    for (name, lookup) in &spec.lookups {
+        let path = resolve_lookup_path(primary_input_path, &lookup.file);
+        let table = load_lookup_table(lookup, &path)
+            .with_context(|| format!("failed loading lookup `{}` from {}", name, path.display()))?;
+        out.insert(name.clone(), table);
+    }
+
+    Ok(out)
+}
+
+fn resolve_lookup_path(primary_input_path: &Path, lookup_file: &str) -> PathBuf {
+    let path = PathBuf::from(lookup_file);
+    if path.is_absolute() {
+        return path;
+    }
+
+    primary_input_path
+        .parent()
+        .map(|parent| parent.join(path.clone()))
+        .unwrap_or(path)
+}
+
+fn load_lookup_table(spec: &LookupSpec, path: &Path) -> Result<LookupTable> {
+    let input = spec.input_format();
+    let mut reader = open_reader(&input, path)?;
+    let headers = resolve_headers(&input, &mut reader)?;
+    let key_index = headers
+        .iter()
+        .position(|h| h == spec.key.as_str())
+        .ok_or_else(|| anyhow!("lookup key `{}` is not present in columns", spec.key))?;
+
+    let mut rows_by_key = HashMap::new();
+
+    for row in reader.records() {
+        let row = row.with_context(|| format!("failed reading lookup {}", path.display()))?;
+        let Some(key) = row.get(key_index).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let key = key.to_string();
+
+        // First row wins. That keeps duplicate lookup keys deterministic for a
+        // stable input order and avoids accidental churn from later duplicates.
+        rows_by_key.entry(key).or_insert(row);
+    }
+
+    Ok(LookupTable {
+        headers,
+        rows_by_key,
+    })
 }
 
 struct StructuredCsvSink {
@@ -152,16 +236,23 @@ impl StructuredCsvSink {
         }
         fs::create_dir_all(out_dir)?;
 
-        let mut entity_writer = Writer::from_path(out_dir.join("entities.csv"))?;
+        let make_writer = |name: &str| -> Result<Writer<File>> {
+            let file = File::create(out_dir.join(name))?;
+            Ok(csv::WriterBuilder::new()
+                .has_headers(false)
+                .from_writer(file))
+        };
+
+        let mut entity_writer = make_writer("entities.csv")?;
         entity_writer.write_record(EntityRow::header())?;
 
-        let mut alias_writer = Writer::from_path(out_dir.join("entity_aliases.csv"))?;
+        let mut alias_writer = make_writer("entity_aliases.csv")?;
         alias_writer.write_record(EntityAliasRow::header())?;
 
-        let mut topic_writer = Writer::from_path(out_dir.join("entity_topic_memberships.csv"))?;
+        let mut topic_writer = make_writer("entity_topic_memberships.csv")?;
         topic_writer.write_record(EntityTopicMembershipRow::header())?;
 
-        let mut fact_writer = Writer::from_path(out_dir.join("facts.csv"))?;
+        let mut fact_writer = make_writer("facts.csv")?;
         fact_writer.write_record(FactRow::header())?;
 
         Ok(Self {
@@ -233,8 +324,6 @@ impl HeaderRow for EntityRow {
             "source_id",
             "source_kind",
             "artifact_id",
-            "first_seen",
-            "last_seen",
             "observed_at",
             "confidence",
             "properties_json",
@@ -290,11 +379,11 @@ impl HeaderRow for FactRow {
     }
 }
 
-fn open_reader(spec: &StructuredSourceSpec, path: &Path) -> Result<csv::Reader<File>> {
+fn open_reader(input: &InputFormatSpec, path: &Path) -> Result<csv::Reader<File>> {
     let mut builder = csv::ReaderBuilder::new();
     builder.flexible(true);
 
-    match &spec.input {
+    match input {
         InputFormatSpec::Delimited {
             delimiter,
             has_headers,
@@ -316,10 +405,10 @@ fn open_reader(spec: &StructuredSourceSpec, path: &Path) -> Result<csv::Reader<F
 }
 
 fn resolve_headers(
-    spec: &StructuredSourceSpec,
+    input: &InputFormatSpec,
     reader: &mut csv::Reader<File>,
 ) -> Result<StringRecord> {
-    match &spec.input {
+    match input {
         InputFormatSpec::Delimited {
             has_headers: true, ..
         }
@@ -335,13 +424,14 @@ fn resolve_headers(
 
 fn derive_entity(
     spec: &StructuredSourceSpec,
+    ctx: &DerivationContext,
     entity: &EntityDerivationSpec,
     headers: &StringRecord,
     row: &StringRecord,
     observed_at: &str,
 ) -> Result<Option<EntityRow>> {
     let entity_id = render_template(&entity.entity_id, headers, row);
-    let canonical_name = field_value(&entity.canonical_name, headers, row).unwrap_or_default();
+    let canonical_name = field_value(&entity.canonical_name, headers, row, ctx).unwrap_or_default();
 
     if entity_id.trim().is_empty() || canonical_name.trim().is_empty() {
         return Ok(None);
@@ -350,7 +440,7 @@ fn derive_entity(
     let external_id = entity
         .external_id
         .as_ref()
-        .and_then(|field| field_value(field, headers, row))
+        .and_then(|field| field_value(field, headers, row, ctx))
         .unwrap_or_default();
 
     let artifact_id = render_artifact_id(spec, headers, row);
@@ -369,8 +459,6 @@ fn derive_entity(
         source_id: spec.source_id.clone(),
         source_kind: spec.source_kind.clone(),
         artifact_id,
-        first_seen: observed_at.to_string(),
-        last_seen: observed_at.to_string(),
         observed_at: observed_at.to_string(),
         confidence: "1.0".to_string(),
         properties_json,
@@ -388,6 +476,7 @@ fn render_artifact_id(
 
 fn derive_aliases(
     spec: &StructuredSourceSpec,
+    ctx: &DerivationContext,
     entity: &EntityDerivationSpec,
     headers: &StringRecord,
     row: &StringRecord,
@@ -396,7 +485,7 @@ fn derive_aliases(
     let mut out = Vec::new();
 
     for alias_ref in &entity.aliases {
-        if let Some(alias) = field_value(alias_ref, headers, row) {
+        if let Some(alias) = field_value(alias_ref, headers, row, ctx) {
             let alias = alias.trim().to_string();
             if alias.is_empty() {
                 continue;
@@ -416,6 +505,7 @@ fn derive_aliases(
 
 fn derive_fact(
     spec: &StructuredSourceSpec,
+    ctx: &DerivationContext,
     fact: &FactDerivationSpec,
     headers: &StringRecord,
     row: &StringRecord,
@@ -431,20 +521,20 @@ fn derive_fact(
     let value_string = fact
         .value_string
         .as_ref()
-        .and_then(|field| field_value(field, headers, row))
+        .and_then(|field| field_value(field, headers, row, ctx))
         .or_else(|| fact.value_string_literal.clone())
         .unwrap_or_default();
 
     let value_number = fact
         .value_number
         .as_ref()
-        .and_then(|field| field_value(field, headers, row))
+        .and_then(|field| field_value(field, headers, row, ctx))
         .unwrap_or_default();
 
     let value_date = fact
         .value_date
         .as_ref()
-        .and_then(|field| field_value(field, headers, row))
+        .and_then(|field| field_value(field, headers, row, ctx))
         .unwrap_or_default()
         .to_string();
 
@@ -467,8 +557,8 @@ fn derive_fact(
 
     let properties_json = json!({
         "source_object_key": spec.artifact.object_key,
-        "subject_label": label_value(&fact.subject, headers, row),
-        "object_label": label_value(&fact.object, headers, row),
+        "subject_label": label_value(&fact.subject, headers, row, ctx),
+        "object_label": label_value(&fact.object, headers, row, ctx),
     })
     .to_string();
 
@@ -492,15 +582,35 @@ fn derive_fact(
     }))
 }
 
-fn label_value(side: &FactEntitySide, headers: &StringRecord, row: &StringRecord) -> String {
+fn label_value(
+    side: &FactEntitySide,
+    headers: &StringRecord,
+    row: &StringRecord,
+    ctx: &DerivationContext,
+) -> String {
     side.label
         .as_ref()
-        .and_then(|field| field_value(field, headers, row))
+        .and_then(|field| field_value(field, headers, row, ctx))
         .unwrap_or_default()
 }
 
-fn field_value(field: &FieldRef, headers: &StringRecord, row: &StringRecord) -> Option<String> {
-    let index = headers.iter().position(|h| h == field.field)?;
+fn field_value(
+    field: &FieldRef,
+    headers: &StringRecord,
+    row: &StringRecord,
+    ctx: &DerivationContext,
+) -> Option<String> {
+    if let Some(local_field) = &field.field {
+        return local_field_value(local_field, headers, row);
+    }
+
+    let lookup = field.lookup.as_ref()?;
+    let key = local_field_value(&lookup.key_field, headers, row)?;
+    ctx.lookup_value(&lookup.table, &key, &lookup.value_field)
+}
+
+fn local_field_value(field: &str, headers: &StringRecord, row: &StringRecord) -> Option<String> {
+    let index = headers.iter().position(|h| h == field)?;
     row.get(index).map(str::trim).map(str::to_string)
 }
 
@@ -510,14 +620,7 @@ fn render_template(template: &TemplateSpec, headers: &StringRecord, row: &String
     for header in headers.iter() {
         let needle = format!("{{{header}}}");
         if out.contains(&needle) {
-            let value = field_value(
-                &FieldRef {
-                    field: header.to_string(),
-                },
-                headers,
-                row,
-            )
-            .unwrap_or_default();
+            let value = local_field_value(header, headers, row).unwrap_or_default();
             out = out.replace(&needle, value.trim());
         }
     }

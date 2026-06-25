@@ -8,6 +8,7 @@ pub async fn load_source(path: &Path) -> anyhow::Result<LoadedSource> {
     let spec = serde_yaml::from_value::<StructuredSourceSpec>(doc.clone())?;
 
     println!("entities spec: {}", spec.entities.len());
+    println!("lookups spec: {}", spec.lookups.len());
     println!("topics spec: {}", spec.topics.len());
     println!("facts spec: {}", spec.facts.len());
 

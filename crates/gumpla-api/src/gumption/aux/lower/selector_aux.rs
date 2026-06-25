@@ -32,13 +32,7 @@ pub fn add_entity_selector(
                         filter_to_sql_with_column(filter, &column, alias, ctx)?
                     }
                     "topic" => topic_filter_to_sql(filter, alias, ctx, options)?,
-                    "first_seen" | "first_observed_at" => filter_to_sql_with_column(
-                        filter,
-                        &format!("{alias}.observed_at"),
-                        alias,
-                        ctx,
-                    )?,
-                    "last_seen" | "last_observed_at" => filter_to_sql_with_column(
+                    "observed_at" => filter_to_sql_with_column(
                         filter,
                         &format!("{alias}.observed_at"),
                         alias,

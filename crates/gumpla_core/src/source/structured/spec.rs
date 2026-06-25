@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::source::structured::mapping::{FieldRef, TemplateSpec};
@@ -9,6 +11,14 @@ pub struct StructuredSourceSpec {
 
     pub artifact: ArtifactSpec,
     pub input: InputFormatSpec,
+
+    /// Optional side inputs used as deterministic lookup tables during CSV export.
+    ///
+    /// This is intentionally not a general join engine. Each lookup is loaded
+    /// into a key -> row map, then field specs can pull values from it using
+    /// the primary row's key field.
+    #[serde(default)]
+    pub lookups: BTreeMap<String, LookupSpec>,
 
     #[serde(default)]
     pub entities: Vec<EntityDerivationSpec>,
@@ -44,6 +54,51 @@ pub enum InputFormatSpec {
         columns: Vec<String>,
     },
     Jsonl,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LookupSpec {
+    pub file: String,
+
+    #[serde(default = "default_lookup_format")]
+    pub format: String,
+
+    #[serde(default)]
+    pub delimiter: Option<char>,
+
+    #[serde(default)]
+    pub has_headers: bool,
+
+    #[serde(default)]
+    pub columns: Vec<String>,
+
+    /// Column in the lookup file used as the map key.
+    pub key: String,
+}
+
+impl LookupSpec {
+    pub fn input_format(&self) -> InputFormatSpec {
+        match self.format.as_str() {
+            "delimited" => InputFormatSpec::Delimited {
+                delimiter: self.delimiter.unwrap_or('|'),
+                has_headers: self.has_headers,
+                columns: self.columns.clone(),
+            },
+            "csv" => InputFormatSpec::Csv {
+                has_headers: self.has_headers,
+                columns: self.columns.clone(),
+            },
+            "jsonl" => InputFormatSpec::Jsonl,
+            _ => InputFormatSpec::Csv {
+                has_headers: self.has_headers,
+                columns: self.columns.clone(),
+            },
+        }
+    }
+}
+
+fn default_lookup_format() -> String {
+    "csv".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

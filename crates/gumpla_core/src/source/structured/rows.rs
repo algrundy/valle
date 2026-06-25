@@ -9,8 +9,6 @@ pub struct EntityRow {
     pub source_id: String,
     pub source_kind: String,
     pub artifact_id: String,
-    pub first_seen: String,
-    pub last_seen: String,
     pub observed_at: String,
     pub confidence: String,
     pub properties_json: String,
