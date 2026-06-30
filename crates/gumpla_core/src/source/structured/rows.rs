@@ -46,6 +46,7 @@ pub struct FactRow {
     pub object_id: String,
     pub value_string: String,
     pub value_number: String,
+    pub value_unit: String,
     pub value_date: String,
     pub observed_at: String,
     pub evidence_ref: String,

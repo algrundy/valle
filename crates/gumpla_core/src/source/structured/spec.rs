@@ -148,6 +148,9 @@ pub struct FactDerivationSpec {
     pub value_number: Option<FieldRef>,
 
     #[serde(default)]
+    pub value_unit: Option<FieldRef>,
+
+    #[serde(default)]
     pub value_date: Option<FieldRef>,
 
     #[serde(default = "default_confidence")]

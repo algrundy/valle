@@ -371,6 +371,7 @@ impl HeaderRow for FactRow {
             "object_id",
             "value_string",
             "value_number",
+            "value_unit",
             "value_date",
             "observed_at",
             "evidence_ref",
@@ -532,6 +533,12 @@ fn derive_fact(
         .and_then(|field| field_value(field, headers, row, ctx))
         .unwrap_or_default();
 
+    let value_unit = fact
+        .value_unit
+        .as_ref()
+        .and_then(|field| field_value(field, headers, row, ctx))
+        .unwrap_or_default();
+
     let value_date = fact
         .value_date
         .as_ref()
@@ -552,6 +559,7 @@ fn derive_fact(
                 &object_id,
                 &value_string,
                 &value_number,
+                &value_unit,
                 &value_date,
             )
         });
@@ -575,6 +583,7 @@ fn derive_fact(
         object_id,
         value_string,
         value_number,
+        value_unit,
         observed_at: observed_at.to_string(),
         evidence_ref: spec.artifact.object_key.clone(),
         confidence: fact.confidence,
@@ -636,6 +645,7 @@ fn stable_fact_id(
     object_id: &str,
     value_string: &str,
     value_float: &str,
+    value_unit: &str,
     event_time: &str,
 ) -> String {
     let mut hasher = blake3::Hasher::new();
@@ -647,6 +657,7 @@ fn stable_fact_id(
         object_id,
         value_string,
         value_float,
+        value_unit,
         event_time,
     ] {
         hasher.update(part.as_bytes());

@@ -1,7 +1,6 @@
-
 use std::collections::HashMap;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
@@ -107,6 +106,7 @@ pub struct FactRow {
     pub object_id: String,
     pub value_string: Option<String>,
     pub value_number: Option<f64>,
+    pub value_unit: Option<String>,
     #[serde(with = "clickhouse::serde::chrono::datetime64::millis::option")]
     pub value_date: Option<DateTime<Utc>>,
     pub confidence: f32,
@@ -197,6 +197,7 @@ impl TryFrom<CsvRecord> for FactRow {
             object_id: required(&row, "object_id")?,
             value_string: optional_string(&row, "value_string"),
             value_number: optional_f64(&row, "value_number")?,
+            value_unit: optional_string(&row, "value_unit"),
             value_date: optional_datetime(&row, "value_date")?,
             confidence: optional_f32(&row, "confidence")?.unwrap_or(1.0),
             source_kind: required(&row, "source_kind")?,
@@ -262,7 +263,6 @@ fn optional_f64(row: &CsvRecord, key: &str) -> anyhow::Result<Option<f64>> {
 //     let value = required(row, key)?;
 //     parse_datetime(&value).with_context(|| format!("invalid DateTime64 value in `{key}`: {value}"))
 // }
-
 
 fn normalize_datetime64(row: &CsvRecord, key: &str) -> Result<DateTime<Utc>> {
     let value = required(row, key)?;

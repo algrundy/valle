@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS gumpla.facts
 
     value_string Nullable(String),
     value_number Nullable(Float64),
+    value_unit Nullable(String),
     value_date Nullable(DateTime64(3)),
 
     confidence Float32,
