@@ -19,3 +19,7 @@ Third, it scores and surfaces rather than dumps. The output isn't raw data — i
 The investigative journalism angle proves the architecture. The managed service monetizes it. And the confidence scoring layer is the thing that makes the managed service worth paying for rather than just running your own ClickHouse instance against public downloads.
 
 Worth writing this down somewhere more permanent than a chat window.
+
+
+So the real product insight is: Gumpla doesn't clean data, it contextualizes it. The confidence score isn't "this fact is correct," it's "this fact is well-supported by context." High confidence means multiple sources agree, the value is statistically plausible, dimensional qualifiers are clean, and the entity is well-resolved across the graph. Low confidence means one or more of those is missing — and that's not a reason to exclude the fact, it's a reason to investigate further.
+That's actually a better story for the managed service too. You're not selling clean data — you're selling contextual intelligence on inherently messy public data. The messiness is a feature of the problem domain, not a bug in your platform.
