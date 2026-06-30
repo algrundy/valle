@@ -10,7 +10,7 @@ use tracing::info;
 
 use crate::{
     config::ClickHouseWriteConfig,
-    rows::{CsvRecord, EntityRow, EntityTopicMembershipRow, FactRow},
+    rows::{CsvRecord, EntityRow, EntityTopicMembershipRow, FactRow, InsertDebug},
 };
 
 #[derive(Debug, Clone, Default)]
@@ -88,7 +88,7 @@ async fn load_csv<T>(
     batch_size: usize,
 ) -> anyhow::Result<u64>
 where
-    T: Row + Serialize + TryFrom<CsvRecord, Error = anyhow::Error>,
+    T: Row + Serialize + TryFrom<CsvRecord, Error = anyhow::Error> + std::fmt::Debug + InsertDebug,
 {
     info!(table, path = %path.display(), "loading structured CSV into ClickHouse");
 
@@ -143,24 +143,49 @@ where
 
 async fn write_batch<T>(client: &Client, table: &str, rows: &mut Vec<T>) -> anyhow::Result<u64>
 where
-    T: Row + Serialize,
+    T: Row + Serialize + std::fmt::Debug + InsertDebug,
 {
     let count = rows.len() as u64;
     let mut insert = client
         .insert(table)
         .with_context(|| format!("failed to create ClickHouse insert for `{table}`"))?;
 
-    for row in rows.iter() {
-        insert
-            .write(row)
-            .await
-            .with_context(|| format!("failed to write row into `{table}`"))?;
+    for (idx, row) in rows.iter().enumerate() {
+        insert.write(row).await.with_context(|| {
+            format!(
+                "failed to write row {} into `{}`: {:?}",
+                idx + 1,
+                table,
+                row
+            )
+        })?;
     }
 
-    insert
-        .end()
-        .await
-        .with_context(|| format!("failed to commit ClickHouse insert into `{table}`"))?;
+    insert.end().await.with_context(|| {
+        let clickhouse_row = 1356usize;
+        let idx = clickhouse_row.saturating_sub(1);
+
+        let start = idx.saturating_sub(3);
+        let end = (idx + 4).min(rows.len());
+
+        let mut msg = format!(
+            "failed to commit ClickHouse insert into `{table}`. batch_len={}. rows_{}..{}:\n",
+            rows.len(),
+            start + 1,
+            end,
+        );
+
+        for i in start..end {
+            msg.push_str(&format!(
+                "\n--- batch row {} ---\n{}\n{:#?}\n",
+                i + 1,
+                rows[i].insert_debug(),
+                rows[i],
+            ));
+        }
+
+        msg
+    })?;
 
     rows.clear();
     Ok(count)

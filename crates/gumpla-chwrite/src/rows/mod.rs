@@ -1,9 +1,10 @@
+
 use std::collections::HashMap;
 
-use anyhow::{Context, anyhow};
+use anyhow::{anyhow, Context, Result};
+use chrono::{DateTime, Utc};
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
-use time::{OffsetDateTime, PrimitiveDateTime, macros::format_description};
 
 pub type CsvRecord = HashMap<String, String>;
 
@@ -17,9 +18,45 @@ pub struct EntityRow {
     pub source_id: String,
     pub external_id: Option<String>,
     pub confidence: f32,
-    #[serde(with = "clickhouse::serde::time::datetime64::millis")]
-    pub observed_at: OffsetDateTime,
+    #[serde(with = "clickhouse::serde::chrono::datetime64::millis")]
+    pub observed_at: chrono::DateTime<chrono::Utc>,
     pub properties_json: String,
+}
+
+impl InsertDebug for EntityRow {
+    fn insert_debug(&self) -> String {
+        format!(
+            "\
+entity_id_len={}
+entity_type_len={}
+canonical_name_len={}
+artifact_id_len={}
+source_kind_len={}
+source_id_len={}
+external_id_len={:?}
+properties_json_len={}
+observed_at={}
+confidence={}
+entity_id={:?}
+canonical_name={:?}",
+            self.entity_id.as_bytes().len(),
+            self.entity_type.as_bytes().len(),
+            self.canonical_name.as_bytes().len(),
+            self.artifact_id.as_bytes().len(),
+            self.source_kind.as_bytes().len(),
+            self.source_id.as_bytes().len(),
+            self.external_id.as_ref().map(|s| s.as_bytes().len()),
+            self.properties_json.as_bytes().len(),
+            self.observed_at,
+            self.confidence,
+            self.entity_id,
+            self.canonical_name,
+        )
+    }
+}
+
+pub trait InsertDebug {
+    fn insert_debug(&self) -> String;
 }
 
 // #[derive(Debug, Clone, Row, Serialize, Deserialize)]
@@ -48,9 +85,15 @@ pub struct EntityTopicMembershipRow {
     pub confidence: f32,
     pub source_kind: String,
     pub source_id: String,
-    #[serde(with = "clickhouse::serde::time::datetime64::millis")]
-    pub observed_at: OffsetDateTime,
+    #[serde(with = "clickhouse::serde::chrono::datetime64::millis")]
+    pub observed_at: DateTime<Utc>,
     pub properties_json: String,
+}
+
+impl InsertDebug for EntityTopicMembershipRow {
+    fn insert_debug(&self) -> String {
+        "nuttin".to_string()
+    }
 }
 
 #[derive(Debug, Clone, Row, Serialize, Deserialize)]
@@ -64,16 +107,22 @@ pub struct FactRow {
     pub object_id: String,
     pub value_string: Option<String>,
     pub value_number: Option<f64>,
-    #[serde(with = "clickhouse::serde::time::datetime64::millis::option")]
-    pub value_date: Option<OffsetDateTime>,
+    #[serde(with = "clickhouse::serde::chrono::datetime64::millis::option")]
+    pub value_date: Option<DateTime<Utc>>,
     pub confidence: f32,
     pub source_kind: String,
     pub source_id: String,
     pub artifact_id: String,
     pub evidence_ref: String,
-    #[serde(with = "clickhouse::serde::time::datetime64::millis")]
-    pub observed_at: OffsetDateTime,
+    #[serde(with = "clickhouse::serde::chrono::datetime64::millis")]
+    pub observed_at: chrono::DateTime<chrono::Utc>,
     pub properties_json: String,
+}
+
+impl InsertDebug for FactRow {
+    fn insert_debug(&self) -> String {
+        "nuttin".to_string()
+    }
 }
 
 impl TryFrom<CsvRecord> for EntityRow {
@@ -89,7 +138,7 @@ impl TryFrom<CsvRecord> for EntityRow {
             source_id: required(&row, "source_id")?,
             external_id: optional_string(&row, "external_id"),
             confidence: optional_f32(&row, "confidence")?.unwrap_or(1.0),
-            observed_at: required_datetime(&row, "observed_at")?,
+            observed_at: normalize_datetime64(&row, "observed_at")?,
             properties_json: properties_json(&row),
         })
     }
@@ -128,7 +177,7 @@ impl TryFrom<CsvRecord> for EntityTopicMembershipRow {
             confidence: optional_f32(&row, "confidence")?.unwrap_or(1.0),
             source_kind: required(&row, "source_kind")?,
             source_id: required(&row, "source_id")?,
-            observed_at: required_datetime(&row, "observed_at")?,
+            observed_at: normalize_datetime64(&row, "observed_at")?,
             properties_json: properties_json(&row),
         })
     }
@@ -154,7 +203,7 @@ impl TryFrom<CsvRecord> for FactRow {
             source_id: required(&row, "source_id")?,
             artifact_id: required_or_default(&row, "artifact_id"),
             evidence_ref: required_or_default(&row, "evidence_ref"),
-            observed_at: required_datetime(&row, "observed_at")?,
+            observed_at: normalize_datetime64(&row, "observed_at")?,
             properties_json: properties_json(&row),
         })
     }
@@ -172,6 +221,10 @@ fn required(row: &CsvRecord, key: &str) -> anyhow::Result<String> {
     }
 
     Ok(value)
+}
+
+fn format_clickhouse_datetime64(dt: chrono::DateTime<chrono::Utc>) -> String {
+    dt.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
 }
 
 fn required_or_default(row: &CsvRecord, key: &str) -> String {
@@ -205,49 +258,70 @@ fn optional_f64(row: &CsvRecord, key: &str) -> anyhow::Result<Option<f64>> {
         .transpose()
 }
 
-fn required_datetime(row: &CsvRecord, key: &str) -> anyhow::Result<OffsetDateTime> {
+// fn required_datetime(row: &CsvRecord, key: &str) -> anyhow::Result<DateTime<Utc>> {
+//     let value = required(row, key)?;
+//     parse_datetime(&value).with_context(|| format!("invalid DateTime64 value in `{key}`: {value}"))
+// }
+
+
+fn normalize_datetime64(row: &CsvRecord, key: &str) -> Result<DateTime<Utc>> {
     let value = required(row, key)?;
-    parse_datetime(&value).with_context(|| format!("invalid DateTime64 value in `{key}`: {value}"))
+    parse_datetime_value(&value)
+        .with_context(|| format!("invalid DateTime64 value in `{key}`: {value}"))
 }
 
-fn optional_datetime(row: &CsvRecord, key: &str) -> anyhow::Result<Option<OffsetDateTime>> {
-    optional_string(row, key)
-        .map(|v| {
-            parse_datetime(&v).with_context(|| format!("invalid DateTime64 value in `{key}`: {v}"))
-        })
-        .transpose()
+fn optional_datetime(row: &CsvRecord, key: &str) -> Result<Option<DateTime<Utc>>> {
+    let Some(value) = optional_string(row, key) else {
+        return Ok(None);
+    };
+
+    parse_datetime_value(&value)
+        .map(Some)
+        .with_context(|| format!("invalid DateTime64 value in `{key}`: {value}"))
 }
 
 fn properties_json(row: &CsvRecord) -> String {
     optional_string(row, "properties_json").unwrap_or_else(|| "{}".to_string())
 }
 
-fn parse_datetime(value: &str) -> anyhow::Result<OffsetDateTime> {
-    // existing Rfc3339
-    if let Ok(dt) = OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339) {
-        return Ok(dt);
+fn parse_datetime_value(value: &str) -> Option<DateTime<Utc>> {
+    let value = value.trim();
+
+    if value.is_empty() {
+        return None;
     }
 
-    // existing ClickHouse-ish
-    let full = format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
-    if let Ok(dt) = PrimitiveDateTime::parse(value, &full) {
-        return Ok(dt.assume_utc());
+    // RFC3339
+    if let Ok(dt) = DateTime::parse_from_rfc3339(value) {
+        return Some(dt.with_timezone(&Utc));
     }
 
-    // existing date-only
-    let date_only = format_description!("[year]-[month]-[day]");
-    if let Ok(date) = time::Date::parse(value, &date_only) {
-        return Ok(date.midnight().assume_utc());
-    }
-
-    // FEC MMDDYYYY format
+    // YYYYMMDD
     if value.len() == 8 && value.chars().all(|c| c.is_ascii_digit()) {
-        let month: u8 = value[0..2].parse()?;
-        let day: u8 = value[2..4].parse()?;
-        let year: i32 = value[4..8].parse()?;
-        let date = time::Date::from_calendar_date(year, time::Month::try_from(month)?, day)?;
-        return Ok(date.midnight().assume_utc());
+        let date = chrono::NaiveDate::parse_from_str(value, "%Y%m%d").ok()?;
+        return Some(DateTime::<Utc>::from_naive_utc_and_offset(
+            date.and_hms_opt(0, 0, 0)?,
+            Utc,
+        ));
     }
 
-    Err(anyhow!("unsupported datetime format: {value}"))
+    // YYYY-MM-DD
+    if let Ok(date) = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        return Some(DateTime::<Utc>::from_naive_utc_and_offset(
+            date.and_hms_opt(0, 0, 0)?,
+            Utc,
+        ));
+    }
+
+    // YYYY-MM-DD HH:MM:SS
+    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S") {
+        return Some(DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc));
+    }
+
+    // YYYY-MM-DD HH:MM:SS.f
+    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f") {
+        return Some(DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc));
+    }
+
+    None
 }

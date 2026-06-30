@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
-use csv::{StringRecord, Writer};
+use csv::{QuoteStyle, StringRecord, Writer};
 use serde_json::json;
 
 use crate::source::structured::{
@@ -240,6 +240,7 @@ impl StructuredCsvSink {
             let file = File::create(out_dir.join(name))?;
             Ok(csv::WriterBuilder::new()
                 .has_headers(false)
+                .quote_style(QuoteStyle::Necessary)
                 .from_writer(file))
         };
 
@@ -381,7 +382,7 @@ impl HeaderRow for FactRow {
 
 fn open_reader(input: &InputFormatSpec, path: &Path) -> Result<csv::Reader<File>> {
     let mut builder = csv::ReaderBuilder::new();
-    builder.flexible(true);
+    builder.flexible(false);
 
     match input {
         InputFormatSpec::Delimited {

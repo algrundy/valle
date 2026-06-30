@@ -42,24 +42,23 @@ CREATE TABLE IF NOT EXISTS gumpla.documents
 ENGINE = MergeTree
 ORDER BY (document_type, source_id, observed_at, document_id)
 SETTINGS allow_nullable_key = 1;
+
 CREATE TABLE IF NOT EXISTS gumpla.entities
 (
     entity_id String,
-    entity_type LowCardinality(String),
+    entity_type String,
     canonical_name String,
     artifact_id String,
-
-    source_kind LowCardinality(String),
+    source_kind String,
     source_id String,
     external_id Nullable(String),
-
     confidence Float32,
     observed_at DateTime64(3),
-
     properties_json String
 )
 ENGINE = ReplacingMergeTree(observed_at)
 ORDER BY (entity_type, entity_id);
+
 CREATE TABLE IF NOT EXISTS gumpla.entity_aliases
 (
     alias_id String,
@@ -267,28 +266,30 @@ ORDER BY (task_type, task_status, started_at, task_run_id)
 SETTINGS allow_nullable_key = 1;
 
 CREATE TABLE IF NOT EXISTS gumpla.entity_surfaces
-  entity_id String,
-  entity_type LowCardinality(String),
+(
+    entity_id String,
+    entity_type LowCardinality(String),
 
-  canonical_name String,
-  display_name String,
+    canonical_name String,
+    display_name String,
 
-  aliases Array(String),
-  topics Array(String),
-  jurisdictions Array(String),
+    aliases Array(String),
+    topics Array(String),
+    jurisdictions Array(String),
 
-  source_ids Array(String),
-  first_seen DateTime64(3),
-  last_seen DateTime64(3),
+    source_ids Array(String),
 
-  fact_count UInt64,
-  mention_count UInt64,
+    first_seen DateTime64(3),
+    last_seen DateTime64(3),
 
-  entropy_score Nullable(Float64),
-  cooccurrence_score Nullable(Float64),
-  depth_score Nullable(Float64),
+    fact_count UInt64,
+    mention_count UInt64,
 
-  properties String
+    entropy_score Nullable(Float64),
+    cooccurrence_score Nullable(Float64),
+    depth_score Nullable(Float64),
+
+    properties String
 )
 ENGINE = MergeTree
 ORDER BY (entity_type, entity_id);
