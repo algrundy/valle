@@ -39,12 +39,15 @@ pub struct SourceDecl {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FactDecl {
     pub name: String,
+    /// Optional explicit driver source: `fact name @num { ... }`.
+    /// The driver source controls row emission for big-file fact zipping.
+    pub driver: Option<String>,
     pub rows: Vec<Row>,
 }
 
 impl FactDecl {
     pub fn named(name: impl Into<String>) -> Self {
-        Self { name: name.into(), rows: Vec::new() }
+        Self { name: name.into(), driver: None, rows: Vec::new() }
     }
 
     pub fn assignments(&self) -> impl Iterator<Item = &Assignment> {

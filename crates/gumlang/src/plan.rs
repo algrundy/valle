@@ -100,6 +100,18 @@ fn compile_fact(sources: &[SourceDecl], fact: FactDecl) -> ActionPlan {
     begin.fact = Some(fact_name.clone());
     instructions.push(begin);
 
+    if let Some(driver) = fact.driver.clone() {
+        let mut instr = PlanInstruction::op("driver");
+        instr.fact = Some(fact_name.clone());
+        instr.key = Some(driver.clone());
+        instructions.push(instr);
+
+        steps.push(Box::new(move |ctx| {
+            ctx.events.push(format!("driver @{}", driver));
+            Ok(())
+        }));
+    }
+
     let joins = fact.joins().cloned().collect::<Vec<_>>();
     for j in &joins {
         let mut instr = PlanInstruction::op("join");
@@ -187,6 +199,9 @@ fn display_value(value: &ValueExpr) -> String {
 }
 
 fn validate_fact_refs(fact: &FactDecl, aliases: &HashSet<String>) -> Result<()> {
+    if let Some(driver) = &fact.driver {
+        validate_alias(driver, aliases, &format!("@{}", driver))?;
+    }
     for a in fact.assignments() {
         for r in a.value.refs() {
             validate_alias(&r.source, aliases, &a.value.raw)?;

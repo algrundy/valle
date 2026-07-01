@@ -2516,10 +2516,15 @@ name = "gumpla-pad"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blake3",
+ "chrono",
  "clap",
  "csv",
+ "gumlang",
  "serde",
+ "serde_json",
  "serde_yaml",
+ "tempfile",
 ]
 
 [[package]]

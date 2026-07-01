@@ -3,15 +3,6 @@ use serde::Deserialize;
 use std::{collections::BTreeMap, fs, path::Path};
 
 #[derive(Debug, Deserialize)]
-pub struct PadConfig {
-    pub job: String,
-    pub base: String,
-    pub inputs: BTreeMap<String, InputConfig>,
-    pub joins: Vec<JoinConfig>,
-    pub output: OutputConfig,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct InputConfig {
     pub path: String,
 
@@ -45,13 +36,6 @@ pub struct OutputConfig {
 
 fn default_delimiter() -> String {
     "\t".to_string()
-}
-
-impl PadConfig {
-    pub fn from_path(path: impl AsRef<Path>) -> Result<Self> {
-        let text = fs::read_to_string(path)?;
-        Ok(serde_yaml::from_str(&text)?)
-    }
 }
 
 pub fn delimiter_byte(s: &str) -> u8 {

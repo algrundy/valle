@@ -20,3 +20,25 @@ Run:
 cargo test
 cargo run --example inspect
 ```
+
+## Current execution model
+
+Gumlang now treats joins as fact evidence bindings, not as enriched-dataset output.
+
+A fact can optionally declare a driver source:
+
+```gum
+fact sec_reported_measurement @num {
+    subject: company "sec_company:{sub.cik}" @sub(name)
+    object: financial_concept "sec_concept:{num.tag}:{num.version}" @tag(tlabel)
+    value_number: @num(value)
+
+    @num(adsh) == @sub(adsh)
+    @num(tag) == @tag(tag)
+    @num(version) == @tag(version)
+}
+```
+
+Execution streams the driver source, resolves joined evidence rows through `SourceProvider::lookup_source`, evaluates assignments, and emits `FactInstance` / `EntityInstance` through `FactSink`.
+
+This keeps physical file concerns in gumpla-pad while gumlang owns the semantic fact zipper.

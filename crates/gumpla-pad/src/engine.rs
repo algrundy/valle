@@ -1,8 +1,8 @@
 use crate::{
-    config::{JoinKind, PadConfig, delimiter_byte},
-    key::{Row, compound_key, record_to_row},
+    config::{delimiter_byte, JoinKind},
+    key::{compound_key, record_to_row, Row},
 };
-use anyhow::{Result, anyhow};
+use anyhow::{anyhow, Result};
 use csv::{ReaderBuilder, WriterBuilder};
 use std::collections::HashMap;
 

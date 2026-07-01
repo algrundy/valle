@@ -98,7 +98,27 @@ fn parse_fact_block(input: &str) -> Result<(FactDecl, &str)> {
         .into_result()
         .map_err(|_| anyhow!("invalid fact name `{name}`"))?;
 
-    let after_name = after_kw[name_end..].trim_start();
+    let mut after_name = after_kw[name_end..].trim_start();
+    let mut driver = None;
+
+    // Optional explicit fact driver: `fact sec_reported_measurement @num { ... }`.
+    // This is important for big-file execution because it defines which source
+    // streams candidate fact rows. Joins bind the remaining evidence.
+    if after_name.starts_with('@') {
+        let without_at = &after_name[1..];
+        let driver_end = without_at
+            .find(|c: char| c.is_whitespace() || c == '{')
+            .ok_or_else(|| anyhow!("fact `{name}` driver missing body"))?;
+        let d = without_at[..driver_end].trim();
+        ident_parser()
+            .then_ignore(end())
+            .parse(d)
+            .into_result()
+            .map_err(|_| anyhow!("invalid fact driver `{d}`"))?;
+        driver = Some(d.to_string());
+        after_name = without_at[driver_end..].trim_start();
+    }
+
     if !after_name.starts_with('{') {
         return Err(anyhow!("fact `{name}` missing `{{`"));
     }
@@ -108,6 +128,7 @@ fn parse_fact_block(input: &str) -> Result<(FactDecl, &str)> {
     let next = &after_name[close + 1..];
 
     let mut fact = FactDecl::named(name);
+    fact.driver = driver;
     for raw in body.lines() {
         let line = raw.trim();
         if line.is_empty() {

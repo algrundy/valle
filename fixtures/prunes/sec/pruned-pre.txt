@@ -1,0 +1,12 @@
+adsh	report	line	stmt	inpth	rfile	tag	version	plabel	negating
+0000002488-25-000012	3	1	IS	0	H	RevenueFromContractWithCustomerExcludingAssessedTax	us-gaap/2024	Net revenue	0
+0000002488-25-000012	3	2	IS	0	H	CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization	us-gaap/2024	Cost of sales	0
+0000002488-25-000012	3	3	IS	0	H	CostDepreciationAmortizationAndDepletion	us-gaap/2024	Cost, Depreciation, Amortization and Depletion	0
+0000002488-25-000012	3	4	IS	0	H	CostOfGoodsAndServicesSold	us-gaap/2024	Total cost of sales	0
+0000002488-25-000012	3	5	IS	0	H	GrossProfit	us-gaap/2024	Gross profit	0
+0000002488-25-000012	3	6	IS	0	H	ResearchAndDevelopmentExpense	us-gaap/2024	Research and development	0
+0000002488-25-000012	3	7	IS	0	H	SellingGeneralAndAdministrativeExpense	us-gaap/2024	Marketing, general and administrative	0
+0000002488-25-000012	3	8	IS	0	H	AmortizationOfAcquisitionRelatedIntangibles_Opex	0000002488-25-000012	Amortization of acquisition-related intangibles_Opex	0
+0000002488-25-000012	3	9	IS	0	H	RestructuringCharges	us-gaap/2024	Restructuring charges	0
+0000002488-25-000012	3	10	IS	0	H	GainLossOnLicensingAgreement	0000002488-25-000012	Licensing gain	1
+0000002488-25-000012	3	11	IS	0	H	OperatingIncomeLoss	us-gaap/2024	Operating income	0
