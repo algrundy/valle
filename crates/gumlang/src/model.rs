@@ -41,9 +41,7 @@ pub struct SourceDecl {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct FactDecl {
-    pub family: String,
-    /// Driver is inferred from fact evidence references.
-    /// Old explicit driver syntax is intentionally no longer part of preferred gumlang.
+    pub family_name: String,
     pub driver: Option<String>,
     pub rows: Vec<Row>,
 }
@@ -51,7 +49,7 @@ pub struct FactDecl {
 impl FactDecl {
     pub fn named(family: impl Into<String>) -> Self {
         Self {
-            family: family.into(),
+            family_name: family.into(),
             driver: None,
             rows: Vec::new(),
         }

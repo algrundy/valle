@@ -1,19 +1,30 @@
 pub mod executor;
+pub mod fact_csv;
+pub mod file_sources;
 pub mod messages;
+pub mod repository;
+pub mod repository_sources;
+pub mod flow;
 pub mod registry;
+pub mod run;
 pub mod structured;
+
+pub use executor::{execute_gum_with_registry, PadInstructionExecutor};
+pub use fact_csv::FactCsvSink;
+pub use file_sources::FileSourceProvider;
+pub use messages::{CaptureToPad, PadToChwrite};
+pub use repository::{ObjectRecord, PadRepository, RuleRecord, RuleSourceRecord, SourceReadyEnvelope};
+pub use repository_sources::RepositorySourceProvider;
+pub use flow::{handle_source_ready, SourceReadyReport};
+pub use registry::{MemorySourceRegistry, SourceMetadata, SourceRegistry};
+pub use run::{run_gum_file, GumRunReport};
+pub use structured::{export_structured_source_to_csv, StructuredCsvExportConfig, StructuredCsvExportReport, StructuredSourceSpec};
 
 use anyhow::Result;
 use std::path::PathBuf;
 
-pub use executor::{execute_gum_with_registry, PadInstructionExecutor};
-pub use messages::{CaptureToPad, PadToChwrite};
-pub use registry::{MemorySourceRegistry, SourceMetadata, SourceRegistry};
-pub use structured::{export_structured_source_to_csv, StructuredCsvExportConfig, StructuredCsvExportReport, StructuredSourceSpec};
-
-/// Run the collapsed structured export path and produce the chwrite handoff
-/// message. This is the non-scheduler version: capture/pad/chwrite can pass this
-/// over channels directly.
+/// Legacy structured export handoff kept temporarily while Gumlang becomes the
+/// only fact composition path.
 pub fn export_structured_and_prepare_handoff(
     spec: &StructuredSourceSpec,
     input_path: PathBuf,
@@ -30,12 +41,7 @@ pub fn export_structured_and_prepare_handoff(
         batch_id: format!("pad:{}:{}", spec.source_id, chrono::Utc::now().timestamp_millis()),
         source_id: spec.source_id.clone(),
         output_dir,
-        tables: vec![
-            "entities".to_string(),
-            "entity_aliases".to_string(),
-            "entity_topic_membership".to_string(),
-            "facts".to_string(),
-        ],
+        tables: vec!["facts".to_string()],
         observed_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     };
 

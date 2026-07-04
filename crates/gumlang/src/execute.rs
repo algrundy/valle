@@ -133,7 +133,7 @@ fn infer_driver_source(fact: &FactDecl, source_aliases: &HashSet<&str>) -> Resul
         }
         return Err(anyhow!(
             "fact `{}` declares unknown driver source `{driver}`",
-            fact.family
+            fact.family_name
         ));
     }
 
@@ -154,7 +154,12 @@ fn infer_driver_source(fact: &FactDecl, source_aliases: &HashSet<&str>) -> Resul
         .filter(|(alias, _)| source_aliases.contains(alias.as_str()))
         .max_by_key(|(_, count)| *count)
         .map(|(alias, _)| alias)
-        .ok_or_else(|| anyhow!("could not infer driver source for fact `{}`", fact.family))
+        .ok_or_else(|| {
+            anyhow!(
+                "could not infer driver source for fact `{}`",
+                fact.family_name
+            )
+        })
 }
 
 fn resolve_bindings<P: SourceProvider>(
@@ -277,7 +282,7 @@ fn build_fact_instance(fact: &FactDecl, bound: &BoundRows) -> Result<FactInstanc
         }
     }
 
-    let facthood = fact_family(&fact.family.clone());
+    let facthood = fact_family(&fact.family_name.clone());
 
     Ok(FactRecord {
         fact_family: facthood.0,
@@ -339,7 +344,6 @@ fn fact_family(fact_type: &str) -> (String, String) {
         .map(|(family, name)| (family.to_string(), name.to_string()))
         .unwrap_or(("general".to_string(), "multi".to_string()))
 }
-
 
 fn eval_props(value: &ValueExpr, bound: &BoundRows) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
@@ -713,9 +717,18 @@ mod tests {
             sink.facts[0].subject.as_ref().unwrap().entity_id,
             "sec_company:123"
         );
-        assert_eq!(sink.facts[0].props.get("qtrs").map(String::as_str), Some("1"));
-        assert_eq!(sink.facts[0].props.get("segments").map(String::as_str), Some(""));
-        assert_eq!(sink.facts[0].props.get("coreg").map(String::as_str), Some(""));
+        assert_eq!(
+            sink.facts[0].props.get("qtrs").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            sink.facts[0].props.get("segments").map(String::as_str),
+            Some("")
+        );
+        assert_eq!(
+            sink.facts[0].props.get("coreg").map(String::as_str),
+            Some("")
+        );
         assert!(!sink.facts[0].props.contains_key("props0"));
     }
 }

@@ -1,22 +1,24 @@
 # gumpla-pad
 
-Runtime worker for Gumpla fact composition.
+Thin runtime worker for Gumlang fact composition.
 
-This crate now owns the collapsed structured CSV-export path that previously
-lived under `gumpla_core/src/source/structured`, plus a thin gumlang execution
-surface.
-
-Current split:
-
-- `gumlang`: parse `.gum`, compile inspectable instruction plans, expose runtime execution hooks.
-- `gumpla-pad`: resolve sources, run gumlang plans, emit canonical CSV, send a handoff message to `gumpla-chwrite`.
-- `gumpla-chwrite`: load emitted canonical CSV into ClickHouse.
-
-No scheduler is introduced here. The intended path is channel-driven:
+Current V1 path:
 
 ```text
-gumpla-capture -> CaptureToPad -> gumpla-pad -> PadToChwrite -> gumpla-chwrite
+.gum file
+  -> gumpla-pad opens declared local sources
+  -> gumlang binds rows and emits FactRecord values
+  -> gumpla-pad writes canonical facts.csv
+  -> gumpla-chwrite loads ClickHouse
 ```
 
-Source metadata such as bucket/object key/delimiter lives outside `.gum` in a
-registry record. `.gum` stays focused on fact composition.
+The old enriched-TSV pad model is now legacy. Joins live in Gumlang because
+joins define fact semantics. Source parsing/storage metadata will later come
+from a registry; for the local runner, delimiters are inferred from extension:
+`.tsv/.txt` = tab, `.psv` = pipe, otherwise comma.
+
+Run:
+
+```bash
+cargo run -p gumpla-pad -- run-gum path/to/file.gum --out target/facts.csv
+```

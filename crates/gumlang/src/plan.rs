@@ -74,7 +74,7 @@ pub fn compile_plan(program: Program) -> Result<Vec<ActionPlan>> {
 }
 
 fn compile_fact(sources: &[SourceDecl], fact: FactDecl) -> ActionPlan {
-    let plan_id = format!("fact:{}", fact.family);
+    let plan_id = format!("fact:{}", fact.family_name);
     let requires = sources.iter().map(|s| s.alias.clone()).collect::<Vec<_>>();
 
     let mut steps: Vec<Step> = Vec::new();
@@ -95,7 +95,7 @@ fn compile_fact(sources: &[SourceDecl], fact: FactDecl) -> ActionPlan {
         }));
     }
 
-    let fact_name = fact.family.clone();
+    let fact_name = fact.family_name.clone();
     let mut begin = PlanInstruction::op("begin_fact");
     begin.fact = Some(fact_name.clone());
     instructions.push(begin);
@@ -131,7 +131,7 @@ fn compile_fact(sources: &[SourceDecl], fact: FactDecl) -> ActionPlan {
 
     for a in fact.assignments().cloned() {
         let mut instr = PlanInstruction::op("assign");
-        instr.fact = Some(fact.family.clone());
+        instr.fact = Some(fact.family_name.clone());
         instr.key = Some(a.key.clone());
         instr.value = Some(a.value.clone());
         instructions.push(instr);
@@ -146,7 +146,7 @@ fn compile_fact(sources: &[SourceDecl], fact: FactDecl) -> ActionPlan {
 
     for f in fact.flags().cloned() {
         let mut instr = PlanInstruction::op("flag");
-        instr.fact = Some(fact.family.clone());
+        instr.fact = Some(fact.family_name.clone());
         instr.flag = Some(f.clone());
         instructions.push(instr);
 
@@ -160,7 +160,7 @@ fn compile_fact(sources: &[SourceDecl], fact: FactDecl) -> ActionPlan {
 
     for g in fact.gazetteers().cloned() {
         let mut instr = PlanInstruction::op("gazetteer");
-        instr.fact = Some(fact.family.clone());
+        instr.fact = Some(fact.family_name.clone());
         instr.gazetteer = Some(g.clone());
         instructions.push(instr);
 
@@ -172,7 +172,7 @@ fn compile_fact(sources: &[SourceDecl], fact: FactDecl) -> ActionPlan {
         }));
     }
 
-    let end_name = fact.family.clone();
+    let end_name = fact.family_name.clone();
     let mut emit = PlanInstruction::op("emit_fact");
     emit.fact = Some(end_name.clone());
     instructions.push(emit);
@@ -224,12 +224,15 @@ fn validate_fact_refs(fact: &FactDecl, aliases: &HashSet<String>) -> Result<()> 
     }
     for g in fact.gazetteers() {
         if g.path.trim().is_empty() {
-            return Err(anyhow!("fact `{}` has empty gazetteer path", fact.family));
+            return Err(anyhow!(
+                "fact `{}` has empty gazetteer path",
+                fact.family_name
+            ));
         }
         if !(0.0..=1.0).contains(&g.confidence) {
             return Err(anyhow!(
                 "fact `{}` gazetteer `{}` has invalid confidence {}",
-                fact.family,
+                fact.family_name,
                 g.path,
                 g.confidence
             ));

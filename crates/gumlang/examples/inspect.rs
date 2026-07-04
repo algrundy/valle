@@ -5,7 +5,7 @@ fn main() -> anyhow::Result<()> {
         #{f1}[sec_2025q{.}_num]
         #{f2}[sec_2025q{.}_sub]
         #{f3}[sec_2025q{.}_tag]
-        ~{w1}[https://efts.sec.gov/LATEST/search-index?q={subject.cik}]
+        ~{w1}[https://efts.sec.gov/LATEST/search-index?q={cik}]
 
         fact measurement.sec_reported {
             subject:      company $f2{cik}

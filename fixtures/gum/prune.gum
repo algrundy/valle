@@ -1,33 +1,31 @@
-#{num}[../gumpla-data/sec-shit/edgar2025q{.}/num.txt]
-#{sub}[../gumpla-data/sec-shit/edgar2025q{.}/sub.txt]
-#{tag}[../gumpla-data/sec-shit/edgar2025q{.}/tag.txt]
+#{num}[../../fixtures/prunes/sec/pruned-num.txt]
+#{sub}[../../fixtures/prunes/sec/pruned-sub.txt]
+#{tag}[../../fixtures/prunes/sec/pruned-tag.txt]
 
-fact sec_reported_measurement {
-    subject:      filing "sec_filing:{sub.adsh}"
+fact measurement.sec_reported {
+    subject:      filing "sec_filing:{$sub{adsh}}" $sub{form}
     predicate:    reported
-    object:       financial_concept "sec_concept:{num.tag}:{num.version}"
+    object:       financial_concept "sec_concept:{$num{tag}}:{$num{version}}" $tag{tlabel}
 
-    value_number: @num(value)
-    value_unit:   @num(uom)
-    value_date:   @num(ddate)
+    value_number: $num{value}
+    value_unit:   $num{uom}
+    value_date:   $num{ddate}
 
-    props:        [@num(qtrs), @num(segments), @num(coreg), @tag(tlabel), @tag(doc)]
-    provenance:   [@num, @sub, @tag]
+    props:        [$num{qtrs}, $num{segments}, $num{coreg}, $tag{tlabel}, $tag{doc}]
+    provenance:   [$num, $sub, $tag]
 
-    @num(adsh)     == @sub(adsh)
-    @num(tag)      == @tag(tag)
-    @num(version)  == @tag(version)
+    $num{adsh}    == $sub{adsh}
+    $num{tag}     == $tag{tag}
+    $num{version} == $tag{version}
 
     flag -> value_number ^[0-9]{12,}
     flag -> segments !empty
 }
 
-fact sec_filing {
-    subject:    company "sec_company:{sub.cik}"
+fact relation.sec_filing {
+    subject:    company "sec_company:{$sub{cik}}" $sub{name}
     predicate:  filed
-    object:     filing "sec_filing:{sub.adsh}"
-    value_date: @sub(filed)
-    provenance: [@sub]
-
-    @num(adsh) == @sub(adsh)
+    object:     filing "sec_filing:{$sub{adsh}}" $sub{form}
+    value_date: $sub{filed}
+    provenance: [$sub]
 }

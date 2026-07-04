@@ -1,0 +1,12 @@
+fact_id,family,name,subject_type,subject_id,subject_name,predicate,object_type,object_id,object_name,value_string,value_number,value_unit,value_date,confidence,provenance_json,props_json,flags_json
+a223ee9633572dc75e6395fad6933a819dee966b334dd8ae37297c8329b6e2c2,relation,sec_filing,company,sec_company:15615,MASTEC INC,filed,filing,sec_filing:0000015615-25-000021,10-K,,,,20250228,1,"[""sub""]",{},[]
+82d86beff294689296dcae4510ba9e7142bb6d6a83511145058b4e117a507ba1,relation,sec_filing,company,sec_company:16058,CACI INTERNATIONAL INC /DE/,filed,filing,sec_filing:0000016058-25-000032,10-Q,,,,20250128,1,"[""sub""]",{},[]
+d55f26dad07253ce4242e6ac3392055c6f708cbb20be7a212a0e98a52294bc13,relation,sec_filing,company,sec_company:16732,CAMPBELL'S CO,filed,filing,sec_filing:0000016732-25-000026,10-Q,,,,20250305,1,"[""sub""]",{},[]
+37f59702da70df67b88130561948bc040aafbb5390eb784c196098bf138e8d3f,relation,sec_filing,company,sec_company:16868,CANADIAN NATIONAL RAILWAY CO,filed,filing,sec_filing:0000016868-25-000011,6-K,,,,20250204,1,"[""sub""]",{},[]
+43754ef4cf5576aae69bb9b7d06989f7f0c9a0a67c70e3c201a2a0667de1ff93,relation,sec_filing,company,sec_company:16875,CANADIAN PACIFIC KANSAS CITY LTD/CN,filed,filing,sec_filing:0000016875-25-000008,10-K,,,,20250227,1,"[""sub""]",{},[]
+cdfc6ad2349d04054552687f4a0513b4df0dbdc550610e6a618cc23b1ad5bffd,relation,sec_filing,company,sec_company:16918,"CONSTELLATION BRANDS, INC.",filed,filing,sec_filing:0000016918-25-000004,10-Q,,,,20250110,1,"[""sub""]",{},[]
+afc9bc145ee855089a53a690822764323011ded431d61a34745a29b2a0fe4306,relation,sec_filing,company,sec_company:17313,CAPITAL SOUTHWEST CORP,filed,filing,sec_filing:0000017313-25-000012,10-Q,,,,20250204,1,"[""sub""]",{},[]
+34654c9100877058b540c6596adcd2fa0529ed8be62dc363f1d9fee6d459bc2c,relation,sec_filing,company,sec_company:17843,CARPENTER TECHNOLOGY CORP,filed,filing,sec_filing:0000017843-25-000003,10-Q,,,,20250130,1,"[""sub""]",{},[]
+9a769531ab35d7983399d69a86caf1d022ccba9dbc4744046a0aa1915d5392cc,relation,sec_filing,company,sec_company:18230,CATERPILLAR INC,filed,filing,sec_filing:0000018230-25-000008,10-K,,,,20250214,1,"[""sub""]",{},[]
+d1c35267a368f19e85418dc102370a90643f7615f41ebf3f7833a4d61a5cb8e4,relation,sec_filing,company,sec_company:31791,"REVVITY, INC.",filed,filing,sec_filing:0000031791-25-000009,10-K,,,,20250225,1,"[""sub""]",{},[]
+eac2e25026b7b195b18a2b40182073282bebea403dc54b214c754fa225c62a59,relation,sec_filing,company,sec_company:32604,EMERSON ELECTRIC CO,filed,filing,sec_filing:0000032604-25-000012,10-Q,,,,20250205,1,"[""sub""]",{},[]
