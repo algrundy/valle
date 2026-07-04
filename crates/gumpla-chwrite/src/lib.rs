@@ -3,4 +3,4 @@ pub mod loader;
 pub mod rows;
 
 pub use config::ClickHouseWriteConfig;
-pub use loader::{LoadReport, load_structured_csv_dir};
+pub use loader::{ensure_fact_ledger_table, load_fact_csv, load_fact_dir, LoadReport};

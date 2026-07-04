@@ -2432,7 +2432,6 @@ dependencies = [
  "clap",
  "clickhouse",
  "csv",
- "gumpla_core",
  "serde",
  "serde_json",
  "time",

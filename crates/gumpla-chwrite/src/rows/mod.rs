@@ -1,185 +1,64 @@
 use std::collections::HashMap;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 
 pub type CsvRecord = HashMap<String, String>;
 
-#[derive(Debug, Clone, Row, Serialize, Deserialize)]
-pub struct EntityRow {
-    pub entity_id: String,
-    pub entity_type: String,
-    pub canonical_name: String,
-    pub artifact_id: String,
-    pub source_kind: String,
-    pub source_id: String,
-    pub external_id: Option<String>,
-    pub confidence: f32,
-    #[serde(with = "clickhouse::serde::chrono::datetime64::millis")]
-    pub observed_at: chrono::DateTime<chrono::Utc>,
-    pub properties_json: String,
-}
-
-impl InsertDebug for EntityRow {
-    fn insert_debug(&self) -> String {
-        format!(
-            "\
-entity_id_len={}
-entity_type_len={}
-canonical_name_len={}
-artifact_id_len={}
-source_kind_len={}
-source_id_len={}
-external_id_len={:?}
-properties_json_len={}
-observed_at={}
-confidence={}
-entity_id={:?}
-canonical_name={:?}",
-            self.entity_id.as_bytes().len(),
-            self.entity_type.as_bytes().len(),
-            self.canonical_name.as_bytes().len(),
-            self.artifact_id.as_bytes().len(),
-            self.source_kind.as_bytes().len(),
-            self.source_id.as_bytes().len(),
-            self.external_id.as_ref().map(|s| s.as_bytes().len()),
-            self.properties_json.as_bytes().len(),
-            self.observed_at,
-            self.confidence,
-            self.entity_id,
-            self.canonical_name,
-        )
-    }
-}
-
 pub trait InsertDebug {
     fn insert_debug(&self) -> String;
-}
-
-// #[derive(Debug, Clone, Row, Serialize, Deserialize)]
-// pub struct EntityAliasRow {
-//     pub alias_id: String,
-//     pub entity_id: String,
-//     pub entity_type: String,
-//     pub alias: String,
-//     pub normalized_alias: String,
-//     pub alias_type: String,
-//     pub source_kind: String,
-//     pub source_id: String,
-//     pub confidence: f32,
-//     #[serde(with = "clickhouse::serde::time::datetime64::millis")]
-//     pub observed_at: OffsetDateTime,
-//     pub properties_json: String,
-// }
-
-#[derive(Debug, Clone, Row, Serialize, Deserialize)]
-pub struct EntityTopicMembershipRow {
-    pub membership_id: String,
-    pub entity_id: String,
-    pub entity_type: String,
-    pub topic_id: String,
-    pub topic_type: String,
-    pub confidence: f32,
-    pub source_kind: String,
-    pub source_id: String,
-    #[serde(with = "clickhouse::serde::chrono::datetime64::millis")]
-    pub observed_at: DateTime<Utc>,
-    pub properties_json: String,
-}
-
-impl InsertDebug for EntityTopicMembershipRow {
-    fn insert_debug(&self) -> String {
-        "nuttin".to_string()
-    }
 }
 
 #[derive(Debug, Clone, Row, Serialize, Deserialize)]
 pub struct FactRow {
     pub fact_id: String,
-    pub fact_type: String,
+
+    pub family: String,
+    pub name: String,
+
     pub subject_type: String,
     pub subject_id: String,
+    pub subject_name: Option<String>,
+
     pub predicate: String,
-    pub object_type: String,
-    pub object_id: String,
+
+    pub object_type: Option<String>,
+    pub object_id: Option<String>,
+    pub object_name: Option<String>,
+
     pub value_string: Option<String>,
     pub value_number: Option<f64>,
     pub value_unit: Option<String>,
     #[serde(with = "clickhouse::serde::chrono::datetime64::millis::option")]
     pub value_date: Option<DateTime<Utc>>,
+
     pub confidence: f32,
-    pub source_kind: String,
-    pub source_id: String,
-    pub artifact_id: String,
-    pub evidence_ref: String,
+
+    pub provenance_json: String,
+    pub props_json: String,
+    pub flags_json: String,
+
     #[serde(with = "clickhouse::serde::chrono::datetime64::millis")]
-    pub observed_at: chrono::DateTime<chrono::Utc>,
-    pub properties_json: String,
+    pub observed_at: DateTime<Utc>,
 }
 
 impl InsertDebug for FactRow {
     fn insert_debug(&self) -> String {
-        "nuttin".to_string()
-    }
-}
-
-impl TryFrom<CsvRecord> for EntityRow {
-    type Error = anyhow::Error;
-
-    fn try_from(row: CsvRecord) -> anyhow::Result<Self> {
-        Ok(Self {
-            entity_id: required(&row, "entity_id")?,
-            entity_type: required(&row, "entity_type")?,
-            canonical_name: required(&row, "canonical_name")?,
-            artifact_id: required(&row, "artifact_id")?,
-            source_kind: required(&row, "source_kind")?,
-            source_id: required(&row, "source_id")?,
-            external_id: optional_string(&row, "external_id"),
-            confidence: optional_f32(&row, "confidence")?.unwrap_or(1.0),
-            observed_at: normalize_datetime64(&row, "observed_at")?,
-            properties_json: properties_json(&row),
-        })
-    }
-}
-
-// impl TryFrom<CsvRecord> for EntityAliasRow {
-//     type Error = anyhow::Error;
-
-//     fn try_from(row: CsvRecord) -> anyhow::Result<Self> {
-//         Ok(Self {
-//             alias_id: required(&row, "alias_id")?,
-//             entity_id: required(&row, "entity_id")?,
-//             entity_type: required(&row, "entity_type")?,
-//             alias: required(&row, "alias")?,
-//             normalized_alias: required(&row, "normalized_alias")?,
-//             alias_type: required(&row, "alias_type")?,
-//             source_kind: required(&row, "source_kind")?,
-//             source_id: required(&row, "source_id")?,
-//             confidence: optional_f32(&row, "confidence")?.unwrap_or(1.0),
-//             observed_at: required_datetime(&row, "observed_at")?,
-//             properties_json: properties_json(&row),
-//         })
-//     }
-// }
-
-impl TryFrom<CsvRecord> for EntityTopicMembershipRow {
-    type Error = anyhow::Error;
-
-    fn try_from(row: CsvRecord) -> anyhow::Result<Self> {
-        Ok(Self {
-            membership_id: required(&row, "membership_id")?,
-            entity_id: required(&row, "entity_id")?,
-            entity_type: required(&row, "entity_type")?,
-            topic_id: required(&row, "topic_id")?,
-            topic_type: required(&row, "topic_type")?,
-            confidence: optional_f32(&row, "confidence")?.unwrap_or(1.0),
-            source_kind: required(&row, "source_kind")?,
-            source_id: required(&row, "source_id")?,
-            observed_at: normalize_datetime64(&row, "observed_at")?,
-            properties_json: properties_json(&row),
-        })
+        format!(
+            "fact_id={} family={} name={} subject={}:{} predicate={} object={:?}:{:?} value_number={:?} value_date={:?}",
+            self.fact_id,
+            self.family,
+            self.name,
+            self.subject_type,
+            self.subject_id,
+            self.predicate,
+            self.object_type,
+            self.object_id,
+            self.value_number,
+            self.value_date,
+        )
     }
 }
 
@@ -187,25 +66,37 @@ impl TryFrom<CsvRecord> for FactRow {
     type Error = anyhow::Error;
 
     fn try_from(row: CsvRecord) -> anyhow::Result<Self> {
+        let observed_at = optional_datetime(&row, "observed_at")?.unwrap_or_else(Utc::now);
+
         Ok(Self {
             fact_id: required(&row, "fact_id")?,
-            fact_type: required(&row, "fact_type")?,
+
+            family: required(&row, "family")?,
+            name: required(&row, "name")?,
+
             subject_type: required(&row, "subject_type")?,
             subject_id: required(&row, "subject_id")?,
+            subject_name: optional_string(&row, "subject_name"),
+
             predicate: required(&row, "predicate")?,
-            object_type: required(&row, "object_type")?,
-            object_id: required(&row, "object_id")?,
+
+            object_type: optional_string(&row, "object_type"),
+            object_id: optional_string(&row, "object_id"),
+            object_name: optional_string(&row, "object_name"),
+
             value_string: optional_string(&row, "value_string"),
             value_number: optional_f64(&row, "value_number")?,
             value_unit: optional_string(&row, "value_unit"),
             value_date: optional_datetime(&row, "value_date")?,
+
             confidence: optional_f32(&row, "confidence")?.unwrap_or(1.0),
-            source_kind: required(&row, "source_kind")?,
-            source_id: required(&row, "source_id")?,
-            artifact_id: required_or_default(&row, "artifact_id"),
-            evidence_ref: required_or_default(&row, "evidence_ref"),
-            observed_at: normalize_datetime64(&row, "observed_at")?,
-            properties_json: properties_json(&row),
+
+            provenance_json: optional_string(&row, "provenance_json")
+                .unwrap_or_else(|| "[]".to_string()),
+            props_json: optional_string(&row, "props_json").unwrap_or_else(|| "{}".to_string()),
+            flags_json: optional_string(&row, "flags_json").unwrap_or_else(|| "[]".to_string()),
+
+            observed_at,
         })
     }
 }
@@ -222,16 +113,6 @@ fn required(row: &CsvRecord, key: &str) -> anyhow::Result<String> {
     }
 
     Ok(value)
-}
-
-fn format_clickhouse_datetime64(dt: chrono::DateTime<chrono::Utc>) -> String {
-    dt.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
-}
-
-fn required_or_default(row: &CsvRecord, key: &str) -> String {
-    row.get(key)
-        .map(|v| v.trim().to_string())
-        .unwrap_or_default()
 }
 
 fn optional_string(row: &CsvRecord, key: &str) -> Option<String> {
@@ -259,17 +140,6 @@ fn optional_f64(row: &CsvRecord, key: &str) -> anyhow::Result<Option<f64>> {
         .transpose()
 }
 
-// fn required_datetime(row: &CsvRecord, key: &str) -> anyhow::Result<DateTime<Utc>> {
-//     let value = required(row, key)?;
-//     parse_datetime(&value).with_context(|| format!("invalid DateTime64 value in `{key}`: {value}"))
-// }
-
-fn normalize_datetime64(row: &CsvRecord, key: &str) -> Result<DateTime<Utc>> {
-    let value = required(row, key)?;
-    parse_datetime_value(&value)
-        .with_context(|| format!("invalid DateTime64 value in `{key}`: {value}"))
-}
-
 fn optional_datetime(row: &CsvRecord, key: &str) -> Result<Option<DateTime<Utc>>> {
     let Some(value) = optional_string(row, key) else {
         return Ok(None);
@@ -277,11 +147,7 @@ fn optional_datetime(row: &CsvRecord, key: &str) -> Result<Option<DateTime<Utc>>
 
     parse_datetime_value(&value)
         .map(Some)
-        .with_context(|| format!("invalid DateTime64 value in `{key}`: {value}"))
-}
-
-fn properties_json(row: &CsvRecord) -> String {
-    optional_string(row, "properties_json").unwrap_or_else(|| "{}".to_string())
+        .ok_or_else(|| anyhow!("invalid DateTime64 value in `{key}`: {value}"))
 }
 
 fn parse_datetime_value(value: &str) -> Option<DateTime<Utc>> {
@@ -291,12 +157,10 @@ fn parse_datetime_value(value: &str) -> Option<DateTime<Utc>> {
         return None;
     }
 
-    // RFC3339
     if let Ok(dt) = DateTime::parse_from_rfc3339(value) {
         return Some(dt.with_timezone(&Utc));
     }
 
-    // YYYYMMDD
     if value.len() == 8 && value.chars().all(|c| c.is_ascii_digit()) {
         let date = chrono::NaiveDate::parse_from_str(value, "%Y%m%d").ok()?;
         return Some(DateTime::<Utc>::from_naive_utc_and_offset(
@@ -305,7 +169,6 @@ fn parse_datetime_value(value: &str) -> Option<DateTime<Utc>> {
         ));
     }
 
-    // YYYY-MM-DD
     if let Ok(date) = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d") {
         return Some(DateTime::<Utc>::from_naive_utc_and_offset(
             date.and_hms_opt(0, 0, 0)?,
@@ -313,15 +176,46 @@ fn parse_datetime_value(value: &str) -> Option<DateTime<Utc>> {
         ));
     }
 
-    // YYYY-MM-DD HH:MM:SS
     if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S") {
         return Some(DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc));
     }
 
-    // YYYY-MM-DD HH:MM:SS.f
     if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f") {
         return Some(DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc));
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_fact_ledger_row_without_observed_at() {
+        let row = CsvRecord::from([
+            ("fact_id".into(), "abc".into()),
+            ("family".into(), "measurement".into()),
+            ("name".into(), "sec_reported".into()),
+            ("subject_type".into(), "company".into()),
+            ("subject_id".into(), "sec_company:123".into()),
+            ("subject_name".into(), "MDB".into()),
+            ("predicate".into(), "reported".into()),
+            ("object_type".into(), "financial_concept".into()),
+            ("object_id".into(), "sec_concept:Assets:v1".into()),
+            ("object_name".into(), "Assets".into()),
+            ("value_number".into(), "42".into()),
+            ("value_date".into(), "20250331".into()),
+            ("confidence".into(), "1".into()),
+            ("provenance_json".into(), r#"["num"]"#.into()),
+            ("props_json".into(), r#"{"qtrs":"1"}"#.into()),
+            ("flags_json".into(), "[]".into()),
+        ]);
+
+        let parsed = FactRow::try_from(row).unwrap();
+        assert_eq!(parsed.family, "measurement");
+        assert_eq!(parsed.name, "sec_reported");
+        assert_eq!(parsed.value_number, Some(42.0));
+        assert!(parsed.observed_at.timestamp() > 0);
+    }
 }

@@ -22,25 +22,11 @@ CREATE TABLE IF NOT EXISTS gumpla.facts
 
     confidence Float32,
 
-    artifact_id Nullable(String),
-    document_id Nullable(String),
-    source_ids Array(String),
-    evidence_refs Array(String),
-
-    observed_at DateTime64(3),
-
+    provenance_json String,
     props_json String,
-    flags Array(String),
-    gazetteers Array(String)
+    flags_json String,
+
+    observed_at DateTime64(3)
 )
 ENGINE = MergeTree
-ORDER BY
-(
-    fact_family,
-    fact_type,
-    subject_type,
-    subject_id,
-    predicate,
-    observed_at,
-    fact_id
-);
+ORDER BY (family, name, subject_type, subject_id, predicate, observed_at, fact_id);
