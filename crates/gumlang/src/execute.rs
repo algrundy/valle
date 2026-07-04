@@ -23,37 +23,34 @@ pub trait SourceProvider {
 }
 
 /// Output sink lives outside gumlang.
-/// gumpla-pad implements this by writing canonical CSV rows.
+/// gumpla-pad implements this by writing the single canonical fact-ledger CSV.
 pub trait FactSink {
-    fn emit_fact(&mut self, fact: FactInstance) -> Result<()>;
-    fn emit_entity(&mut self, entity: EntityInstance) -> Result<()> {
-        let _ = entity;
-        Ok(())
-    }
+    fn emit_fact(&mut self, fact: FactRecord) -> Result<()>;
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct EntityInstance {
-    pub role: String,
+pub struct EntityRef {
     pub entity_type: String,
     pub entity_id: String,
-    pub canonical_name: Option<String>,
-    pub confidence: f32,
-    pub properties: BTreeMap<String, String>,
+    pub display: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct FactInstance {
-    pub fact_type: String,
-    pub subject: Option<EntityInstance>,
+pub struct FactRecord {
+    pub fact_family: String,
+    pub fact_name: String,
+    pub subject: Option<EntityRef>,
     pub predicate: String,
-    pub object: Option<EntityInstance>,
+    pub object: Option<EntityRef>,
     pub values: BTreeMap<String, String>,
     pub props: BTreeMap<String, String>,
     pub provenance: Vec<String>,
     pub flags: Vec<String>,
     pub confidence: f32,
 }
+
+/// Backwards-friendly alias while the rest of the workspace catches up.
+pub type FactInstance = FactRecord;
 
 /// Minimal fact-bound executor.
 ///
@@ -111,16 +108,6 @@ impl FactExecutor {
             for bound in bindings {
                 stats.bound_rows += 1;
                 let instance = build_fact_instance(fact, &bound)?;
-
-                if let Some(entity) = instance.subject.clone() {
-                    sink.emit_entity(entity)?;
-                    stats.entities_emitted += 1;
-                }
-                if let Some(entity) = instance.object.clone() {
-                    sink.emit_entity(entity)?;
-                    stats.entities_emitted += 1;
-                }
-
                 sink.emit_fact(instance)?;
                 stats.facts_emitted += 1;
             }
@@ -139,14 +126,14 @@ pub struct RunStats {
 }
 
 fn infer_driver_source(fact: &FactDecl, source_aliases: &HashSet<&str>) -> Result<String> {
-    // If parser captured `fact name @num { ... }`, prefer it.
+    // Backward compatibility: if an older parser/program provided a driver, prefer it.
     if let Some(driver) = fact.driver.as_ref() {
         if source_aliases.contains(driver.as_str()) {
             return Ok(driver.clone());
         }
         return Err(anyhow!(
             "fact `{}` declares unknown driver source `{driver}`",
-            fact.name
+            fact.family
         ));
     }
 
@@ -167,7 +154,7 @@ fn infer_driver_source(fact: &FactDecl, source_aliases: &HashSet<&str>) -> Resul
         .filter(|(alias, _)| source_aliases.contains(alias.as_str()))
         .max_by_key(|(_, count)| *count)
         .map(|(alias, _)| alias)
-        .ok_or_else(|| anyhow!("could not infer driver source for fact `{}`", fact.name))
+        .ok_or_else(|| anyhow!("could not infer driver source for fact `{}`", fact.family))
 }
 
 fn resolve_bindings<P: SourceProvider>(
@@ -260,6 +247,7 @@ fn join_satisfied(bound: &BoundRows, join: &Join) -> bool {
 fn build_fact_instance(fact: &FactDecl, bound: &BoundRows) -> Result<FactInstance> {
     let mut subject = None;
     let mut object = None;
+    let mut confidence = 1.0;
     let mut predicate = String::new();
     let mut values = BTreeMap::new();
     let mut props = BTreeMap::new();
@@ -273,11 +261,11 @@ fn build_fact_instance(fact: &FactDecl, bound: &BoundRows) -> Result<FactInstanc
             "object" => object = Some(entity_from_assignment("object", &assignment.value, bound)?),
             "predicate" => predicate = eval_value(&assignment.value, bound)?.expect("no predicate"),
             "props" | "context" => {
-                for (idx, value) in eval_array_or_single(&assignment.value, bound)?
-                    .into_iter()
-                    .enumerate()
-                {
-                    props.insert(format!("{}{}", assignment.key, idx), value);
+                props.extend(eval_props(&assignment.value, bound)?);
+            }
+            "confidence" => {
+                if let Some(v) = eval_value(&assignment.value, bound)? {
+                    confidence = v.parse::<f32>()?;
                 }
             }
             "provenance" => provenance = eval_array_or_single(&assignment.value, bound)?,
@@ -289,8 +277,11 @@ fn build_fact_instance(fact: &FactDecl, bound: &BoundRows) -> Result<FactInstanc
         }
     }
 
-    Ok(FactInstance {
-        fact_type: fact.name.clone(),
+    let facthood = fact_family(&fact.family.clone());
+
+    Ok(FactRecord {
+        fact_family: facthood.0,
+        fact_name: facthood.1,
         subject,
         predicate,
         object,
@@ -301,15 +292,11 @@ fn build_fact_instance(fact: &FactDecl, bound: &BoundRows) -> Result<FactInstanc
             .flags()
             .map(|f| format!("{} {}", f.field, f.predicate.raw))
             .collect(),
-        confidence: 1.0,
+        confidence,
     })
 }
 
-fn entity_from_assignment(
-    role: &str,
-    value: &ValueExpr,
-    bound: &BoundRows,
-) -> Result<EntityInstance> {
+fn entity_from_assignment(_role: &str, value: &ValueExpr, bound: &BoundRows) -> Result<EntityRef> {
     let raw = value.raw.trim();
     let mut parts = raw.split_whitespace();
     let entity_type = parts
@@ -321,7 +308,11 @@ fn entity_from_assignment(
 
     let entity_id = if let Some(template) = first_quoted(rest) {
         render_template(&template, bound)
-    } else if let Some(first_ref) = value.refs().into_iter().find(|r| r.sigil == '@') {
+    } else if let Some(first_ref) = value
+        .refs()
+        .into_iter()
+        .find(|r| r.sigil == '@' || r.sigil == '$')
+    {
         let resolved = eval_ref(&first_ref, bound)?.unwrap_or_default();
         format!("{}:{}", entity_type, resolved)
     } else {
@@ -331,18 +322,63 @@ fn entity_from_assignment(
     let canonical_name = value
         .refs()
         .into_iter()
-        .filter(|r| r.sigil == '@')
+        .filter(|r| r.sigil == '@' || r.sigil == '$')
         .nth(1)
         .and_then(|r| eval_ref(&r, bound).ok().flatten());
 
-    Ok(EntityInstance {
-        role: role.to_string(),
+    Ok(EntityRef {
         entity_type,
         entity_id,
-        canonical_name,
-        confidence: 1.0,
-        properties: BTreeMap::new(),
+        display: canonical_name,
     })
+}
+
+fn fact_family(fact_type: &str) -> (String, String) {
+    fact_type
+        .split_once('.')
+        .map(|(family, name)| (family.to_string(), name.to_string()))
+        .unwrap_or(("general".to_string(), "multi".to_string()))
+}
+
+
+fn eval_props(value: &ValueExpr, bound: &BoundRows) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+
+    if value.kind == "array" {
+        for (idx, item) in value.items.iter().enumerate() {
+            let key = prop_key(item).unwrap_or_else(|| format!("prop{}", idx));
+            if let Some(value) = eval_value(item, bound)? {
+                out.insert(key, value);
+            }
+        }
+        return Ok(out);
+    }
+
+    let key = prop_key(value).unwrap_or_else(|| "value".to_string());
+    if let Some(value) = eval_value(value, bound)? {
+        out.insert(key, value);
+    }
+    Ok(out)
+}
+
+fn prop_key(value: &ValueExpr) -> Option<String> {
+    // Current gumlang shorthand:
+    //   props: [$num{qtrs}, $num{segments}, $num{coreg}]
+    // lowers to:
+    //   { "qtrs": "...", "segments": "...", "coreg": "..." }
+    //
+    // For typed fields, keep the field name as the prop key as well.
+    if matches!(value.kind.as_str(), "field" | "typed") {
+        return value.field.clone();
+    }
+
+    // Source calls and classifier outputs can still be useful as props.
+    // Use their path as a stable readable key: classify.sentiment, ner.org, etc.
+    if matches!(value.kind.as_str(), "call" | "classify") && !value.path.is_empty() {
+        return Some(value.path.join("."));
+    }
+
+    None
 }
 
 fn eval_array_or_single(value: &ValueExpr, bound: &BoundRows) -> Result<Vec<String>> {
@@ -386,7 +422,7 @@ fn eval_value(value: &ValueExpr, bound: &BoundRows) -> Result<Option<String>> {
 
 fn eval_ref(reference: &RefUse, bound: &BoundRows) -> Result<Option<String>> {
     match reference.sigil {
-        '@' => {
+        '@' | '$' => {
             let Some(field_name) = reference.field.as_deref() else {
                 return Ok(Some(reference.source.clone()));
             };
@@ -405,7 +441,7 @@ fn eval_ref(reference: &RefUse, bound: &BoundRows) -> Result<Option<String>> {
 }
 
 fn render_template_like_raw(value: &ValueExpr, bound: &BoundRows) -> Result<String> {
-    // Best effort for forms like: company @sub(cik)
+    // Best effort for forms like: company "sec_company:{$sub{cik}}" $sub{name}
     // If there is a quoted template, prefer it. Otherwise replace refs in-place.
     if let Some(template) = first_quoted(&value.raw) {
         return Ok(render_template(&template, bound));
@@ -415,7 +451,13 @@ fn render_template_like_raw(value: &ValueExpr, bound: &BoundRows) -> Result<Stri
     for r in value.refs() {
         if let Some(resolved) = eval_ref(&r, bound)? {
             let needle = if let Some(field) = &r.field {
-                format!("@{}({})", r.source, field)
+                if r.sigil == '$' {
+                    format!("${}{{{}}}", r.source, field)
+                } else {
+                    format!("@{}({})", r.source, field)
+                }
+            } else if r.sigil == '$' {
+                format!("${}", r.source)
             } else {
                 format!("@{}", r.source)
             };
@@ -426,26 +468,55 @@ fn render_template_like_raw(value: &ValueExpr, bound: &BoundRows) -> Result<Stri
 }
 
 fn render_template(template: &str, bound: &BoundRows) -> String {
+    // Preferred syntax inside templates: `{$sub{cik}}`.
+    // Also supports old `{sub.cik}` templates during migration.
     let mut out = String::new();
-    let mut rest = template;
-    while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        let Some(close) = after.find('}') else {
-            out.push_str(&rest[open..]);
-            return out;
-        };
-        let key = &after[..close];
-        let resolved = key
-            .split_once('.')
-            .and_then(|(source, field_name)| {
-                bound.get(source).and_then(|row| field(row, field_name))
-            })
-            .unwrap_or("");
-        out.push_str(resolved);
-        rest = &after[close + 1..];
+    let mut i = 0usize;
+    let bytes = template.as_bytes();
+
+    while i < bytes.len() {
+        if bytes[i] == b'{' && i + 1 < bytes.len() && bytes[i + 1] == b'$' {
+            let start = i + 2;
+            let Some(open_rel) = template[start..].find('{') else {
+                out.push(bytes[i] as char);
+                i += 1;
+                continue;
+            };
+            let source = &template[start..start + open_rel];
+            let field_start = start + open_rel + 1;
+            let Some(close_inner_rel) = template[field_start..].find('}') else {
+                out.push(bytes[i] as char);
+                i += 1;
+                continue;
+            };
+            let field_name = &template[field_start..field_start + close_inner_rel];
+            let outer_close = field_start + close_inner_rel + 1;
+            if template[outer_close..].starts_with('}') {
+                if let Some(value) = bound.get(source).and_then(|row| field(row, field_name)) {
+                    out.push_str(value);
+                }
+                i = outer_close + 1;
+                continue;
+            }
+        }
+
+        if bytes[i] == b'{' {
+            if let Some(close_rel) = template[i + 1..].find('}') {
+                let key = &template[i + 1..i + 1 + close_rel];
+                if let Some((source, field_name)) = key.split_once('.') {
+                    if let Some(value) = bound.get(source).and_then(|row| field(row, field_name)) {
+                        out.push_str(value);
+                    }
+                    i = i + 1 + close_rel + 1;
+                    continue;
+                }
+            }
+        }
+
+        out.push(bytes[i] as char);
+        i += 1;
     }
-    out.push_str(rest);
+
     out
 }
 
@@ -498,12 +569,7 @@ impl InstructionExecutor for LoggingExecutor {
             "join" => instruction
                 .join
                 .as_ref()
-                .map(|j| {
-                    format!(
-                        "join @{}({}) == @{}({})",
-                        j.left.source, j.left.field, j.right.source, j.right.field
-                    )
-                })
+                .map(|j| format!("join {} == {}", j.left.raw, j.right.raw))
                 .unwrap_or_else(|| "join <missing>".to_string()),
             "assign" => format!(
                 "assign {} := {}",
@@ -567,18 +633,12 @@ mod tests {
 
     #[derive(Default)]
     struct MemorySink {
-        facts: Vec<FactInstance>,
-        entities: Vec<EntityInstance>,
+        facts: Vec<FactRecord>,
     }
 
     impl FactSink for MemorySink {
-        fn emit_fact(&mut self, fact: FactInstance) -> Result<()> {
+        fn emit_fact(&mut self, fact: FactRecord) -> Result<()> {
             self.facts.push(fact);
-            Ok(())
-        }
-
-        fn emit_entity(&mut self, entity: EntityInstance) -> Result<()> {
-            self.entities.push(entity);
             Ok(())
         }
     }
@@ -595,18 +655,18 @@ mod tests {
             #{num}[num.tsv]
             #{sub}[sub.tsv]
             #{tag}[tag.tsv]
-            fact sec_reported_measurement @num {
-                subject: company "sec_company:{sub.cik}" @sub(name)
+            fact measurement.sec_reported {
+                subject: company "sec_company:{$sub{cik}}" $sub{name}
                 predicate: reported
-                object: financial_concept "sec_concept:{num.tag}:{num.version}" @tag(tlabel)
-                value_number: @num(value)
-                value_unit: @num(uom)
-                value_date: @num(ddate)
-                props: [@num(qtrs), @num(segments), @num(coreg)]
-                provenance: [@num, @sub, @tag]
-                @num(adsh) == @sub(adsh)
-                @num(tag) == @tag(tag)
-                @num(version) == @tag(version)
+                object: financial_concept "sec_concept:{$num{tag}}:{$num{version}}" $tag{tlabel}
+                value_number: $num{value}
+                value_unit: $num{uom}
+                value_date: $num{ddate}
+                props: [$num{qtrs}, $num{segments}, $num{coreg}]
+                provenance: [$num, $sub, $tag]
+                $num{adsh} == $sub{adsh}
+                $num{tag} == $tag{tag}
+                $num{version} == $tag{version}
             }
         "#;
 
@@ -642,7 +702,8 @@ mod tests {
         let mut sink = MemorySink::default();
         let stats = FactExecutor::execute_program(&program, &mut sources, &mut sink).unwrap();
         assert_eq!(stats.facts_emitted, 1);
-        assert_eq!(sink.facts[0].fact_type, "sec_reported_measurement");
+        assert_eq!(sink.facts[0].fact_family, "measurement");
+        assert_eq!(sink.facts[0].fact_name, "sec_reported");
         assert_eq!(sink.facts[0].predicate, "reported");
         assert_eq!(
             sink.facts[0].values.get("value_number").map(String::as_str),
@@ -652,5 +713,9 @@ mod tests {
             sink.facts[0].subject.as_ref().unwrap().entity_id,
             "sec_company:123"
         );
+        assert_eq!(sink.facts[0].props.get("qtrs").map(String::as_str), Some("1"));
+        assert_eq!(sink.facts[0].props.get("segments").map(String::as_str), Some(""));
+        assert_eq!(sink.facts[0].props.get("coreg").map(String::as_str), Some(""));
+        assert!(!sink.facts[0].props.contains_key("props0"));
     }
 }

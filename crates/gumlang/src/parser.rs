@@ -34,6 +34,7 @@ pub fn parse_program(input: &str) -> Result<Program> {
         return Err(anyhow!("unexpected gumlang input near: {}", preview(rest)));
     }
 
+    validate_program_sources(&program)?;
     Ok(program)
 }
 
@@ -45,6 +46,19 @@ pub fn parse_field_ref(input: &str) -> Result<FieldRef> {
     let raw = input.trim();
     let parsed = field_ref_parser().parse(raw).into_result();
     parsed.map_err(|errs| anyhow!("bad field ref `{raw}`: {}", format_errors(errs)))
+}
+
+fn validate_program_sources(program: &Program) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for source in &program.sources {
+        if source.locator.trim().is_empty() {
+            return Err(anyhow!("source `{}` has empty locator", source.alias));
+        }
+        if !seen.insert(source.alias.as_str()) {
+            return Err(anyhow!("duplicate source alias `{}`", source.alias));
+        }
+    }
+    Ok(())
 }
 
 fn parse_source_decl(input: &str) -> Result<(SourceDecl, &str)> {
@@ -92,32 +106,10 @@ fn parse_fact_block(input: &str) -> Result<(FactDecl, &str)> {
     if name.is_empty() {
         return Err(anyhow!("fact missing name"));
     }
-    ident_parser()
-        .then_ignore(end())
-        .parse(name)
-        .into_result()
-        .map_err(|_| anyhow!("invalid fact name `{name}`"))?;
+    validate_fact_name(name)?;
 
-    let mut after_name = after_kw[name_end..].trim_start();
-    let mut driver = None;
-
-    // Optional explicit fact driver: `fact sec_reported_measurement @num { ... }`.
-    // This is important for big-file execution because it defines which source
-    // streams candidate fact rows. Joins bind the remaining evidence.
-    if after_name.starts_with('@') {
-        let without_at = &after_name[1..];
-        let driver_end = without_at
-            .find(|c: char| c.is_whitespace() || c == '{')
-            .ok_or_else(|| anyhow!("fact `{name}` driver missing body"))?;
-        let d = without_at[..driver_end].trim();
-        ident_parser()
-            .then_ignore(end())
-            .parse(d)
-            .into_result()
-            .map_err(|_| anyhow!("invalid fact driver `{d}`"))?;
-        driver = Some(d.to_string());
-        after_name = without_at[driver_end..].trim_start();
-    }
+    let after_name = after_kw[name_end..].trim_start();
+    let driver = None;
 
     if !after_name.starts_with('{') {
         return Err(anyhow!("fact `{name}` missing `{{`"));
@@ -236,7 +228,7 @@ fn parse_value_inner(raw: &str) -> Result<ValueExpr> {
         return Ok(v);
     }
 
-    // Compound assignment like `company @f2(cik)`.
+    // Compound assignment like `company $f2{cik}`.
     // Keep the full raw phrase, but parse embedded refs for validation/planning.
     let refs = scan_embedded_values(raw)?;
     if !refs.is_empty() {
@@ -244,6 +236,19 @@ fn parse_value_inner(raw: &str) -> Result<ValueExpr> {
     }
 
     Ok(ValueExpr::literal(raw))
+}
+
+fn validate_fact_name(name: &str) -> Result<()> {
+    if name.is_empty() {
+        return Err(anyhow!("fact missing name"));
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
+    {
+        return Err(anyhow!("invalid fact name `{name}`"));
+    }
+    Ok(())
 }
 
 fn ident_parser<'src>() -> impl Parser<'src, &'src str, &'src str, extra::Err<Rich<'src, char>>> + Clone {
@@ -268,23 +273,52 @@ fn path_parser<'src>() -> impl Parser<'src, &'src str, Vec<String>, extra::Err<R
 }
 
 fn field_ref_parser<'src>() -> impl Parser<'src, &'src str, FieldRef, extra::Err<Rich<'src, char>>> + Clone {
-    just('@')
+    let dollar = just('$')
+        .ignore_then(ident_parser())
+        .then(ident_parser().delimited_by(just('{'), just('}')))
+        .map(|(source, field)| FieldRef::new(source, field, format!("${}{{{}}}", source, field)));
+
+    let at = just('@')
         .ignore_then(ident_parser())
         .then(ident_parser().delimited_by(just('('), just(')')))
-        .then_ignore(end())
-        .map(|(source, field)| FieldRef::new(source, field, format!("@{}({})", source, field)))
+        .map(|(source, field)| FieldRef::new(source, field, format!("@{}({})", source, field)));
+
+    dollar.or(at).then_ignore(end())
 }
 
 fn field_value_parser<'src>() -> impl Parser<'src, &'src str, ValueExpr, extra::Err<Rich<'src, char>>> + Clone {
-    just('@')
+    let dollar = just('$')
+        .ignore_then(ident_parser())
+        .then(ident_parser().delimited_by(just('{'), just('}')))
+        .map(|(source, field)| ValueExpr::field(source, field, format!("${}{{{}}}", source, field)));
+
+    let at = just('@')
         .ignore_then(ident_parser())
         .then(ident_parser().delimited_by(just('('), just(')')))
-        .then_ignore(end())
-        .map(|(source, field)| ValueExpr::field(source, field, format!("@{}({})", source, field)))
+        .map(|(source, field)| ValueExpr::field(source, field, format!("@{}({})", source, field)));
+
+    dollar.or(at).then_ignore(end())
 }
 
 fn typed_field_parser<'src>() -> impl Parser<'src, &'src str, ValueExpr, extra::Err<Rich<'src, char>>> + Clone {
-    just('@')
+    let dollar = just('$')
+        .ignore_then(ident_parser())
+        .then(
+            ident_parser()
+                .then_ignore(just(',').padded())
+                .then(string_lit_parser())
+                .delimited_by(just('{'), just('}')),
+        )
+        .map(|(source, (field, type_name))| {
+            ValueExpr::typed_field(
+                source,
+                field,
+                type_name.clone(),
+                format!("${}{{{}, \"{}\"}}", source, field, type_name),
+            )
+        });
+
+    let at = just('@')
         .ignore_then(ident_parser())
         .then(
             ident_parser()
@@ -292,7 +326,6 @@ fn typed_field_parser<'src>() -> impl Parser<'src, &'src str, ValueExpr, extra::
                 .then(string_lit_parser())
                 .delimited_by(just('('), just(')')),
         )
-        .then_ignore(end())
         .map(|(source, (field, type_name))| {
             ValueExpr::typed_field(
                 source,
@@ -300,14 +333,19 @@ fn typed_field_parser<'src>() -> impl Parser<'src, &'src str, ValueExpr, extra::
                 type_name.clone(),
                 format!("@{}({}, \"{}\")", source, field, type_name),
             )
-        })
+        });
+
+    dollar.or(at).then_ignore(end())
 }
 
 fn source_ref_parser<'src>() -> impl Parser<'src, &'src str, ValueExpr, extra::Err<Rich<'src, char>>> + Clone {
-    just('@')
+    let dollar = just('$')
         .ignore_then(ident_parser())
-        .then_ignore(end())
-        .map(|source| ValueExpr::source_ref(source, format!("@{}", source)))
+        .map(|source| ValueExpr::source_ref(source, format!("${}", source)));
+    let at = just('@')
+        .ignore_then(ident_parser())
+        .map(|source| ValueExpr::source_ref(source, format!("@{}", source)));
+    dollar.or(at).then_ignore(end())
 }
 
 fn source_call_parser<'src>() -> impl Parser<'src, &'src str, ValueExpr, extra::Err<Rich<'src, char>>> + Clone {
@@ -359,6 +397,27 @@ fn scan_embedded_values(raw: &str) -> Result<Vec<ValueExpr>> {
     let mut i = 0usize;
     while i < bytes.len() {
         let ch = bytes[i] as char;
+        if ch == '$' {
+            let Some(open_rel) = raw[i..].find('{') else {
+                // `$source` provenance references are handled when they appear as standalone values.
+                i += 1;
+                continue;
+            };
+            let open = i + open_rel;
+            let Some(close_rel) = matching_bracket(&raw[open..], '{', '}') else {
+                return Err(anyhow!("unclosed embedded value in `{raw}`"));
+            };
+            let close = open + close_rel;
+            let piece = &raw[i..=close];
+            if let Ok(v) = typed_field_parser().parse(piece).into_result() {
+                values.push(v);
+            } else if let Ok(v) = field_value_parser().parse(piece).into_result() {
+                values.push(v);
+            }
+            i = close + 1;
+            continue;
+        }
+
         if ch == '@' || ch == '~' {
             let Some(open_rel) = raw[i..].find('(') else {
                 i += 1;
@@ -487,12 +546,12 @@ mod tests {
 
     #[test]
     fn parses_meaningful_values() {
-        let field = parse_value("@f1(value)").unwrap();
+        let field = parse_value("$f1{value}").unwrap();
         assert_eq!(field.kind, "field");
         assert_eq!(field.source.as_deref(), Some("f1"));
         assert_eq!(field.field.as_deref(), Some("value"));
 
-        let typed = parse_value("@f3(tlabel, \"financial_concept\")").unwrap();
+        let typed = parse_value("$f3{tlabel, \"financial_concept\"}").unwrap();
         assert_eq!(typed.kind, "typed");
         assert_eq!(typed.type_name.as_deref(), Some("financial_concept"));
 
@@ -509,13 +568,13 @@ mod tests {
             #{f2}[sec_2025q{.}_sub]
             ~{w1}[https://efts.sec.gov/LATEST/search-index?q={subject.cik}]
 
-            fact sec_reported_measurement {
-                subject: company @f2(cik)
-                object: @f1(tag, "financial_concept")
+            fact measurement.sec_reported {
+                subject: company $f2{cik}
+                object: $f1{tag, "financial_concept"}
                 mentions: ~w1(ner.org)
                 stance: ~w1(classify.stance -> ["favorable", "critical", "neutral"])
-                provenance: [@f1, @f2]
-                @f1(adsh) == @f2(adsh)
+                provenance: [$f1, $f2]
+                $f1{adsh} == $f2{adsh}
                 flag -> value_number ^[0-9]{12,}
                 +[./gazetteers/sec_companies.txt, 0.9]
             }

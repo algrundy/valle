@@ -25,20 +25,20 @@ cargo run --example inspect
 
 Gumlang now treats joins as fact evidence bindings, not as enriched-dataset output.
 
-A fact can optionally declare a driver source:
+Facts no longer declare driver sources explicitly. Gumlang infers the driver from evidence references and joins:
 
 ```gum
-fact sec_reported_measurement @num {
-    subject: company "sec_company:{sub.cik}" @sub(name)
-    object: financial_concept "sec_concept:{num.tag}:{num.version}" @tag(tlabel)
-    value_number: @num(value)
+fact measurement.sec_reported {
+    subject: company "sec_company:{$sub{cik}}" $sub{name}
+    object: financial_concept "sec_concept:{$num{tag}}:{$num{version}}" $tag{tlabel}
+    value_number: $num{value}
 
-    @num(adsh) == @sub(adsh)
-    @num(tag) == @tag(tag)
-    @num(version) == @tag(version)
+    $num{adsh} == $sub{adsh}
+    $num{tag} == $tag{tag}
+    $num{version} == $tag{version}
 }
 ```
 
-Execution streams the driver source, resolves joined evidence rows through `SourceProvider::lookup_source`, evaluates assignments, and emits `FactInstance` / `EntityInstance` through `FactSink`.
+Execution streams the driver source, resolves joined evidence rows through `SourceProvider::lookup_source`, evaluates assignments, and emits one fact-ledger `FactRecord` through `FactSink`.
 
-This keeps physical file concerns in gumpla-pad while gumlang owns the semantic fact zipper.
+This keeps physical file concerns in gumpla-pad while gumlang owns the semantic fact zipper. Everything is emitted as a fact row; entity identity, relations, measurements, mentions, and signals are all fact families.

@@ -74,7 +74,7 @@ pub fn compile_plan(program: Program) -> Result<Vec<ActionPlan>> {
 }
 
 fn compile_fact(sources: &[SourceDecl], fact: FactDecl) -> ActionPlan {
-    let plan_id = format!("fact:{}", fact.name);
+    let plan_id = format!("fact:{}", fact.family);
     let requires = sources.iter().map(|s| s.alias.clone()).collect::<Vec<_>>();
 
     let mut steps: Vec<Step> = Vec::new();
@@ -95,7 +95,7 @@ fn compile_fact(sources: &[SourceDecl], fact: FactDecl) -> ActionPlan {
         }));
     }
 
-    let fact_name = fact.name.clone();
+    let fact_name = fact.family.clone();
     let mut begin = PlanInstruction::op("begin_fact");
     begin.fact = Some(fact_name.clone());
     instructions.push(begin);
@@ -123,55 +123,56 @@ fn compile_fact(sources: &[SourceDecl], fact: FactDecl) -> ActionPlan {
     steps.push(Box::new(move |ctx| {
         ctx.events.push(format!("begin_fact {}", fact_name));
         for j in joins {
-            ctx.events.push(format!(
-                "join @{}({}) == @{}({})",
-                j.left.source, j.left.field, j.right.source, j.right.field
-            ));
+            ctx.events
+                .push(format!("join {} == {}", j.left.raw, j.right.raw));
         }
         Ok(())
     }));
 
     for a in fact.assignments().cloned() {
         let mut instr = PlanInstruction::op("assign");
-        instr.fact = Some(fact.name.clone());
+        instr.fact = Some(fact.family.clone());
         instr.key = Some(a.key.clone());
         instr.value = Some(a.value.clone());
         instructions.push(instr);
 
         steps.push(Box::new(move |ctx| {
             // In engine: map assignment key/value into canonical fact columns or enrichment calls.
-            ctx.events.push(format!("assign {} := {}", a.key, display_value(&a.value)));
+            ctx.events
+                .push(format!("assign {} := {}", a.key, display_value(&a.value)));
             Ok(())
         }));
     }
 
     for f in fact.flags().cloned() {
         let mut instr = PlanInstruction::op("flag");
-        instr.fact = Some(fact.name.clone());
+        instr.fact = Some(fact.family.clone());
         instr.flag = Some(f.clone());
         instructions.push(instr);
 
         steps.push(Box::new(move |ctx| {
             // In engine: compile as ingest predicate / ClickHouse expression / warning producer.
-            ctx.events.push(format!("flag {} {}", f.field, f.predicate.raw));
+            ctx.events
+                .push(format!("flag {} {}", f.field, f.predicate.raw));
             Ok(())
         }));
     }
 
     for g in fact.gazetteers().cloned() {
         let mut instr = PlanInstruction::op("gazetteer");
-        instr.fact = Some(fact.name.clone());
+        instr.fact = Some(fact.family.clone());
         instr.gazetteer = Some(g.clone());
         instructions.push(instr);
 
         steps.push(Box::new(move |ctx| {
             // In engine: register gazetteer with extractor/enrichment step.
-            ctx.events.push(format!("gazetteer {} weight={}", g.path, g.confidence));
+            ctx.events
+                .push(format!("gazetteer {} weight={}", g.path, g.confidence));
             Ok(())
         }));
     }
 
-    let end_name = fact.name.clone();
+    let end_name = fact.family.clone();
     let mut emit = PlanInstruction::op("emit_fact");
     emit.fact = Some(end_name.clone());
     instructions.push(emit);
@@ -182,7 +183,12 @@ fn compile_fact(sources: &[SourceDecl], fact: FactDecl) -> ActionPlan {
         Ok(())
     }));
 
-    ActionPlan { plan_id, requires, steps, instructions }
+    ActionPlan {
+        plan_id,
+        requires,
+        steps,
+        instructions,
+    }
 }
 
 fn display_value(value: &ValueExpr) -> String {
@@ -192,7 +198,12 @@ fn display_value(value: &ValueExpr) -> String {
     match value.kind.as_str() {
         "array" => format!(
             "[{}]",
-            value.items.iter().map(display_value).collect::<Vec<_>>().join(", ")
+            value
+                .items
+                .iter()
+                .map(display_value)
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         _ => format!("{:?}", value),
     }
@@ -210,6 +221,19 @@ fn validate_fact_refs(fact: &FactDecl, aliases: &HashSet<String>) -> Result<()> 
     for j in fact.joins() {
         validate_alias(&j.left.source, aliases, &j.left.raw)?;
         validate_alias(&j.right.source, aliases, &j.right.raw)?;
+    }
+    for g in fact.gazetteers() {
+        if g.path.trim().is_empty() {
+            return Err(anyhow!("fact `{}` has empty gazetteer path", fact.family));
+        }
+        if !(0.0..=1.0).contains(&g.confidence) {
+            return Err(anyhow!(
+                "fact `{}` gazetteer `{}` has invalid confidence {}",
+                fact.family,
+                g.path,
+                g.confidence
+            ));
+        }
     }
     Ok(())
 }
@@ -231,11 +255,11 @@ mod tests {
         let src = r#"
             #{f1}[sec_2025q{.}_num]
             #{f2}[sec_2025q{.}_sub]
-            fact sec_reported_measurement {
-                subject: company @f2(cik)
-                value_number: @f1(value)
-                provenance: [@f1, @f2]
-                @f1(adsh) == @f2(adsh)
+            fact measurement.sec_reported {
+                subject: company $f2{cik}
+                value_number: $f1{value}
+                provenance: [$f1, $f2]
+                $f1{adsh} == $f2{adsh}
                 flag -> value_number ^[0-9]{12,}
             }
         "#;
@@ -245,6 +269,9 @@ mod tests {
         assert!(plan.instructions.iter().any(|i| i.op == "assign"));
         let mut ctx = RuntimeCtx::default();
         plan.run(&mut ctx).unwrap();
-        assert!(ctx.events.iter().any(|e| e == "emit_fact sec_reported_measurement"));
+        assert!(ctx
+            .events
+            .iter()
+            .any(|e| e == "emit_fact measurement.sec_reported"));
     }
 }

@@ -15,7 +15,10 @@ pub struct Program {
 
 impl Program {
     pub fn new() -> Self {
-        Self { sources: Vec::new(), facts: Vec::new() }
+        Self {
+            sources: Vec::new(),
+            facts: Vec::new(),
+        }
     }
 }
 
@@ -38,16 +41,20 @@ pub struct SourceDecl {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct FactDecl {
-    pub name: String,
-    /// Optional explicit driver source: `fact name @num { ... }`.
-    /// The driver source controls row emission for big-file fact zipping.
+    pub family: String,
+    /// Driver is inferred from fact evidence references.
+    /// Old explicit driver syntax is intentionally no longer part of preferred gumlang.
     pub driver: Option<String>,
     pub rows: Vec<Row>,
 }
 
 impl FactDecl {
-    pub fn named(name: impl Into<String>) -> Self {
-        Self { name: name.into(), driver: None, rows: Vec::new() }
+    pub fn named(family: impl Into<String>) -> Self {
+        Self {
+            family: family.into(),
+            driver: None,
+            rows: Vec::new(),
+        }
     }
 
     pub fn assignments(&self) -> impl Iterator<Item = &Assignment> {
@@ -105,15 +112,28 @@ pub struct ValueExpr {
 impl ValueExpr {
     pub fn literal(raw: impl Into<String>) -> Self {
         let raw = raw.into();
-        Self { kind: "literal".into(), raw, ..Self::default() }
+        Self {
+            kind: "literal".into(),
+            raw,
+            ..Self::default()
+        }
     }
 
     pub fn compound(raw: impl Into<String>, items: Vec<ValueExpr>) -> Self {
         let raw = raw.into();
-        Self { kind: "compound".into(), raw, items, ..Self::default() }
+        Self {
+            kind: "compound".into(),
+            raw,
+            items,
+            ..Self::default()
+        }
     }
 
-    pub fn field(source: impl Into<String>, field: impl Into<String>, raw: impl Into<String>) -> Self {
+    pub fn field(
+        source: impl Into<String>,
+        field: impl Into<String>,
+        raw: impl Into<String>,
+    ) -> Self {
         Self {
             kind: "field".into(),
             raw: raw.into(),
@@ -175,7 +195,12 @@ impl ValueExpr {
     }
 
     pub fn array(items: Vec<ValueExpr>, raw: impl Into<String>) -> Self {
-        Self { kind: "array".into(), raw: raw.into(), items, ..Self::default() }
+        Self {
+            kind: "array".into(),
+            raw: raw.into(),
+            items,
+            ..Self::default()
+        }
     }
 
     pub fn refs(&self) -> Vec<RefUse> {
@@ -186,8 +211,17 @@ impl ValueExpr {
 
     fn collect_refs(&self, out: &mut Vec<RefUse>) {
         if let Some(source) = &self.source {
+            // Preferred gumlang binding syntax is `$source{field}` / `$source`.
+            // Keep `@source(field)` readable for older files during the transition.
+            let sigil = if self.kind == "call" || self.kind == "classify" {
+                '~'
+            } else if self.raw.trim_start().starts_with('$') {
+                '$'
+            } else {
+                '@'
+            };
             out.push(RefUse {
-                sigil: if self.kind == "call" || self.kind == "classify" { '~' } else { '@' },
+                sigil,
                 source: source.clone(),
                 field: self.field.clone(),
                 path: self.path.clone(),
@@ -224,8 +258,16 @@ pub struct FieldRef {
 }
 
 impl FieldRef {
-    pub fn new(source: impl Into<String>, field: impl Into<String>, raw: impl Into<String>) -> Self {
-        Self { source: source.into(), field: field.into(), raw: raw.into() }
+    pub fn new(
+        source: impl Into<String>,
+        field: impl Into<String>,
+        raw: impl Into<String>,
+    ) -> Self {
+        Self {
+            source: source.into(),
+            field: field.into(),
+            raw: raw.into(),
+        }
     }
 }
 

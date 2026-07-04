@@ -28,13 +28,8 @@ impl SourceProvider for MemorySources {
 struct PrintSink;
 
 impl FactSink for PrintSink {
-    fn emit_fact(&mut self, fact: FactInstance) -> Result<()> {
+    fn emit_fact(&mut self, fact: FactRecord) -> Result<()> {
         println!("FACT {fact:#?}");
-        Ok(())
-    }
-
-    fn emit_entity(&mut self, entity: EntityInstance) -> Result<()> {
-        println!("ENTITY {entity:#?}");
         Ok(())
     }
 }
@@ -49,19 +44,19 @@ fn main() -> Result<()> {
         #{sub}[sub.tsv]
         #{tag}[tag.tsv]
 
-        fact sec_reported_measurement @num {
-            subject: company "sec_company:{sub.cik}" @sub(name)
+        fact measurement.sec_reported {
+            subject: company "sec_company:{$sub{cik}}" $sub{name}
             predicate: reported
-            object: financial_concept "sec_concept:{num.tag}:{num.version}" @tag(tlabel)
-            value_number: @num(value)
-            value_unit: @num(uom)
-            value_date: @num(ddate)
-            props: [@num(qtrs), @num(segments), @num(coreg)]
-            provenance: [@num, @sub, @tag]
+            object: financial_concept "sec_concept:{$num{tag}}:{$num{version}}" $tag{tlabel}
+            value_number: $num{value}
+            value_unit: $num{uom}
+            value_date: $num{ddate}
+            props: [$num{qtrs}, $num{segments}, $num{coreg}]
+            provenance: [$num, $sub, $tag]
 
-            @num(adsh) == @sub(adsh)
-            @num(tag) == @tag(tag)
-            @num(version) == @tag(version)
+            $num{adsh} == $sub{adsh}
+            $num{tag} == $tag{tag}
+            $num{version} == $tag{version}
         }
     "#;
 
