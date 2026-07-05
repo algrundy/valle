@@ -4,3 +4,10 @@ echo "NEXT: ClickHouse schema mismatch: gumpla-chwrite expects entities.artifact
 
 
 FUCK TEST
+
+
+gumlang parser:
+- support multiline arrays
+- support multiline subject/object assignments
+- support multiline source declarations? maybe no
+- improve diagnostics with line numbers

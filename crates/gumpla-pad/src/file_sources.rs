@@ -1,7 +1,10 @@
 use anyhow::{anyhow, Result};
 use csv::{ReaderBuilder, StringRecord};
 use gumlang::{Program, SourceProvider, SourceRow};
-use std::{collections::HashMap, path::{Path, PathBuf}};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 /// Thin filesystem-backed source provider for gumlang.
 ///
@@ -10,7 +13,15 @@ use std::{collections::HashMap, path::{Path, PathBuf}};
 #[derive(Debug, Clone)]
 pub struct FileSourceProvider {
     sources: HashMap<String, SourceBinding>,
+    /// Fully materialized rows by alias.
+    ///
+    /// This still is not the final streaming design, but it avoids repeatedly
+    /// rereading large files while the executor is binding facts.
     cache: HashMap<String, Vec<SourceRow>>,
+    /// Lazy lookup indexes.
+    ///
+    /// alias -> field -> field_value -> row indexes into `cache[alias]`
+    indexes: HashMap<String, HashMap<String, HashMap<String, Vec<usize>>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -41,38 +52,101 @@ impl FileSourceProvider {
         Ok(Self {
             sources,
             cache: HashMap::new(),
+            indexes: HashMap::new(),
         })
     }
 
-    fn load_alias(&mut self, alias: &str) -> Result<Vec<SourceRow>> {
-        if let Some(rows) = self.cache.get(alias) {
-            return Ok(rows.clone());
+    fn load_alias(&mut self, alias: &str) -> Result<&Vec<SourceRow>> {
+        if !self.cache.contains_key(alias) {
+            let binding = self
+                .sources
+                .get(alias)
+                .ok_or_else(|| anyhow!("unknown gumlang source alias `{alias}`"))?
+                .clone();
+
+            eprintln!(
+                "LOAD source alias={alias} path={} delimiter={:?}",
+                binding.path.display(),
+                binding.delimiter as char
+            );
+
+            let rows = read_delimited_rows(&binding.path, binding.delimiter).map_err(|e| {
+                anyhow!(
+                    "failed to read source `{alias}` at `{}`: {e}",
+                    binding.path.display()
+                )
+            })?;
+
+            eprintln!("LOADED source alias={alias} rows={}", rows.len());
+            self.cache.insert(alias.to_string(), rows);
         }
 
-        let binding = self
-            .sources
+        Ok(self.cache.get(alias).expect("cache populated above"))
+    }
+
+    fn ensure_index(&mut self, alias: &str, field: &str) -> Result<()> {
+        self.load_alias(alias)?;
+
+        let already_indexed = self
+            .indexes
             .get(alias)
-            .ok_or_else(|| anyhow!("unknown gumlang source alias `{alias}`"))?
-            .clone();
+            .and_then(|source_indexes| source_indexes.get(field))
+            .is_some();
+        if already_indexed {
+            return Ok(());
+        }
 
-        let rows = read_delimited_rows(&binding.path, binding.delimiter)
-            .map_err(|e| anyhow!("failed to read source `{alias}` at `{}`: {e}", binding.path.display()))?;
+        let rows = self
+            .cache
+            .get(alias)
+            .ok_or_else(|| anyhow!("source `{alias}` was not loaded before indexing"))?;
 
-        self.cache.insert(alias.to_string(), rows.clone());
-        Ok(rows)
+        eprintln!("INDEX source alias={alias} field={field} rows={}", rows.len());
+
+        let mut field_index: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, row) in rows.iter().enumerate() {
+            let key = row.get(field).cloned().unwrap_or_default();
+            field_index.entry(key).or_default().push(idx);
+        }
+
+        eprintln!(
+            "INDEXED source alias={alias} field={field} keys={}",
+            field_index.len()
+        );
+
+        self.indexes
+            .entry(alias.to_string())
+            .or_default()
+            .insert(field.to_string(), field_index);
+
+        Ok(())
     }
 }
 
 impl SourceProvider for FileSourceProvider {
     fn scan_source(&mut self, alias: &str) -> Result<Vec<SourceRow>> {
-        self.load_alias(alias)
+        Ok(self.load_alias(alias)?.clone())
     }
 
     fn lookup_source(&mut self, alias: &str, field: &str, value: &str) -> Result<Vec<SourceRow>> {
-        let rows = self.load_alias(alias)?;
-        Ok(rows
-            .into_iter()
-            .filter(|row| row.get(field).map(String::as_str) == Some(value))
+        self.ensure_index(alias, field)?;
+
+        let Some(source_indexes) = self.indexes.get(alias) else {
+            return Ok(Vec::new());
+        };
+        let Some(field_index) = source_indexes.get(field) else {
+            return Ok(Vec::new());
+        };
+        let Some(row_indexes) = field_index.get(value) else {
+            return Ok(Vec::new());
+        };
+        let Some(rows) = self.cache.get(alias) else {
+            return Ok(Vec::new());
+        };
+
+        Ok(row_indexes
+            .iter()
+            .filter_map(|idx| rows.get(*idx).cloned())
             .collect())
     }
 }

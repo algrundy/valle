@@ -1,7 +1,7 @@
 use crate::model::*;
 use crate::plan::PlanInstruction;
 use anyhow::{anyhow, Result};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// One structured source row. gumpla-pad can back this with CSV, MinIO, ClickHouse
 /// staging, or a tiny fixture reader. gumlang only needs named string fields.
@@ -94,7 +94,13 @@ impl FactExecutor {
             .iter()
             .map(|s| s.alias.as_str())
             .collect::<HashSet<_>>();
+
+        eprintln!("START fact={}", fact.family_name);
+
         let driver = infer_driver_source(fact, &source_aliases)?;
+
+        eprintln!("DRIVER fact={} driver={}", fact.family_name, driver);
+
         let driver_rows = sources.scan_source(&driver)?;
 
         let mut stats = RunStats::default();
@@ -111,7 +117,19 @@ impl FactExecutor {
                 sink.emit_fact(instance)?;
                 stats.facts_emitted += 1;
             }
+
+            if stats.driver_rows % 1_000 == 0 {
+                eprintln!(
+                    "PROGRESS fact={} driver_rows={} bound_rows={} emitted={}",
+                    fact.family_name, stats.driver_rows, stats.bound_rows, stats.facts_emitted
+                );
+            }
         }
+
+        eprintln!(
+            "DONE fact={} driver_rows={} bound_rows={} facts_emitted={}",
+            fact.family_name, stats.driver_rows, stats.bound_rows, stats.facts_emitted
+        );
 
         Ok(stats)
     }
@@ -125,41 +143,373 @@ pub struct RunStats {
     pub entities_emitted: u64,
 }
 
-fn infer_driver_source(fact: &FactDecl, source_aliases: &HashSet<&str>) -> Result<String> {
-    // Backward compatibility: if an older parser/program provided a driver, prefer it.
-    if let Some(driver) = fact.driver.as_ref() {
-        if source_aliases.contains(driver.as_str()) {
-            return Ok(driver.clone());
+/// Pre-built index for a single non-driver source.
+///
+/// key = field_value → matching rows
+pub type FieldIndex = HashMap<String, Vec<SourceRow>>;
+
+/// One source's worth of indexes, keyed by field name.
+///
+/// source_alias → field_name → field_value → matching rows is too hard to read
+/// inline, so this keeps the nested shape named and explicit.
+pub type SourceIndex = HashMap<String, FieldIndex>;
+
+/// SourceProvider implementation for one fact execution where the caller has
+/// already loaded the involved sources into memory.
+///
+/// The important bit: only the selected driver source is scanned. Every other
+/// source is pre-indexed only on the fields used by that fact's joins.
+#[derive(Debug, Clone)]
+pub struct IndexedSources {
+    /// Raw rows for the driver source.
+    driver: String,
+    driver_rows: Vec<SourceRow>,
+
+    /// field-level indexes for all non-driver sources:
+    /// alias → field → field_value → rows
+    indexes: HashMap<String, SourceIndex>,
+}
+
+impl IndexedSources {
+    pub fn build(
+        driver: &str,
+        sources: HashMap<String, Vec<SourceRow>>,
+        join_fields: &[(String, String)],
+    ) -> Self {
+        let driver_rows = sources.get(driver).cloned().unwrap_or_default();
+        let mut indexes: HashMap<String, SourceIndex> = HashMap::new();
+
+        for (alias, field_name) in join_fields {
+            if alias == driver {
+                continue;
+            }
+
+            let rows = sources.get(alias).cloned().unwrap_or_default();
+            let field_index = indexes
+                .entry(alias.clone())
+                .or_default()
+                .entry(field_name.clone())
+                .or_default();
+
+            for row in rows {
+                let key = row.get(field_name).cloned().unwrap_or_default();
+                field_index.entry(key).or_default().push(row);
+            }
         }
-        return Err(anyhow!(
+
+        Self {
+            driver: driver.to_string(),
+            driver_rows,
+            indexes,
+        }
+    }
+
+    pub fn driver(&self) -> &str {
+        &self.driver
+    }
+
+    pub fn indexed_aliases(&self) -> impl Iterator<Item = &String> {
+        self.indexes.keys()
+    }
+}
+
+impl SourceProvider for IndexedSources {
+    fn scan_source(&mut self, alias: &str) -> Result<Vec<SourceRow>> {
+        if alias == self.driver {
+            Ok(self.driver_rows.clone())
+        } else {
+            // Scanning a non-driver source is only a fallback path. The executor
+            // should normally reach non-drivers through lookup_source().
+            Ok(self
+                .indexes
+                .get(alias)
+                .map(|src| {
+                    src.values()
+                        .flat_map(|field_index| field_index.values())
+                        .flatten()
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default())
+        }
+    }
+
+    fn lookup_source(&mut self, alias: &str, field: &str, value: &str) -> Result<Vec<SourceRow>> {
+        Ok(self
+            .indexes
+            .get(alias)
+            .and_then(|src| src.get(field))
+            .and_then(|idx| idx.get(value))
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+/// Return the exact `(alias, field)` pairs that should be indexed for a fact
+/// when `driver` is the streaming source.
+///
+/// Gumpla-pad can use this before execution:
+///
+/// 1. infer/select driver
+/// 2. collect index fields
+/// 3. load sources
+/// 4. build IndexedSources
+/// 5. execute the fact
+pub fn join_index_fields(fact: &FactDecl, driver: &str) -> Vec<(String, String)> {
+    let mut seen = HashSet::<(String, String)>::new();
+    let mut out = Vec::new();
+
+    for join in fact.joins() {
+        for side in [&join.left, &join.right] {
+            if side.source == driver {
+                continue;
+            }
+
+            let item = (side.source.clone(), side.field.clone());
+            if seen.insert(item.clone()) {
+                out.push(item);
+            }
+        }
+    }
+
+    out
+}
+
+/// Convenience wrapper for callers that already have all source rows loaded.
+/// This is useful for fixtures/benchmarks and gives gumpla-pad the exact shape
+/// it needs once it has resolved source objects from SQLite/MinIO/local files.
+pub fn execute_fact_with_indexed_sources<S>(
+    program: &Program,
+    fact: &FactDecl,
+    sources: HashMap<String, Vec<SourceRow>>,
+    sink: &mut S,
+) -> Result<RunStats>
+where
+    S: FactSink,
+{
+    let source_aliases = program
+        .sources
+        .iter()
+        .map(|s| s.alias.as_str())
+        .collect::<HashSet<_>>();
+    let driver = infer_driver_source(fact, &source_aliases)?;
+    let join_fields = join_index_fields(fact, &driver);
+    let mut indexed = IndexedSources::build(&driver, sources, &join_fields);
+    println!(
+        "fact {} driver={} join_fields={:?}",
+        fact.family_name, driver, join_fields
+    );
+    FactExecutor::execute_fact(program, fact, &mut indexed, sink)
+}
+
+fn infer_driver_source(fact: &FactDecl, source_aliases: &HashSet<&str>) -> Result<String> {
+    // 1. Explicit driver always wins.
+    //
+    // Supported either by the parser-level `fact.driver` field or by a normal
+    // assignment inside the fact body:
+    //
+    //   driver: $num
+    //
+    // Keeping this as an assignment lets the language stay terse while still
+    // giving us an escape hatch when inference is ambiguous.
+    if let Some(driver) = fact.driver.as_ref() {
+        return validate_driver(fact, driver, source_aliases);
+    }
+
+    for assignment in fact.assignments() {
+        if assignment.key == "driver" {
+            let driver = driver_from_value(&assignment.value)?;
+            return validate_driver(fact, &driver, source_aliases);
+        }
+    }
+
+    // 2. Gather source usage. The key idea:
+    //
+    //   driver = the source whose rows create candidate facts
+    //
+    // For measurement facts, value_* fields are usually the best signal.
+    // For identity/relation facts, subject/object refs are the next-best signal.
+    // Joins matter too, but they should not dominate value-producing fields.
+    let mut all_refs = BTreeMap::<String, usize>::new();
+    let mut value_refs = BTreeMap::<String, usize>::new();
+    let mut structural_refs = BTreeMap::<String, usize>::new();
+    let mut join_refs = BTreeMap::<String, usize>::new();
+    let mut weighted = BTreeMap::<String, usize>::new();
+
+    for assignment in fact.assignments() {
+        if assignment.key == "driver" {
+            continue;
+        }
+
+        let refs = assignment.value.refs();
+        for r in refs {
+            if !source_aliases.contains(r.source.as_str()) {
+                continue;
+            }
+
+            *all_refs.entry(r.source.clone()).or_default() += 1;
+
+            let weight = match assignment.key.as_str() {
+                // These are the strongest evidence that a source row produces
+                // one candidate fact. SEC measurements should therefore drive
+                // from `num`, because value_number/value_unit/value_date are all
+                // sourced from num.
+                key if key.starts_with("value_") => {
+                    *value_refs.entry(r.source.clone()).or_default() += 1;
+                    100
+                }
+                // Subject/object construction is also semantic, but weaker than
+                // value fields because joins often contribute display/type info.
+                "subject" | "object" => {
+                    *structural_refs.entry(r.source.clone()).or_default() += 1;
+                    20
+                }
+                // Props/context describe the fact, but should rarely choose the
+                // driver by themselves unless there is no stronger signal.
+                "props" | "context" => 3,
+                // Provenance only says which sources contributed. It should not
+                // influence driver selection.
+                "provenance" => 0,
+                // Predicate/confidence/literals usually do not contain refs, but
+                // if they do, keep them weak.
+                _ => 1,
+            };
+
+            *weighted.entry(r.source).or_default() += weight;
+        }
+    }
+
+    for j in fact.joins() {
+        if source_aliases.contains(j.left.source.as_str()) {
+            *join_refs.entry(j.left.source.clone()).or_default() += 1;
+            *weighted.entry(j.left.source.clone()).or_default() += 5;
+            *all_refs.entry(j.left.source.clone()).or_default() += 1;
+        }
+        if source_aliases.contains(j.right.source.as_str()) {
+            *join_refs.entry(j.right.source.clone()).or_default() += 1;
+            *weighted.entry(j.right.source.clone()).or_default() += 5;
+            *all_refs.entry(j.right.source.clone()).or_default() += 1;
+        }
+    }
+
+    // 3. Trivial case: only one source is referenced by the fact.
+    if all_refs.len() == 1 {
+        return Ok(all_refs.into_keys().next().unwrap());
+    }
+
+    // 4. If exactly one source contributes value_* fields, use it.
+    // This catches the most important case: measurement facts driven by NUM.
+    if value_refs.len() == 1 {
+        return Ok(value_refs.into_keys().next().unwrap());
+    }
+
+    // 5. If multiple sources contribute values, choose the one with the most
+    // value-field refs. Ties fall through to the weighted score below.
+    if let Some((alias, score)) = unique_max(&value_refs) {
+        if score > 0 {
+            return Ok(alias);
+        }
+    }
+
+    // 6. If there are no value fields, prefer a unique structural source.
+    // This handles identity/company facts and many relation facts.
+    if value_refs.is_empty() {
+        if structural_refs.len() == 1 {
+            return Ok(structural_refs.into_keys().next().unwrap());
+        }
+        if let Some((alias, score)) = unique_max(&structural_refs) {
+            if score > 0 {
+                return Ok(alias);
+            }
+        }
+    }
+
+    // 7. Final fallback: weighted score. This is still deterministic, but if it
+    // ties, force the user to add `driver: $alias` rather than guessing wrong.
+    if let Some((alias, score)) = unique_max(&weighted) {
+        if score > 0 {
+            return Ok(alias);
+        }
+    }
+
+    Err(anyhow!(
+        "could not infer driver source for fact `{}`; add `driver: $alias`",
+        fact.family_name
+    ))
+}
+
+fn validate_driver(
+    fact: &FactDecl,
+    driver: &str,
+    source_aliases: &HashSet<&str>,
+) -> Result<String> {
+    if source_aliases.contains(driver) {
+        Ok(driver.to_string())
+    } else {
+        Err(anyhow!(
             "fact `{}` declares unknown driver source `{driver}`",
             fact.family_name
-        ));
+        ))
+    }
+}
+
+fn driver_from_value(value: &ValueExpr) -> Result<String> {
+    if let Some(source) = value.source.as_ref() {
+        return Ok(source.clone());
     }
 
-    // Otherwise choose the source that appears most often in assignments/joins.
-    let mut counts = BTreeMap::<String, usize>::new();
-    for a in fact.assignments() {
-        for r in a.value.refs() {
-            *counts.entry(r.source).or_default() += 2;
+    if let Some(r) = value
+        .refs()
+        .into_iter()
+        .find(|r| r.sigil == '$' || r.sigil == '@')
+    {
+        return Ok(r.source);
+    }
+
+    let raw = value.raw.trim();
+    if let Some(alias) = raw.strip_prefix('$').or_else(|| raw.strip_prefix('@')) {
+        let alias = alias
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .next()
+            .unwrap_or(alias)
+            .trim();
+        if !alias.is_empty() {
+            return Ok(alias.to_string());
         }
     }
-    for j in fact.joins() {
-        *counts.entry(j.left.source.clone()).or_default() += 1;
-        *counts.entry(j.right.source.clone()).or_default() += 1;
+
+    Err(anyhow!(
+        "bad driver expression `{}`; expected `$alias`",
+        value.raw
+    ))
+}
+
+fn unique_max(counts: &BTreeMap<String, usize>) -> Option<(String, usize)> {
+    let mut best: Option<(&String, usize)> = None;
+    let mut tied = false;
+
+    for (alias, score) in counts {
+        match best {
+            None => {
+                best = Some((alias, *score));
+                tied = false;
+            }
+            Some((_, best_score)) if *score > best_score => {
+                best = Some((alias, *score));
+                tied = false;
+            }
+            Some((_, best_score)) if *score == best_score => {
+                tied = true;
+            }
+            _ => {}
+        }
     }
 
-    counts
-        .into_iter()
-        .filter(|(alias, _)| source_aliases.contains(alias.as_str()))
-        .max_by_key(|(_, count)| *count)
-        .map(|(alias, _)| alias)
-        .ok_or_else(|| {
-            anyhow!(
-                "could not infer driver source for fact `{}`",
-                fact.family_name
-            )
-        })
+    if tied {
+        None
+    } else {
+        best.map(|(alias, score)| (alias.clone(), score))
+    }
 }
 
 fn resolve_bindings<P: SourceProvider>(
@@ -651,6 +1001,145 @@ mod tests {
         xs.iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn indexed_sources_lookup_join_fields() {
+        let mut rows = HashMap::new();
+        rows.insert(
+            "num".into(),
+            vec![row(&[
+                ("adsh", "0001"),
+                ("tag", "Assets"),
+                ("version", "v1"),
+            ])],
+        );
+        rows.insert(
+            "sub".into(),
+            vec![
+                row(&[("adsh", "0001"), ("cik", "123")]),
+                row(&[("adsh", "0002"), ("cik", "456")]),
+            ],
+        );
+        rows.insert(
+            "tag".into(),
+            vec![row(&[
+                ("tag", "Assets"),
+                ("version", "v1"),
+                ("tlabel", "Assets"),
+            ])],
+        );
+
+        let join_fields = vec![
+            ("sub".to_string(), "adsh".to_string()),
+            ("tag".to_string(), "tag".to_string()),
+            ("tag".to_string(), "version".to_string()),
+        ];
+
+        let mut indexed = IndexedSources::build("num", rows, &join_fields);
+
+        assert_eq!(indexed.scan_source("num").unwrap().len(), 1);
+        assert_eq!(
+            indexed.lookup_source("sub", "adsh", "0001").unwrap().len(),
+            1
+        );
+        assert_eq!(
+            indexed
+                .lookup_source("sub", "adsh", "missing")
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            indexed.lookup_source("tag", "tag", "Assets").unwrap().len(),
+            1
+        );
+        assert_eq!(
+            indexed.lookup_source("tag", "version", "v1").unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn join_index_fields_ignores_driver_side() {
+        let src = r#"
+            #{num}[num.tsv]
+            #{sub}[sub.tsv]
+            #{tag}[tag.tsv]
+            fact measurement.sec_reported {
+                subject: filing "sec_filing:{$sub{adsh}}" $sub{form}
+                predicate: reported
+                object: financial_concept "sec_concept:{$num{tag}}:{$num{version}}" $tag{tlabel}
+                value_number: $num{value}
+                provenance: [$num, $sub, $tag]
+                $num{adsh} == $sub{adsh}
+                $num{tag} == $tag{tag}
+                $num{version} == $tag{version}
+            }
+        "#;
+
+        let program = parse_program(src).unwrap();
+        let fields = join_index_fields(&program.facts[0], "num");
+
+        assert!(fields.contains(&("sub".to_string(), "adsh".to_string())));
+        assert!(fields.contains(&("tag".to_string(), "tag".to_string())));
+        assert!(fields.contains(&("tag".to_string(), "version".to_string())));
+        assert!(!fields.contains(&("num".to_string(), "adsh".to_string())));
+    }
+
+    #[test]
+    fn infers_measurement_driver_from_value_fields() {
+        let src = r#"
+            #{num}[num.tsv]
+            #{sub}[sub.tsv]
+            #{tag}[tag.tsv]
+            fact measurement.sec_reported {
+                subject: filing "sec_filing:{$sub{adsh}}" $sub{form}
+                predicate: reported
+                object: financial_concept "sec_concept:{$num{tag}}:{$num{version}}" $tag{tlabel}
+                value_number: $num{value}
+                value_unit: $num{uom}
+                value_date: $num{ddate}
+                props: [$num{qtrs}, $num{segments}, $num{coreg}, $tag{doc}]
+                provenance: [$num, $sub, $tag]
+                $num{adsh} == $sub{adsh}
+                $num{tag} == $tag{tag}
+                $num{version} == $tag{version}
+            }
+        "#;
+
+        let program = parse_program(src).unwrap();
+        let aliases = program
+            .sources
+            .iter()
+            .map(|s| s.alias.as_str())
+            .collect::<HashSet<_>>();
+        let driver = infer_driver_source(&program.facts[0], &aliases).unwrap();
+        assert_eq!(driver, "num");
+    }
+
+    #[test]
+    fn explicit_driver_assignment_wins() {
+        let src = r#"
+            #{num}[num.tsv]
+            #{sub}[sub.tsv]
+            fact relation.example {
+                driver: $sub
+                subject: company "sec_company:{$sub{cik}}" $sub{name}
+                predicate: related_to
+                object: filing "sec_filing:{$num{adsh}}" $num{tag}
+                $num{adsh} == $sub{adsh}
+            }
+        "#;
+
+        let program = parse_program(src).unwrap();
+        let aliases = program
+            .sources
+            .iter()
+            .map(|s| s.alias.as_str())
+            .collect::<HashSet<_>>();
+        let driver = infer_driver_source(&program.facts[0], &aliases).unwrap();
+        assert_eq!(driver, "sub");
     }
 
     #[test]

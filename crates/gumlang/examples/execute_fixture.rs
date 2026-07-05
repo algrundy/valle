@@ -24,6 +24,28 @@ impl SourceProvider for MemorySources {
     }
 }
 
+// struct IndexedSourceProvider {
+//     // source alias → field name → field value → matching rows
+//     indexes: HashMap<String, HashMap<String, HashMap<String, Vec<SourceRow>>>>,
+//     raw: HashMap<String, Vec<SourceRow>>,
+// }
+
+// impl IndexedSourceProvider {
+//     fn build_index(&mut self, alias: &str, field: &str) {
+//         let rows = self.raw.get(alias).cloned().unwrap_or_default();
+//         let index = self
+//             .indexes
+//             .entry(alias.to_string())
+//             .or_default()
+//             .entry(field.to_string())
+//             .or_default();
+//         for row in rows {
+//             let key = row.get(field).cloned().unwrap_or_default();
+//             index.entry(key).or_default().push(row);
+//         }
+//     }
+// }
+
 #[derive(Default)]
 struct PrintSink;
 
@@ -35,7 +57,9 @@ impl FactSink for PrintSink {
 }
 
 fn row(xs: &[(&str, &str)]) -> BTreeMap<String, String> {
-    xs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    xs.iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 fn main() -> Result<()> {
@@ -62,9 +86,32 @@ fn main() -> Result<()> {
 
     let program = parse_program(gum)?;
     let mut sources = MemorySources::default();
-    sources.rows.insert("num".into(), vec![row(&[("adsh", "0001"), ("tag", "Assets"), ("version", "v1"), ("value", "42"), ("uom", "USD"), ("ddate", "20250331"), ("qtrs", "1"), ("segments", ""), ("coreg", "")])]);
-    sources.rows.insert("sub".into(), vec![row(&[("adsh", "0001"), ("cik", "123"), ("name", "MDB")])]);
-    sources.rows.insert("tag".into(), vec![row(&[("tag", "Assets"), ("version", "v1"), ("tlabel", "Assets")])]);
+    sources.rows.insert(
+        "num".into(),
+        vec![row(&[
+            ("adsh", "0001"),
+            ("tag", "Assets"),
+            ("version", "v1"),
+            ("value", "42"),
+            ("uom", "USD"),
+            ("ddate", "20250331"),
+            ("qtrs", "1"),
+            ("segments", ""),
+            ("coreg", ""),
+        ])],
+    );
+    sources.rows.insert(
+        "sub".into(),
+        vec![row(&[("adsh", "0001"), ("cik", "123"), ("name", "MDB")])],
+    );
+    sources.rows.insert(
+        "tag".into(),
+        vec![row(&[
+            ("tag", "Assets"),
+            ("version", "v1"),
+            ("tlabel", "Assets"),
+        ])],
+    );
 
     let mut sink = PrintSink::default();
     let stats = FactExecutor::execute_program(&program, &mut sources, &mut sink)?;

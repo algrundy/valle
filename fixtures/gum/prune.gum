@@ -1,6 +1,9 @@
-#{num}[../../fixtures/prunes/sec/pruned-num.txt]
-#{sub}[../../fixtures/prunes/sec/pruned-sub.txt]
-#{tag}[../../fixtures/prunes/sec/pruned-tag.txt]
+#{num}[../../../gumpla-data/sec-shit/edgar2025q1
+/num.txt]
+#{sub}[../../../gumpla-data/sec-shit/edgar2025q1
+/sub.txt]
+#{tag}[../../../gumpla-data/sec-shit/edgar2025q1
+/tag.txt]
 
 fact measurement.sec_reported {
     subject:      filing "sec_filing:{$sub{adsh}}" $sub{form}

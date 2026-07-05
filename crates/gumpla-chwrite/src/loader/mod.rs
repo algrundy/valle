@@ -1,4 +1,7 @@
-use std::{collections::HashMap, path::{Path, PathBuf}};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Context;
 use clickhouse::{Client, Row};
@@ -108,7 +111,11 @@ where
         written += write_batch(client, table, &mut rows).await?;
     }
 
-    info!(table, rows = written, "finished ClickHouse fact-ledger CSV load");
+    info!(
+        table,
+        rows = written,
+        "finished ClickHouse fact-ledger CSV load"
+    );
     Ok(written)
 }
 
@@ -156,7 +163,7 @@ where
 }
 
 const FACT_LEDGER_DDL: &str = r#"
-CREATE TABLE IF NOT EXISTS facts
+CREATE TABLE IF NOT EXISTS gumpla.facts
 (
     fact_id String,
 

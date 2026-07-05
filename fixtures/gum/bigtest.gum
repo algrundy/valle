@@ -1,0 +1,97 @@
+#{num}[../../../gumpla-data/sec-shit/edgar2025q1/num.txt]
+#{sub}[../../../gumpla-data/sec-shit/edgar2025q1/sub.txt]
+#{tag}[../../../gumpla-data/sec-shit/edgar2025q1/tag.txt]
+
+fact relation.sec_filing {
+
+    subject: company "sec_company:{$sub{cik}}" $sub{name}
+    predicate: filed
+    object: filing "sec_filing:{$sub{adsh}}" $sub{form}
+
+    value_date: $sub{filed}
+
+    props: [$sub{form},$sub{fy}, $sub{fp},$sub{period}]
+
+    provenance: [$sub]
+}
+
+fact identity.sec_filing {
+
+    subject: filing "sec_filing:{$sub{adsh}}" $sub{form}
+    predicate: exists
+
+    props: [$sub{adsh},$sub{accepted},$sub{period},$sub{fy},$sub{fp}]
+
+    provenance: [$sub]
+}
+
+
+fact identity.sec_company {
+
+    subject: company "sec_company:{$sub{cik}}" $sub{name}
+    predicate: exists
+
+    props: [$sub{sic},$sub{countryba},$sub{stprba}]
+
+    provenance: [$sub]
+}
+
+
+fact measurement.sec_reported {
+
+    subject: filing "sec_filing:{$sub{adsh}}" $sub{form}
+    predicate: reported
+
+    object: financial_concept "sec_concept:{$num{tag}}:{$num{version}}" $tag{tlabel}
+
+    value_number: $num{value}
+    value_unit:   $num{uom}
+    value_date:   $num{ddate}
+
+    props: [$num{qtrs},$num{segments},$num{coreg},$tag{doc},$tag{crdr},$tag{datatype}]
+
+    provenance: [$num,$sub,$tag]
+
+    $num{adsh} == $sub{adsh}
+    $num{tag} == $tag{tag}
+    $num{version} == $tag{version}
+
+    flag -> value_number ^[0-9]{12,}
+    flag -> segments !empty
+
+    +[./gazetteers/sec_companies.txt,0.9]
+    +[./gazetteers/financial_terms.txt,0.6]
+}
+
+
+fact relation.company_reports_concept {
+
+    subject: company "sec_company:{$sub{cik}}" $sub{name}
+    predicate: reports
+
+    object: financial_concept "sec_concept:{$num{tag}}:{$num{version}}" $tag{tlabel}
+
+    value_date: $num{ddate}
+
+    provenance: [$num,$sub,$tag]
+
+    $num{adsh} == $sub{adsh}
+    $num{tag} == $tag{tag}
+    $num{version} == $tag{version}
+}
+
+
+fact relation.filing_contains_concept {
+
+    subject: filing "sec_filing:{$sub{adsh}}" $sub{form}
+
+    predicate: contains
+
+    object: financial_concept "sec_concept:{$num{tag}}:{$num{version}}" $tag{tlabel}
+
+    provenance: [$num,$sub,$tag]
+
+    $num{adsh} == $sub{adsh}
+    $num{tag} == $tag{tag}
+    $num{version} == $tag{version}
+}
