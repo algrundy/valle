@@ -1,4 +1,7 @@
-use crate::model::*;
+use crate::ast::declaration::FactDecl;
+use crate::ast::prog::Program;
+use crate::ast::refuse::{Join, RefUse};
+use crate::ast::value::ValueExpr;
 use crate::plan::PlanInstruction;
 use anyhow::{anyhow, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};

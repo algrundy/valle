@@ -1,4 +1,9 @@
-use crate::model::*;
+use crate::ast::{
+    declaration::{FactDecl, SourceDecl},
+    prog::Program,
+    refuse::{Flag, Gazetteer, Join},
+    value::ValueExpr,
+};
 use anyhow::{anyhow, Result};
 use std::collections::{HashMap, HashSet};
 
