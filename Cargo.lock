@@ -3961,10 +3961,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gumpla-sched"
-version = "0.1.0"
-
-[[package]]
 name = "gumpla-snoop"
 version = "0.1.0"
 
