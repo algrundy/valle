@@ -1,0 +1,15 @@
+# Gumshoe MVP tracker blocklist.
+# One domain per line. Subdomains are matched automatically.
+doubleclick.net
+googlesyndication.com
+google-analytics.com
+googletagmanager.com
+googleadservices.com
+facebook.com
+connect.facebook.net
+hotjar.com
+segment.io
+mixpanel.com
+scorecardresearch.com
+adsrvr.org
+adnxs.com

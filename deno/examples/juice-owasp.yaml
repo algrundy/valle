@@ -1,0 +1,59 @@
+id: juice-shop-login-search
+source: owasp-juice-shop
+session_id: juice-demo-001
+flow_id: juice-shop-search
+start_url: "http://juice-shop:3000"
+
+steps:
+  - id: open-home
+    action: goto
+    url: "{{ start_url }}"
+    wait_for_selector: "app-root"
+    capture: true
+    capture_kind: home
+
+  - id: open-login
+    action: click
+    selector: "#navbarAccount"
+    wait_for_selector: "#navbarLoginButton"
+
+  - id: click-login-menu
+    action: click
+    selector: "#navbarLoginButton"
+    wait_for_selector: "#email"
+
+  - id: fill-email
+    action: fill
+    selector: "#email"
+    value: "admin@juice-sh.op"
+
+  - id: fill-password
+    action: fill
+    selector: "#password"
+    value: "admin123"
+
+  - id: submit-login
+    action: click
+    selector: "#loginButton"
+    wait_for_selector: "mat-sidenav-container"
+    capture: true
+    capture_kind: logged_in_home
+
+  - id: search-apple
+    action: goto
+    url: "{{ start_url }}/#/search?q=apple"
+    wait_for_selector: "mat-card"
+    capture: true
+    capture_kind: search_results
+
+  - id: open-results
+    action: open_results
+    selector: "mat-card a, mat-card button"
+    indexes: [1, 2, 3]
+    capture: true
+    capture_kind: product_detail
+
+  - id: extract-product-text
+    action: extract_text
+    selector: "body"
+    name: product_page_text

@@ -1,0 +1,25 @@
+FROM mcr.microsoft.com/playwright:v1.60.0-jammy
+
+RUN apt-get update && apt-get install -y \
+    unzip \
+    p7zip-full \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL https://deno.land/install.sh | sh
+ENV DENO_INSTALL=/root/.deno
+ENV PATH="${DENO_INSTALL}/bin:${PATH}"
+
+WORKDIR /app
+
+COPY deno.json ./
+COPY deno.lock ./
+
+COPY workers/flow_worker.ts ./workers/flow_worker.ts
+
+RUN deno cache ./workers/flow_worker.ts
+
+EXPOSE 7780
+
+ENTRYPOINT ["deno", "run", "-A", "./workers/flow_worker.ts"]

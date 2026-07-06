@@ -41,6 +41,56 @@ services:
       clickhouse:
         condition: service_started
 
+  flow-worker:
+    build:
+      context: ./deno
+      dockerfile: Dockerfile.fw
+    environment:
+      MITM_PROXY_URL: "http://mitm:9080"
+      GUMBOT_FLOW_WORKER_PORT: "7780"
+      GUMBOT_HEADLESS: "true"
+    ports:
+      - "7780:7780"
+    depends_on:
+      - mitm
+
+  gumd:
+    build:
+      context: ./crates
+      dockerfile: ./gumbot/Dockerfile.gumd
+    container_name: gumd
+    ports:
+      - "7790:7790"
+    environment:
+      RUST_LOG: "info,tower_http=info"
+      GUMD_BIND_ADDR: "0.0.0.0:7790"
+      FLOW_WORKER_URL: "http://flow-worker:7780/flow"
+      NATS_URL: "nats://nats:4222"
+      GUMSTER_GLOBAL_CONCURRENCY: "2"
+      GUMSTER_PER_HOST_CONCURRENCY: "1"
+      GUMSTER_PER_HOST_DELAY_MS: "2500"
+    depends_on:
+      - nats
+      - flow-worker
+  mitm:
+    build:
+      context: ./go/mitm
+      dockerfile: Dockerfile.mitm
+    container_name: mitm
+    ports:
+      - "9080:9080"
+      - "9081:9081"
+    environment:
+      MITM_ADDR: ":9080"
+      CAPTURE_CORE_ADDR: "capture-core:7879"
+      BLOCKLIST_PATH: "/etc/gumshoe/blocklist.txt"
+      MITM_CAPTURE_DEFAULT: "false"
+      NATS_URL: "nats://nats:4222"
+    depends_on:
+      - capture-core
+      - nats
+    restart: unless-stopped
+
 volumes:
   clickhouse_data:
   clickhouse_logs:

@@ -1,3 +1,12 @@
 **/target
 models/*
 !models/.gitkeep
+
+crates/gumbot/py/.venv/
+**node_modules
+**go.sum
+
+crates/gumbot/py/__pycache__
+py/.venv
+
+.ropeproject

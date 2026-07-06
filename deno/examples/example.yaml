@@ -1,0 +1,12 @@
+id: smoke-single
+source: smoke
+session_id: smoke-001
+flow_id: smoke-single
+
+steps:
+  - id: open-example
+    action: goto
+    url: "https://example.com"
+    wait_until: domcontentloaded
+    capture: true
+    capture_kind: page

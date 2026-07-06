@@ -1,0 +1,40 @@
+session_id: mn-business-demo-001
+flow_id: mn-business-lookup
+source: mn-sos
+start_url: "https://mblsportal.sos.mn.gov/Business/Search"
+inputs:
+  business_name: "Example LLC"
+timeout_ms: 20000
+settle_ms: 500
+steps:
+  - id: open-search
+    action: goto
+    url: "{{ start_url }}"
+    wait_until: domcontentloaded
+    capture: true
+    capture_kind: search_page
+
+  - id: fill-name
+    action: fill
+    selector: "input[name='BusinessName']"
+    value: "{{ business_name }}"
+
+  - id: submit-search
+    action: click
+    selector: "button[type='submit']"
+    wait_for: networkidle
+    capture: true
+    capture_kind: search_results
+
+  - id: open-results
+    action: open_results
+    selector: "table tbody tr a"
+    indexes: [1, 2, 3, 4]
+    # Or use:
+    # range:
+    #   start: 1
+    #   end: 4
+    wait_until: domcontentloaded
+    wait_for: domcontentloaded
+    capture: true
+    capture_kind: entity_detail

@@ -1,0 +1,11 @@
+{
+  "imports": {
+    "playwright": "npm:playwright@^1.60.0",
+    "playwright-core": "npm:playwright-core@^1.60.0"
+  },
+  "compilerOptions": {
+    "lib": ["deno.window", "dom"]
+  },
+
+  "nodeModulesDir": "auto"
+}
