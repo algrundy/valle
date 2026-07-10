@@ -1,13 +1,10 @@
 [package]
 name = "gumlang"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
-anyhow = "1"
-chumsky = "0.13"
-serde = { version = "1", features = ["derive"], optional = true }
-
-[features]
-default = []
-serde = ["dep:serde"]
+pest = "2.7"
+pest_derive = "2.7"
+anyhow = "1.0.103"

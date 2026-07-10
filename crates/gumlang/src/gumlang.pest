@@ -1,0 +1,58 @@
+WHITESPACE = _{ " " | "\t" | NEWLINE | COMMENT }
+COMMENT = _{ "//" ~ (!NEWLINE ~ ANY)* }
+
+file = { SOI ~ item* ~ EOI }
+item = _{ declaration | block }
+
+declaration = { structured_source | unstructured_source | symbols_source | gazetteer }
+structured_source = { "#{" ~ identifier ~ "}" ~ bracket_content }
+unstructured_source = { "~{" ~ identifier ~ "}" ~ bracket_content }
+symbols_source = { "@{" ~ identifier ~ "}" ~ bracket_content }
+gazetteer = { "+[" ~ path_content ~ "," ~ number ~ "]" }
+
+bracket_content = @{ "[" ~ (!"]" ~ ANY)* ~ "]" }
+path_content = @{ (!("," | "]") ~ ANY)+ }
+
+block = { flow_block | fact_block | query_block | search_block | compare_block | view_block | action_block | gumline_block | symbols_block }
+
+fact_block = { "fact" ~ qualified_name ~ generic_body }
+query_block = { "query" ~ qualified_name ~ generic_body }
+search_block = { "search" ~ qualified_name ~ generic_body }
+compare_block = { "compare" ~ qualified_name ~ generic_body }
+view_block = { "view" ~ qualified_name ~ generic_body }
+action_block = { "action" ~ qualified_name ~ generic_body }
+gumline_block = { "gumline" ~ qualified_name ~ generic_body }
+symbols_block = { "symbols" ~ identifier? ~ generic_body }
+
+// Balanced braces let unimplemented blocks retain nested sub-blocks losslessly.
+generic_body = {
+    "{" ~ generic_fragment* ~ "}"
+}
+
+generic_fragment = _{
+    string
+    | generic_body
+    | (!"{" ~ !"}" ~ ANY)
+}
+flow_block = { "flow" ~ qualified_name ~ "{" ~ flow_item* ~ "}" }
+flow_item = _{ flow_step | hook | field }
+flow_step = { "step" ~ identifier ~ "{" ~ field* ~ "}" }
+hook = { "on" ~ hook_event ~ "->" ~ identifier ~ qualified_name ~ hook_condition? }
+hook_event = @{ identifier }
+hook_condition = { "when" ~ raw_line }
+
+field = { identifier ~ ":" ~ value }
+value = _{ array | object | string | duration | boolean | number | binding | qualified_name | raw_value }
+array = { "[" ~ (value ~ ("," ~ value)*)? ~ "]" }
+object = { "{" ~ field* ~ "}" }
+string = @{ "\"" ~ ("\\" ~ ANY | !"\"" ~ ANY)* ~ "\"" }
+duration = @{ number ~ duration_unit }
+duration_unit = { "ms" | "s" | "m" | "h" | "d" }
+boolean = { "true" | "false" }
+number = @{ "-"? ~ ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT+)? }
+binding = @{ "$" ~ (ASCII_ALPHANUMERIC | "_" | "{" | "}" | ".")+ }
+raw_value = @{ (!NEWLINE ~ !"}" ~ ANY)+ }
+raw_line = @{ (!NEWLINE ~ !"}" ~ ANY)+ }
+
+qualified_name = @{ identifier ~ ("." ~ identifier)* }
+identifier = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_" | "-")* }

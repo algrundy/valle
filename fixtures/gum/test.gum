@@ -1,0 +1,116 @@
+#{num}[../../../gumpla-data/sec-shit/edgar2025q1/num.txt]
+#{sub}[../../../gumpla-data/sec-shit/edgar2025q1/sub.txt]
+#{tag}[../../../gumpla-data/sec-shit/edgar2025q1/tag.txt]
+
++[./gazetteers/sec_companies.txt,0.9]
++[./gazetteers/financial_terms.txt,0.6]
+
+fact measurement.sec_reported {
+
+    subject: filing "sec_filing:{$sub{adsh}}" $sub{form}
+    predicate: reported
+    object: financial_concept "sec_concept:{$num{tag}}:{$num{version}}" $tag{tlabel}
+
+    value_number: $num{value}
+    value_unit: $num{uom}
+    value_date: $num{ddate}
+
+    props: [$num{qtrs},$num{segments},$num{coreg},$tag{doc},$tag{crdr},$tag{datatype}]
+    provenance: [$num,$sub,$tag]
+
+    $num{adsh} == $sub{adsh}
+    $num{tag} == $tag{tag}
+    $num{version} == $tag{version}
+
+    flag -> value_number ^[0-9]{12,}
+    flag -> segments !empty
+}
+
+family sec.reported {
+
+    use measurement.sec_reported
+
+    predicate: reported
+    value_number: exists
+}
+
+family sec.large_usd {
+
+    use sec.reported
+
+    value_unit: USD
+    value_number >= 1000000000000
+}
+
+search sec.large_usd_docs {
+
+    use sec.large_usd
+
+    index: documents
+
+    text: [
+        "restatement",
+        "material weakness",
+        "going concern",
+        "investigation"
+    ]
+
+    query: $subject{name}
+
+    limit: 500
+
+    render {
+        view: document_list
+        title: "Supporting documents for large SEC values"
+        show_confidence: true
+        drilldown: true
+    }
+}
+
+query sec.large_usd_outliers {
+
+    use sec.large_usd
+
+    outliers {
+        metric: value_number
+        method: zscore
+        threshold: 3.0
+    }
+
+    group: object_id
+    sort: metric desc
+    limit: 50
+
+    render {
+        view: table
+        title: "Large SEC value outliers"
+        show_confidence: true
+        drilldown: true
+    }
+}
+
+family sec.outlier_filings {
+
+    use sec.large_usd_outliers
+
+    subject: filing
+}
+
+notify sec.email_me {
+
+    kind: email
+    to: env.GUMPLA_ALERT_EMAIL
+    subject: "Gumpla found SEC outliers"
+
+    body: [count, top_results, gumware_link]
+}
+
+gumline sec.watch_large_values {
+
+    sec.reported
+    -> sec.large_usd
+    -> sec.large_usd_outliers
+    -> sec.outlier_filings
+    -> sec.large_usd_docs
+    -> sec.email_me when count > 0
+}
