@@ -1,7 +1,0 @@
-[package]
-name = "gumpla-tweak"
-version = "0.1.0"
-edition = "2024"
-description = "tantivy index updater"
-
-[dependencies]
