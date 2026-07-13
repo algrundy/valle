@@ -1,0 +1,14 @@
+query investigation.nested {
+    use investigation.source
+    filter {
+        subject.id like "org:{blackrock}%"
+        metadata: {
+            jurisdiction: "US"
+            active: true
+        }
+    }
+    render {
+        view: timeline
+        columns: [subject, predicate, object]
+    }
+}

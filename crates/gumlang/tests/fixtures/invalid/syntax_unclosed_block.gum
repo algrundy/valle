@@ -1,0 +1,4 @@
+query demo.broken {
+    filter {
+        subject.id == "org:test"
+    }

@@ -101,3 +101,66 @@ fn reports_a_span_for_invalid_input() {
     assert!(error.span.start <= error.span.end);
     assert!(!error.message.is_empty());
 }
+
+#[test]
+fn lowers_blocks_into_component_envelopes() {
+    use gumlang::{compile_frontend, Capability, ComponentKind, ComponentPlan};
+
+    let source = r#"
+#{rows}[rows.csv]
+fact demo.measurement { value_number: $rows{value} }
+flow demo.capture {
+    source: example
+    step open { action: goto }
+}
+"#;
+
+    let program = compile_frontend(source).expect("valid frontend program");
+    assert_eq!(program.sources.len(), 1);
+    assert_eq!(program.components.len(), 2);
+
+    let fact = &program.components[0];
+    assert_eq!(fact.kind, ComponentKind::Fact);
+    assert!(fact.capabilities.contains(&Capability::ComposeFacts));
+    assert!(matches!(&fact.plan, ComponentPlan::Pending(_)));
+
+    let flow = &program.components[1];
+    assert_eq!(flow.kind, ComponentKind::Flow);
+    assert!(flow.capabilities.contains(&Capability::RunBrowserFlow));
+    assert!(matches!(&flow.plan, ComponentPlan::Flow(_)));
+}
+
+#[test]
+fn rejects_duplicate_component_names() {
+    use gumlang::compile_frontend;
+
+    let source = r#"
+fact demo.same { predicate: one }
+query demo.same { use demo.same }
+"#;
+
+    let error = compile_frontend(source).expect_err("duplicate component names must fail");
+    assert!(error.message.contains("duplicate component name"));
+}
+
+#[test]
+fn rejects_duplicate_source_aliases() {
+    use gumlang::compile_frontend;
+
+    let source = r#"
+#{rows}[one.csv]
+~{rows}[https://example.com]
+"#;
+
+    let error = compile_frontend(source).expect_err("duplicate source aliases must fail");
+    assert!(error.message.contains("duplicate source alias"));
+}
+
+#[test]
+fn rejects_flow_without_steps() {
+    use gumlang::compile_frontend;
+
+    let error = compile_frontend("flow demo.empty { source: site }")
+        .expect_err("a browser flow with no steps is not executable");
+    assert!(error.message.contains("at least one step"));
+}

@@ -1,0 +1,5 @@
+flow demo.duplicate_steps {
+    source: example
+    step fetch { action: goto }
+    step fetch { action: capture }
+}

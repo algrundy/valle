@@ -1,44 +1,51 @@
 # gumlang
 
-Thin runtime parser/planner for Gumpla fact recipes.
+Compiler frontend for Gumpla's declarative investigation language.
 
-Goals:
+The crate currently owns three boundaries:
 
-- runtime parsing, no proc macros
-- terse gumlang source
-- directive dispatch instead of a token enum pipeline
-- parse into small meaningful structs, not an enum-heavy AST
-- preserve raw surface text for diagnostics/fallback execution
-- compile into both:
-  - executable boxed `FnOnce` steps for quick runtime execution
-  - inspectable `PlanInstruction` records suitable for SQLite storage
-- keep DB/ClickHouse/SQLite handles out of this crate
+1. Pest parsing into a source-oriented AST.
+2. Frontend validation and lowering into stable component envelopes.
+3. Capability analysis for one-block/one-component code generation.
 
-Run:
+It intentionally does **not** own ClickHouse, Tantivy, browser, filesystem, or
+network handles. Those remain native host capabilities exposed through WIT.
 
-```bash
-cargo test
-cargo run --example inspect
+## Current frontend pipeline
+
+```text
+Gumlang source
+    -> parser AST
+    -> validation
+    -> ProgramIr
+    -> per-block compiler (next)
+    -> WASM component
 ```
 
-## Current execution model
+Every block lowers to one `ComponentIr`. Flow blocks already have a typed plan.
+Other block bodies are represented as `ComponentPlan::Pending` until their
+block-specific parsers and semantic IRs are implemented. This is explicit on
+purpose: opaque text is not mislabeled as a compiled executable plan.
 
-Gumlang now treats joins as fact evidence bindings, not as enriched-dataset output.
-
-Facts no longer declare driver sources explicitly. Gumlang infers the driver from evidence references and joins:
-
-```gum
-fact measurement.sec_reported {
-    subject: company "sec_company:{$sub{cik}}" $sub{name}
-    object: financial_concept "sec_concept:{$num{tag}}:{$num{version}}" $tag{tlabel}
-    value_number: $num{value}
-
-    $num{adsh} == $sub{adsh}
-    $num{tag} == $tag{tag}
-    $num{version} == $tag{version}
+```rust
+let program = gumlang::compile_frontend(source)?;
+for component in program.components {
+    println!("{}: {:?}", component.id.as_str(), component.capabilities);
 }
 ```
 
-Execution streams the driver source, resolves joined evidence rows through `SourceProvider::lookup_source`, evaluates assignments, and emits one fact-ledger `FactRecord` through `FactSink`.
+## Enforced invariants
 
-This keeps physical file concerns in gumpla-pad while gumlang owns the semantic fact zipper. Everything is emitted as a fact row; entity identity, relations, measurements, mentions, and signals are all fact families.
+- source aliases are unique across source kinds
+- component names are unique within a source file
+- gazetteer weights are within `0.0..=1.0`
+- flow components contain at least one step
+- flow step names are unique
+- component capabilities are derived from block type, not supplied by source
+
+## Next implementation target
+
+Define the typed `FactPlan` and lower `fact` block bodies out of
+`ComponentPlan::Pending`. The plan should contain evidence bindings, joins,
+subject/object/value assignments, provenance, confidence inputs, and bounded
+host capability calls—never database credentials or direct ambient I/O.

@@ -1,0 +1,79 @@
+// A representative Gumlang source file. Every block becomes one component.
+#{filings}[data/sec/num.tsv]
+~{board_page}[https://www.frtib.gov/about-us/board-members/]
+@{predicates}[symbols/predicates.gum]
++[gazetteers/organizations.txt, 0.85]
+
+fact sec.reported_measurement {
+    use $filings
+    subject: sec_company:{cik}
+    predicate: REPORTED
+    object: sec_concept:{tag}:{version}
+    value_number: $filings{value}
+    value_unit: $filings{uom}
+    provenance: [$filings]
+}
+
+view sec.usd_measurements {
+    use sec.reported_measurement
+    filter {
+        value_unit == "USD"
+    }
+}
+
+query sec.largest_measurements {
+    use sec.usd_measurements
+    order by value_number desc
+    limit 100
+}
+
+search sec.related_documents {
+    index: documents
+    query: "BlackRock"
+}
+
+compare sec.period_change {
+    left: query sec.largest_measurements
+    right: query sec.largest_measurements
+}
+
+action sec.notify_failure {
+    runner: notification
+    channel: local
+}
+
+gumline sec.pipeline {
+    flow sec.capture | fact sec.reported_measurement | query sec.largest_measurements
+}
+
+symbols predicates {
+    REPORTED = "reported"
+}
+
+flow sec.capture {
+    source: board_page
+    kind: web_capture
+    url: "https://www.frtib.gov/about-us/board-members/"
+    timeout: 20s
+    settle: 500ms
+    options: {
+        retries: 2
+        preserve_warc: true
+    }
+
+    step open_page {
+        action: goto
+        wait: networkidle
+        capture: board_members_page
+    }
+
+    step open_profiles {
+        action: open_results
+        selector: ".board-member-link"
+        indexes: [1, 2, 3]
+        capture: board_member_profile
+    }
+
+    on complete -> fact sec.reported_measurement
+    on failure -> action sec.notify_failure when attempts >= 3
+}
