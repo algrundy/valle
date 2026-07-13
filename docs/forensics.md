@@ -15,4 +15,4 @@ SEC's own enforcement actions — litigation releases at sec.gov/litigation/litr
 
 Utah business registry — Utah's DCOR (Division of Corporations and Commercial Code) is your structured data source. Searchable online. Bricks and Minifigs franchises are typically separately incorporated LLCs, so the entity network should be visible there.
 FTC franchise disclosure — Bricks and Minifigs would have filed a Franchise Disclosure Document (FDD). The FTC requires these. They contain audited financials, litigation history, officer names, and the actual franchise fee structure. That's your forensic accounting starting point — the FDD financials compared against what the civil lawyer found.
-Utah court records — CORIS is Utah's public court records system. Any litigation involving Bricks and Minifigs entities, the principals, or related LLCs would be there.
+Utah court records — CORIS is Utah's public court records system. Any litigation involving Bricks and Minifigs entities, the principals, or related LLCs would be there.asergfqawerg
