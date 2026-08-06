@@ -6,7 +6,6 @@ crates/gumbot/py/.venv/
 **node_modules
 **go.sum
 
-crates/gumbot/py/__pycache__
-py/.venv
-
-.ropeproject
+**/.vscode
+vux/node_modules
+vux/.svelte-kit
