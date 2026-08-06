@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { loadApiFixtures } from '$lib/api/vapi';
 	import DocumentView from '$lib/views/DocumentView.svelte';
 	import TableView from '$lib/views/TableView.svelte';
 	import XYView from '$lib/views/XYView.svelte';
@@ -38,12 +40,32 @@
 	let showAdd = $state(false);
 	let saved = $state(false);
 	let viewMode = $state<ViewKind>('entity_graph');
+	let apiStatus = $state<'loading' | 'live' | 'fallback'>('loading');
+	let documentView = $state(documentFixture);
+	let xyView = $state(xyFixture);
+	let tableView = $state(tableFixture);
 	let dragging: { id: string; offsetX: number; offsetY: number } | null = null;
 
 	let selected = $derived(entities.find((entity) => entity.id === selectedId) ?? entities[0]);
 	let filteredEntities = $derived(
 		entities.filter((entity) => entity.name.toLowerCase().includes(search.toLowerCase()))
 	);
+
+	onMount(async () => {
+		try {
+			const fixtures = await loadApiFixtures();
+			entities = fixtures.entities;
+			links = fixtures.links;
+			documentView = fixtures.document;
+			xyView = fixtures.xy;
+			tableView = fixtures.table;
+			selectedId = entities[0]?.id ?? '';
+			apiStatus = 'live';
+		} catch (error) {
+			console.warn('vapi unavailable; keeping local fixtures', error);
+			apiStatus = 'fallback';
+		}
+	});
 
 	const kindLabel: Record<EntityKind, string> = {
 		organization: 'Organization',
@@ -117,6 +139,9 @@
 				<button class:active={viewMode === 'xy'} onclick={() => viewMode = 'xy'}>XY</button>
 				<button class:active={viewMode === 'table'} onclick={() => viewMode = 'table'}>Table</button>
 			</div>
+			<div class="api-state" class:live={apiStatus === 'live'} class:fallback={apiStatus === 'fallback'}>
+				<span></span>{apiStatus === 'live' ? 'vapi live' : apiStatus === 'fallback' ? 'local fixtures' : 'connecting'}
+			</div>
 			<div class="search-wrap">
 				<span>⌕</span>
 				<input bind:value={search} onfocus={() => showAdd = true} aria-label="Search entities" placeholder="Search companies, people, documents…" />
@@ -169,11 +194,11 @@
 			<div class="canvas-help">Drag entities to arrange · click to inspect</div>
 		</section>
 		{:else if viewMode === 'document'}
-			<DocumentView view={documentFixture} />
+			<DocumentView view={documentView} />
 		{:else if viewMode === 'xy'}
-			<XYView view={xyFixture} />
+			<XYView view={xyView} />
 		{:else}
-			<TableView view={tableFixture} />
+			<TableView view={tableView} />
 		{/if}
 	</main>
 

@@ -1,0 +1,240 @@
+syntax = "proto3";
+
+package virgil.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+// Queries describe intent. Storage-specific syntax belongs behind the service.
+service QueryService {
+  rpc ExecuteQuery(ExecuteQueryRequest) returns (ViewEnvelope);
+}
+
+service EntityService {
+  rpc SearchEntities(SearchEntitiesRequest) returns (SearchEntitiesResponse);
+  rpc GetEntityGraph(GetEntityGraphRequest) returns (ViewEnvelope);
+}
+
+service DocumentService {
+  rpc GetDocument(GetDocumentRequest) returns (ViewEnvelope);
+}
+
+// The first implementation creates development sessions only. The contract is
+// shaped for presigned MinIO multipart uploads without exposing object keys.
+service UploadService {
+  rpc BeginUpload(BeginUploadRequest) returns (BeginUploadResponse);
+  rpc CompleteUpload(CompleteUploadRequest) returns (CompleteUploadResponse);
+}
+
+// Browser clients can consume this because it is server-streaming, which is
+// supported by gRPC-Web. Client/bidirectional streaming is deliberately absent.
+service ExecutionService {
+  rpc WatchExecution(WatchExecutionRequest) returns (stream ExecutionEvent);
+}
+
+enum ViewKind {
+  VIEW_KIND_UNSPECIFIED = 0;
+  VIEW_KIND_ENTITY_GRAPH = 1;
+  VIEW_KIND_DOCUMENT = 2;
+  VIEW_KIND_XY = 3;
+  VIEW_KIND_TABLE = 4;
+}
+
+message ExecuteQueryRequest {
+  string query_revision = 1;
+  ViewKind preferred_view = 2;
+  map<string, string> parameters = 3;
+}
+
+message ViewEnvelope {
+  string id = 1;
+  ViewKind kind = 2;
+  string title = 3;
+  string subtitle = 4;
+  google.protobuf.Timestamp generated_at = 5;
+  string query_revision = 6;
+
+  oneof data {
+    EntityGraphView entity_graph = 10;
+    DocumentView document = 11;
+    XyView xy = 12;
+    TableView table = 13;
+  }
+}
+
+message EvidenceAnchor {
+  string id = 1;
+  string document_id = 2;
+  optional uint32 page = 3;
+  optional uint64 start_offset = 4;
+  optional uint64 end_offset = 5;
+  string label = 6;
+}
+
+message EntityGraphView {
+  repeated EntityNode nodes = 1;
+  repeated EntityEdge edges = 2;
+}
+
+message EntityNode {
+  string id = 1;
+  string entity_type = 2;
+  string label = 3;
+  string subtitle = 4;
+  double x = 5;
+  double y = 6;
+  repeated string badges = 7;
+}
+
+message EntityEdge {
+  string id = 1;
+  string source_id = 2;
+  string target_id = 3;
+  string relation = 4;
+  repeated string evidence_ids = 5;
+}
+
+message DocumentView {
+  string document_id = 1;
+  string document_type = 2;
+  string filed_at = 3;
+  string source = 4;
+  uint32 page_count = 5;
+  repeated DocumentBlock blocks = 6;
+  repeated EvidenceAnchor anchors = 7;
+}
+
+message DocumentBlock {
+  string id = 1;
+  DocumentBlockKind kind = 2;
+  string text = 3;
+  repeated DocumentRow rows = 4;
+  repeated DocumentHighlight highlights = 5;
+}
+
+enum DocumentBlockKind {
+  DOCUMENT_BLOCK_KIND_UNSPECIFIED = 0;
+  DOCUMENT_BLOCK_KIND_HEADING = 1;
+  DOCUMENT_BLOCK_KIND_PARAGRAPH = 2;
+  DOCUMENT_BLOCK_KIND_TABLE = 3;
+}
+
+message DocumentRow { repeated string cells = 1; }
+
+message DocumentHighlight {
+  string phrase = 1;
+  HighlightTone tone = 2;
+  string evidence_id = 3;
+}
+
+enum HighlightTone {
+  HIGHLIGHT_TONE_UNSPECIFIED = 0;
+  HIGHLIGHT_TONE_FACT = 1;
+  HIGHLIGHT_TONE_RISK = 2;
+  HIGHLIGHT_TONE_CLAIM = 3;
+}
+
+message XyView {
+  string x_label = 1;
+  string y_label = 2;
+  repeated XySeries series = 3;
+}
+
+message XySeries {
+  string id = 1;
+  string label = 2;
+  string unit = 3;
+  repeated XyPoint points = 4;
+}
+
+message XyPoint {
+  string x = 1;
+  double y = 2;
+  string evidence_id = 3;
+}
+
+message TableView {
+  repeated TableColumn columns = 1;
+  repeated TableRow rows = 2;
+}
+
+message TableColumn {
+  string key = 1;
+  string label = 2;
+  TableColumnKind kind = 3;
+}
+
+enum TableColumnKind {
+  TABLE_COLUMN_KIND_UNSPECIFIED = 0;
+  TABLE_COLUMN_KIND_TEXT = 1;
+  TABLE_COLUMN_KIND_NUMBER = 2;
+  TABLE_COLUMN_KIND_DATE = 3;
+  TABLE_COLUMN_KIND_CONFIDENCE = 4;
+}
+
+message TableRow {
+  string id = 1;
+  map<string, google.protobuf.Value> values = 2;
+  repeated string evidence_ids = 3;
+}
+
+message SearchEntitiesRequest {
+  string query = 1;
+  uint32 limit = 2;
+}
+
+message SearchEntitiesResponse { repeated EntitySummary entities = 1; }
+
+message EntitySummary {
+  string id = 1;
+  string entity_type = 2;
+  string label = 3;
+  string subtitle = 4;
+}
+
+message GetEntityGraphRequest {
+  string root_entity_id = 1;
+  uint32 depth = 2;
+}
+
+message GetDocumentRequest { string document_id = 1; }
+
+message BeginUploadRequest {
+  string filename = 1;
+  string declared_content_type = 2;
+  uint64 byte_length = 3;
+  string client_sha256 = 4;
+}
+
+message BeginUploadResponse {
+  string upload_id = 1;
+  uint64 part_size = 2;
+  google.protobuf.Timestamp expires_at = 3;
+}
+
+message CompletedPart {
+  uint32 part_number = 1;
+  string etag = 2;
+}
+
+message CompleteUploadRequest {
+  string upload_id = 1;
+  repeated CompletedPart parts = 2;
+  string sha256 = 3;
+}
+
+message CompleteUploadResponse {
+  string document_id = 1;
+  string status = 2;
+}
+
+message WatchExecutionRequest { string execution_id = 1; }
+
+message ExecutionEvent {
+  string execution_id = 1;
+  uint64 sequence = 2;
+  string stage = 3;
+  string message = 4;
+  google.protobuf.Timestamp occurred_at = 5;
+}
+

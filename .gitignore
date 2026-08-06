@@ -9,3 +9,5 @@ crates/gumbot/py/.venv/
 **/.vscode
 vux/node_modules
 vux/.svelte-kit
+
+**/.DS_STORE

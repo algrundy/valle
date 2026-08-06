@@ -1,0 +1,86 @@
+use std::{net::SocketAddr, str::FromStr};
+
+use anyhow::Context;
+use http::{
+    HeaderValue, Method,
+    header::{AUTHORIZATION, CONTENT_TYPE, HeaderName},
+};
+use tonic::transport::Server;
+use tower_http::cors::CorsLayer;
+
+use crate::{
+    AppState,
+    proto::{
+        FILE_DESCRIPTOR_SET, document_service_server::DocumentServiceServer,
+        entity_service_server::EntityServiceServer,
+        execution_service_server::ExecutionServiceServer, query_service_server::QueryServiceServer,
+        upload_service_server::UploadServiceServer,
+    },
+    services::{DocumentApi, EntityApi, ExecutionApi, QueryApi, UploadApi},
+};
+
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    pub address: SocketAddr,
+}
+
+impl ServerConfig {
+    pub fn from_env() -> anyhow::Result<Self> {
+        let raw = std::env::var("VAPI_ADDRESS").unwrap_or_else(|_| "127.0.0.1:50051".into());
+        Ok(Self {
+            address: SocketAddr::from_str(&raw)
+                .with_context(|| format!("invalid VAPI_ADDRESS: {raw}"))?,
+        })
+    }
+}
+
+pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> {
+    let (health_reporter, health_service) = tonic_health::server::health_reporter();
+    health_reporter
+        .set_serving::<QueryServiceServer<QueryApi>>()
+        .await;
+
+    let reflection = tonic_reflection::server::Builder::configure()
+        .register_encoded_file_descriptor_set(FILE_DESCRIPTOR_SET)
+        .build_v1()?;
+
+    let cors = CorsLayer::new()
+        .allow_origin([
+            HeaderValue::from_static("http://localhost:5173"),
+            HeaderValue::from_static("http://127.0.0.1:5173"),
+        ])
+        .allow_methods([Method::POST])
+        .allow_headers([
+            CONTENT_TYPE,
+            AUTHORIZATION,
+            HeaderName::from_static("x-grpc-web"),
+            HeaderName::from_static("x-user-agent"),
+            HeaderName::from_static("grpc-timeout"),
+        ])
+        .expose_headers([
+            HeaderName::from_static("grpc-status"),
+            HeaderName::from_static("grpc-message"),
+            HeaderName::from_static("grpc-status-details-bin"),
+        ]);
+
+    tracing::info!(address = %config.address, "vapi listening");
+    Server::builder()
+        .accept_http1(true)
+        .layer(cors)
+        .layer(tonic_web::GrpcWebLayer::new())
+        .add_service(health_service)
+        .add_service(reflection)
+        .add_service(QueryServiceServer::new(QueryApi(state.clone())))
+        .add_service(EntityServiceServer::new(EntityApi(state.clone())))
+        .add_service(DocumentServiceServer::new(DocumentApi(state.clone())))
+        .add_service(UploadServiceServer::new(UploadApi(state)))
+        .add_service(ExecutionServiceServer::new(ExecutionApi))
+        .serve_with_shutdown(config.address, shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+    tracing::info!("shutdown requested");
+}

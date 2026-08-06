@@ -1,14 +1,15 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+//! Shared Virgil API contracts, service implementations, and server assembly.
+
+pub mod fixtures;
+pub mod server;
+pub mod services;
+pub mod state;
+
+pub mod proto {
+    tonic::include_proto!("virgil.v1");
+
+    pub const FILE_DESCRIPTOR_SET: &[u8] = tonic::include_file_descriptor_set!("vapi_descriptor");
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use server::{ServerConfig, serve};
+pub use state::AppState;

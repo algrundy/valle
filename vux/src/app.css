@@ -36,6 +36,12 @@ button { color: inherit; }
 .view-switcher { display:flex; padding:3px; border:1px solid #3c2b42; border-radius:10px; background:#110c14; }
 .view-switcher button { height:31px; padding:0 9px; border:0; border-radius:7px; background:transparent; color:#897b90; cursor:pointer; font-size:11px; }
 .view-switcher button:hover,.view-switcher button.active { color:#fff; background:#382040; }
+.api-state { display:flex; align-items:center; gap:.42rem; color:#897b90; font-size:.68rem; letter-spacing:.08em; text-transform:uppercase; white-space:nowrap; }
+.api-state span { width:.42rem; height:.42rem; border-radius:50%; background:#7d7184; box-shadow:0 0 0 3px rgba(125,113,132,.12); }
+.api-state.live { color:#b7d8bd; }
+.api-state.live span { background:#74b982; box-shadow:0 0 0 3px rgba(116,185,130,.13),0 0 12px rgba(116,185,130,.4); }
+.api-state.fallback { color:#d7b398; }
+.api-state.fallback span { background:#b8754b; }
 .search-wrap { position:relative; flex:1; max-width:480px; }
 .search-wrap > span { position:absolute; z-index:1; left:12px; top:9px; color:#8e8194; }
 .search-wrap input { width:100%; height:40px; padding:0 12px 0 35px; border:1px solid #3c2b42; border-radius:10px; outline:none; background:#17111a; color:#f7f1fa; }
