@@ -1,14 +1,12 @@
-pub mod ast;
-pub mod error;
-pub mod ir;
-pub mod parser;
+//! Virlang compiles bounded declarations of intent into immutable manifests.
+//! It does not execute flows, access storage, hold credentials, or schedule work.
 
-pub use ast::*;
-pub use error::{ParseError, Span};
-pub use ir::*;
-pub use parser::parse_file;
+mod compiler;
+mod error;
+mod manifest;
+mod parser;
 
-/// Parse Gumlang source and lower it into the stable compiler IR.
-pub fn compile_frontend(source: &str) -> Result<ProgramIr, ParseError> {
-    lower_file(parse_file(source)?)
-}
+pub use compiler::{AuthorPlane, CompileOptions, LanguageProfile, compile};
+pub use error::{CompileError, SourceLocation};
+pub use manifest::*;
+pub use parser::{ParsedDeclaration, ParsedProgram, parse};

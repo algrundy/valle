@@ -1,225 +1,211 @@
-use pest::iterators::Pair;
-use pest::Parser;
-use pest_derive::Parser;
+use std::collections::BTreeMap;
 
-use crate::ast::*;
-use crate::{ParseError, Span};
+use crate::{CompileError, SourceLocation};
 
-#[derive(Parser)]
-#[grammar = "virlang.pest"]
-struct GumParser;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedProgram {
+    pub declarations: Vec<ParsedDeclaration>,
+}
 
-pub fn parse_file(source: &str) -> Result<GumFile, ParseError> {
-    let mut parsed = GumParser::parse(Rule::file, source).map_err(map_pest_error)?;
-    let file = parsed.next().expect("file rule always yields one pair");
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedDeclaration {
+    pub kind: String,
+    pub name: String,
+    pub fields: BTreeMap<String, String>,
+    pub location: SourceLocation,
+}
 
+pub fn parse(source: &str) -> Result<ParsedProgram, CompileError> {
+    let mut cursor = 0;
     let mut declarations = Vec::new();
-    let mut blocks = Vec::new();
+    while let Some(start) = next_content(source, cursor) {
+        let (kind, after_kind) = word(source, start)?;
+        let (name_start, _) = next_token(source, after_kind)
+            .ok_or_else(|| CompileError::new("missing declaration name", source, after_kind))?;
+        let (name, after_name) = word(source, name_start)?;
+        let brace = next_content(source, after_name)
+            .ok_or_else(|| CompileError::new("missing declaration body", source, after_name))?;
+        if source.as_bytes().get(brace) != Some(&b'{') {
+            return Err(CompileError::new(
+                "expected `{` after declaration name",
+                source,
+                brace,
+            ));
+        }
+        let end = matching_brace(source, brace)?;
+        let body = source
+            .get(brace + 1..end)
+            .ok_or_else(|| CompileError::new("invalid declaration body", source, brace))?;
+        declarations.push(ParsedDeclaration {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            fields: parse_fields(body, source, brace + 1)?,
+            location: CompileError::new("", source, start).location,
+        });
+        cursor = end + 1;
+    }
+    Ok(ParsedProgram { declarations })
+}
 
-    for pair in file.into_inner() {
-        match pair.as_rule() {
-            Rule::declaration => declarations.push(parse_declaration(single_inner(pair)?)?),
-            Rule::block => blocks.push(parse_block(single_inner(pair)?, source)?),
-            Rule::EOI => {}
-            rule => return Err(unexpected(rule, pair_span(&pair))),
+fn parse_fields(
+    body: &str,
+    source: &str,
+    base: usize,
+) -> Result<BTreeMap<String, String>, CompileError> {
+    let mut fields = BTreeMap::new();
+    let mut offset = 0;
+    while let Some(start) = next_content(body, offset) {
+        let line_end = statement_end(body, start)?;
+        let statement = body
+            .get(start..line_end)
+            .ok_or_else(|| CompileError::new("invalid field", source, base + start))?
+            .trim();
+        if statement.is_empty() {
+            offset = line_end.saturating_add(1);
+            continue;
+        }
+        let (key, value) = statement.split_once(':').ok_or_else(|| {
+            CompileError::new("fields must use `name: value`", source, base + start)
+        })?;
+        let key = key.trim();
+        let value = value.trim().trim_end_matches(',').trim();
+        if key.is_empty() || value.is_empty() {
+            return Err(CompileError::new(
+                "field name and value cannot be empty",
+                source,
+                base + start,
+            ));
+        }
+        if fields.insert(key.to_owned(), value.to_owned()).is_some() {
+            return Err(CompileError::new(
+                format!("duplicate field `{key}`"),
+                source,
+                base + start,
+            ));
+        }
+        offset = line_end.saturating_add(1);
+    }
+    Ok(fields)
+}
+
+fn statement_end(source: &str, start: usize) -> Result<usize, CompileError> {
+    let mut square = 0usize;
+    let mut curly = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (relative, ch) in source.get(start..).unwrap_or_default().char_indices() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => quoted = true,
+            '[' => square += 1,
+            ']' => {
+                square = square
+                    .checked_sub(1)
+                    .ok_or_else(|| CompileError::new("unmatched `]`", source, start + relative))?
+            }
+            '{' => curly += 1,
+            '}' => {
+                curly = curly
+                    .checked_sub(1)
+                    .ok_or_else(|| CompileError::new("unmatched `}`", source, start + relative))?
+            }
+            '\n' if square == 0 && curly == 0 => return Ok(start + relative),
+            _ => {}
         }
     }
-
-    Ok(GumFile { declarations, blocks })
-}
-
-fn parse_declaration(pair: Pair<'_, Rule>) -> Result<Declaration, ParseError> {
-    let span = pair_span(&pair);
-    match pair.as_rule() {
-        Rule::structured_source | Rule::unstructured_source | Rule::symbols_source => {
-            let rule = pair.as_rule();
-            let mut inner = pair.into_inner();
-            let alias = required(&mut inner, "source alias", span)?.as_str().to_owned();
-            let location_pair = required(&mut inner, "source location", span)?;
-            let location = strip_brackets(location_pair.as_str()).to_owned();
-            let declaration = SourceDecl { alias, location, span };
-            Ok(match rule {
-                Rule::structured_source => Declaration::StructuredSource(declaration),
-                Rule::unstructured_source => Declaration::UnstructuredSource(declaration),
-                Rule::symbols_source => Declaration::Symbols(declaration),
-                _ => unreachable!(),
-            })
-        }
-        Rule::gazetteer => {
-            let mut inner = pair.into_inner();
-            let path = required(&mut inner, "gazetteer path", span)?.as_str().trim().to_owned();
-            let weight_pair = required(&mut inner, "gazetteer weight", span)?;
-            let weight = weight_pair.as_str().parse::<f64>().map_err(|error| {
-                ParseError::new(format!("invalid gazetteer weight: {error}"), pair_span(&weight_pair))
-            })?;
-            Ok(Declaration::Gazetteer(GazetteerDecl { path, weight, span }))
-        }
-        rule => Err(unexpected(rule, span)),
+    if quoted || square != 0 || curly != 0 {
+        return Err(CompileError::new("unterminated field value", source, start));
     }
+    Ok(source.len())
 }
 
-fn parse_block(pair: Pair<'_, Rule>, source: &str) -> Result<Block, ParseError> {
-    match pair.as_rule() {
-        Rule::flow_block => parse_flow(pair),
-        Rule::fact_block => parse_generic(pair, source, BlockKind::Fact).map(Block::Fact),
-        Rule::query_block => parse_generic(pair, source, BlockKind::Query).map(Block::Query),
-        Rule::search_block => parse_generic(pair, source, BlockKind::Search).map(Block::Search),
-        Rule::compare_block => parse_generic(pair, source, BlockKind::Compare).map(Block::Compare),
-        Rule::view_block => parse_generic(pair, source, BlockKind::View).map(Block::View),
-        Rule::action_block => parse_generic(pair, source, BlockKind::Action).map(Block::Action),
-        Rule::gumline_block => parse_generic(pair, source, BlockKind::Gumline).map(Block::Gumline),
-        Rule::symbols_block => parse_generic(pair, source, BlockKind::Symbols).map(Block::Symbols),
-        rule => Err(unexpected(rule, pair_span(&pair))),
-    }
-}
-
-fn parse_generic(pair: Pair<'_, Rule>, _source: &str, kind: BlockKind) -> Result<GenericBlock, ParseError> {
-    let span = pair_span(&pair);
-    let mut inner = pair.into_inner();
-    let first = required(&mut inner, "block body", span)?;
-
-    let (name, body_pair) = if first.as_rule() == Rule::generic_body {
-        (String::new(), first)
-    } else {
-        let body = required(&mut inner, "block body", span)?;
-        (first.as_str().to_owned(), body)
-    };
-
-    let raw = body_pair.as_str();
-    let body = raw
-        .strip_prefix('{')
-        .and_then(|value| value.strip_suffix('}'))
-        .unwrap_or(raw)
-        .to_owned();
-
-    Ok(GenericBlock { kind, name, body, span })
-}
-
-fn parse_flow(pair: Pair<'_, Rule>) -> Result<Block, ParseError> {
-    let span = pair_span(&pair);
-    let mut inner = pair.into_inner();
-    let name = required(&mut inner, "flow name", span)?.as_str().to_owned();
-    let mut fields = Vec::new();
-    let mut steps = Vec::new();
-    let mut hooks = Vec::new();
-
-    for item in inner {
-        match item.as_rule() {
-            Rule::field => fields.push(parse_field(item)?),
-            Rule::flow_step => steps.push(parse_step(item)?),
-            Rule::hook => hooks.push(parse_hook(item)?),
-            rule => return Err(unexpected(rule, pair_span(&item))),
+fn matching_brace(source: &str, open: usize) -> Result<usize, CompileError> {
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (relative, ch) in source.get(open..).unwrap_or_default().char_indices() {
+        let offset = open + relative;
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => quoted = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| CompileError::new("unmatched `}`", source, offset))?;
+                if depth == 0 {
+                    return Ok(offset);
+                }
+            }
+            _ => {}
         }
     }
-
-    Ok(Block::Flow(FlowBlock { name, fields, steps, hooks, span }))
+    Err(CompileError::new("unclosed declaration body", source, open))
 }
 
-fn parse_step(pair: Pair<'_, Rule>) -> Result<FlowStep, ParseError> {
-    let span = pair_span(&pair);
-    let mut inner = pair.into_inner();
-    let name = required(&mut inner, "step name", span)?.as_str().to_owned();
-    let fields = inner.map(parse_field).collect::<Result<Vec<_>, _>>()?;
-    Ok(FlowStep { name, fields, span })
-}
-
-fn parse_field(pair: Pair<'_, Rule>) -> Result<Field, ParseError> {
-    let span = pair_span(&pair);
-    let mut inner = pair.into_inner();
-    let name = required(&mut inner, "field name", span)?.as_str().to_owned();
-    let value = parse_value(required(&mut inner, "field value", span)?)?;
-    Ok(Field { name, value, span })
-}
-
-fn parse_value(pair: Pair<'_, Rule>) -> Result<Value, ParseError> {
-    let span = pair_span(&pair);
-    match pair.as_rule() {
-        Rule::string => unquote(pair.as_str()).map(Value::String).map_err(|message| ParseError::new(message, span)),
-        Rule::number => Ok(Value::Number(pair.as_str().to_owned())),
-        Rule::duration => Ok(Value::Duration(pair.as_str().to_owned())),
-        Rule::boolean => Ok(Value::Boolean(pair.as_str() == "true")),
-        Rule::qualified_name => Ok(Value::Identifier(pair.as_str().to_owned())),
-        Rule::binding => Ok(Value::Binding(pair.as_str().to_owned())),
-        Rule::raw_value => Ok(Value::Raw(pair.as_str().trim().to_owned())),
-        Rule::array => pair.into_inner().map(parse_value).collect::<Result<Vec<_>, _>>().map(Value::Array),
-        Rule::object => pair.into_inner().map(parse_field).collect::<Result<Vec<_>, _>>().map(Value::Object),
-        rule => Err(unexpected(rule, span)),
-    }
-}
-
-fn parse_hook(pair: Pair<'_, Rule>) -> Result<Hook, ParseError> {
-    let span = pair_span(&pair);
-    let mut inner = pair.into_inner();
-    let event_pair = required(&mut inner, "hook event", span)?;
-    let target_kind = required(&mut inner, "hook target kind", span)?.as_str().to_owned();
-    let target = required(&mut inner, "hook target", span)?.as_str().to_owned();
-    let condition = inner.next().map(|condition| {
-        condition.into_inner().next().map(|raw| raw.as_str().trim().to_owned()).unwrap_or_default()
-    });
-
-    let event = match event_pair.as_str() {
-        "complete" => HookEvent::Complete,
-        "failure" => HookEvent::Failure,
-        "success" => HookEvent::Success,
-        other => HookEvent::Named(other.to_owned()),
-    };
-
-    Ok(Hook { event, target_kind, target, condition, span })
-}
-
-fn single_inner(pair: Pair<'_, Rule>) -> Result<Pair<'_, Rule>, ParseError> {
-    let span = pair_span(&pair);
-    pair.into_inner().next().ok_or_else(|| ParseError::new("expected nested grammar item", span))
-}
-
-fn required<'a>(
-    inner: &mut pest::iterators::Pairs<'a, Rule>,
-    expected: &str,
-    span: Span,
-) -> Result<Pair<'a, Rule>, ParseError> {
-    inner.next().ok_or_else(|| ParseError::new(format!("expected {expected}"), span))
-}
-
-fn pair_span(pair: &Pair<'_, Rule>) -> Span {
-    let span = pair.as_span();
-    Span::new(span.start(), span.end())
-}
-
-fn unexpected(rule: Rule, span: Span) -> ParseError {
-    ParseError::new(format!("unexpected grammar rule: {rule:?}"), span)
-}
-
-fn strip_brackets(value: &str) -> &str {
-    value.strip_prefix('[').and_then(|value| value.strip_suffix(']')).unwrap_or(value)
-}
-
-fn unquote(value: &str) -> Result<String, &'static str> {
-    let value = value.strip_prefix('"').and_then(|value| value.strip_suffix('"')).ok_or("invalid string literal")?;
-    let mut output = String::with_capacity(value.len());
-    let mut chars = value.chars();
-    while let Some(character) = chars.next() {
-        if character == '\\' {
-            let escaped = chars.next().ok_or("unterminated escape sequence")?;
-            output.push(match escaped {
-                'n' => '\n',
-                'r' => '\r',
-                't' => '\t',
-                '"' => '"',
-                '\\' => '\\',
-                other => other,
-            });
-        } else {
-            output.push(character);
+fn next_content(source: &str, mut cursor: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    while cursor < bytes.len() {
+        if bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+            continue;
         }
+        if bytes.get(cursor..cursor + 2) == Some(b"//") {
+            cursor = source
+                .get(cursor..)?
+                .find('\n')
+                .map_or(bytes.len(), |relative| cursor + relative + 1);
+            continue;
+        }
+        return Some(cursor);
     }
-    Ok(output)
+    None
 }
 
-fn map_pest_error(error: pest::error::Error<Rule>) -> ParseError {
-    use pest::error::InputLocation;
-    let span = match error.location {
-        InputLocation::Pos(position) => Span::new(position, position),
-        InputLocation::Span((start, end)) => Span::new(start, end),
-    };
-    ParseError::new(error.to_string(), span)
+fn next_token(source: &str, cursor: usize) -> Option<(usize, usize)> {
+    let start = next_content(source, cursor)?;
+    Some((start, start))
+}
+
+fn word(source: &str, start: usize) -> Result<(&str, usize), CompileError> {
+    let end = source
+        .get(start..)
+        .unwrap_or_default()
+        .find(|ch: char| ch.is_whitespace() || ch == '{')
+        .map_or(source.len(), |relative| start + relative);
+    if end == start {
+        return Err(CompileError::new("expected identifier", source, start));
+    }
+    let value = source
+        .get(start..end)
+        .ok_or_else(|| CompileError::new("invalid identifier", source, start))?;
+    if !value
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+    {
+        return Err(CompileError::new(
+            format!("invalid identifier `{value}`"),
+            source,
+            start,
+        ));
+    }
+    Ok((value, end))
 }

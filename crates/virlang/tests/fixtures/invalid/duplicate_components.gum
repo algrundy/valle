@@ -1,2 +1,0 @@
-fact demo.same { predicate: FIRST }
-query demo.same { use demo.same }

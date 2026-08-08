@@ -1,36 +1,46 @@
-use std::fmt;
+use std::{error::Error, fmt};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Span {
-    pub start: usize,
-    pub end: usize,
-}
+use serde::{Deserialize, Serialize};
 
-impl Span {
-    pub const fn new(start: usize, end: usize) -> Self {
-        Self { start, end }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceLocation {
+    pub offset: usize,
+    pub line: usize,
+    pub column: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseError {
+pub struct CompileError {
     pub message: String,
-    pub span: Span,
+    pub location: SourceLocation,
 }
 
-impl ParseError {
-    pub fn new(message: impl Into<String>, span: Span) -> Self {
+impl CompileError {
+    pub(crate) fn new(message: impl Into<String>, source: &str, offset: usize) -> Self {
+        let prefix = source.get(..offset).unwrap_or(source);
+        let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        let column = prefix
+            .rsplit_once('\n')
+            .map_or(prefix.len() + 1, |(_, tail)| tail.len() + 1);
         Self {
             message: message.into(),
-            span,
+            location: SourceLocation {
+                offset,
+                line,
+                column,
+            },
         }
     }
 }
 
-impl fmt::Display for ParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} at byte {}..{}", self.message, self.span.start, self.span.end)
+impl fmt::Display for CompileError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} at {}:{}",
+            self.message, self.location.line, self.location.column
+        )
     }
 }
 
-impl std::error::Error for ParseError {}
+impl Error for CompileError {}
