@@ -1404,6 +1404,7 @@ dependencies = [
  "async-trait",
  "blake3",
  "chrono",
+ "proto",
  "serde",
  "serde_json",
  "tokio",
@@ -1928,6 +1929,7 @@ name = "extract"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "hex",
  "image",
  "kamadak-exif",
@@ -1935,6 +1937,7 @@ dependencies = [
  "lofty",
  "lopdf",
  "pdf-extract",
+ "proto",
  "regex",
  "scraper",
  "serde",
@@ -4222,6 +4225,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "proto"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+]
+
+[[package]]
 name = "ptr_meta"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6299,6 +6310,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
+ "proto",
  "serde",
  "tokio",
 ]

@@ -8,6 +8,7 @@ pub mod pipeline;
 pub mod plan;
 pub mod rich_media;
 pub mod task;
+pub mod tenancy;
 pub mod web;
 
 pub use task::{

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::{
     AnalyticsEngine, ClaimResult, EnrichmentWork, PrivateWork, PublicWork, SearchIndexer, Target,
-    WorkProgress, WorkScope, WorkStateStore,
+    WorkProgress, WorkStateStore,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,9 +33,8 @@ where
     }
 
     pub async fn process(&self, work: Arc<EnrichmentWork>) -> anyhow::Result<ProcessReport> {
-        validate_scope(&work)?;
+        validate_work(&work)?;
         self.state.register(Arc::clone(&work)).await?;
-
         let analytics_error = if work.needs_analytics() {
             self.run_analytics(Arc::clone(&work))
                 .await
@@ -49,9 +48,13 @@ where
             .await
             .err()
             .map(|error| error.to_string());
-        let progress = self.state.progress(&work.work_id).await?.ok_or_else(|| {
-            anyhow::anyhow!("work disappeared after processing: {}", work.work_id)
-        })?;
+        let progress = self
+            .state
+            .progress(Arc::clone(&work.context), &work.work_id)
+            .await?
+            .ok_or_else(|| {
+                anyhow::anyhow!("work disappeared after processing: {}", work.work_id)
+            })?;
         Ok(ProcessReport {
             progress,
             analytics_error,
@@ -60,16 +63,21 @@ where
     }
 
     async fn run_analytics(&self, work: Arc<EnrichmentWork>) -> anyhow::Result<()> {
-        if self.state.claim(&work.work_id, Target::Analytics).await? != ClaimResult::Claimed {
+        if self
+            .state
+            .claim(Arc::clone(&work.context), &work.work_id, Target::Analytics)
+            .await?
+            != ClaimResult::Claimed
+        {
             return Ok(());
         }
-        let result = match &work.scope {
-            WorkScope::Public => {
+        let result = match work.context.private_capability() {
+            None => {
                 self.analytics
                     .enrich_public(PublicWork(Arc::clone(&work)))
                     .await
             }
-            WorkScope::Private { capability } => {
+            Some(capability) => {
                 self.analytics
                     .enrich_private(PrivateWork {
                         work: Arc::clone(&work),
@@ -79,25 +87,36 @@ where
             }
         };
         match result {
-            Ok(()) => self.state.complete(&work.work_id, Target::Analytics).await,
+            Ok(()) => {
+                self.state
+                    .complete(Arc::clone(&work.context), &work.work_id, Target::Analytics)
+                    .await
+            }
             Err(error) => {
-                self.state.fail(&work.work_id, Target::Analytics).await?;
+                self.state
+                    .fail(Arc::clone(&work.context), &work.work_id, Target::Analytics)
+                    .await?;
                 Err(error)
             }
         }
     }
 
     async fn run_search(&self, work: Arc<EnrichmentWork>) -> anyhow::Result<()> {
-        if self.state.claim(&work.work_id, Target::Search).await? != ClaimResult::Claimed {
+        if self
+            .state
+            .claim(Arc::clone(&work.context), &work.work_id, Target::Search)
+            .await?
+            != ClaimResult::Claimed
+        {
             return Ok(());
         }
-        let result = match &work.scope {
-            WorkScope::Public => {
+        let result = match work.context.private_capability() {
+            None => {
                 self.search
                     .index_public(PublicWork(Arc::clone(&work)))
                     .await
             }
-            WorkScope::Private { capability } => {
+            Some(capability) => {
                 self.search
                     .index_private(PrivateWork {
                         work: Arc::clone(&work),
@@ -107,21 +126,30 @@ where
             }
         };
         match result {
-            Ok(()) => self.state.complete(&work.work_id, Target::Search).await,
+            Ok(()) => {
+                self.state
+                    .complete(Arc::clone(&work.context), &work.work_id, Target::Search)
+                    .await
+            }
             Err(error) => {
-                self.state.fail(&work.work_id, Target::Search).await?;
+                self.state
+                    .fail(Arc::clone(&work.context), &work.work_id, Target::Search)
+                    .await?;
                 Err(error)
             }
         }
     }
 }
 
-fn validate_scope(work: &EnrichmentWork) -> anyhow::Result<()> {
-    if let WorkScope::Private { capability } = &work.scope {
-        anyhow::ensure!(
-            !capability.tenant_id().as_str().is_empty(),
-            "private capability has no tenant"
-        );
-    }
+fn validate_work(work: &EnrichmentWork) -> anyhow::Result<()> {
+    anyhow::ensure!(!work.work_id.trim().is_empty(), "work id is empty");
+    anyhow::ensure!(
+        !work.context.execution().execution_id.trim().is_empty(),
+        "execution id is empty"
+    );
+    anyhow::ensure!(
+        !work.context.execution().trace_id.trim().is_empty(),
+        "trace id is empty"
+    );
     Ok(())
 }

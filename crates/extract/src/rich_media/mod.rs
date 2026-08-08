@@ -14,7 +14,7 @@ pub use traits::{
 pub fn default_extractors() -> Vec<Box<dyn RichMediaExtractor + Send + Sync>> {
     vec![
         Box::new(pdf::PdfExtractor::default()),
-        Box::new(image::ImageExtractor::default()),
-        Box::new(audio::AudioExtractor::default()),
+        Box::new(image::ImageExtractor),
+        Box::new(audio::AudioExtractor),
     ]
 }

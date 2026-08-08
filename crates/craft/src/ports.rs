@@ -4,9 +4,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
 use crate::{
-    CandidateObject, CandidateSet, DerivationPlan, DerivationScope, ExecutionReceipt,
-    ExpirationWork, FactBatchCommit, PrivateDerivationRequest, PrivateStorageCapability,
-    PublicDerivationRequest, TweakWorkItem,
+    CandidateObject, CandidateSet, CraftContext, DerivationPlan, ExecutionReceipt, ExpirationWork,
+    FactBatchCommit, PrivateDerivationRequest, PrivateStorageCapability, PublicDerivationRequest,
+    TweakWorkItem,
 };
 
 #[async_trait]
@@ -14,7 +14,7 @@ pub trait CandidateCatalog: Send + Sync {
     async fn put(&self, set: Arc<CandidateSet>) -> anyhow::Result<()>;
     async fn get(
         &self,
-        scope: &DerivationScope,
+        context: &CraftContext,
         id: &str,
     ) -> anyhow::Result<Option<Arc<CandidateSet>>>;
 }
@@ -40,7 +40,7 @@ pub trait DerivationEngine: Send + Sync {
 pub trait FinalizationStore: Send + Sync {
     async fn commit(
         &self,
-        scope: &DerivationScope,
+        context: &CraftContext,
         run_id: &str,
     ) -> anyhow::Result<Option<Arc<FactBatchCommit>>>;
     async fn finalize(
@@ -52,7 +52,7 @@ pub trait FinalizationStore: Send + Sync {
     async fn due(&self, now: DateTime<Utc>) -> anyhow::Result<Vec<ExpirationWork>>;
     async fn mark_expired(
         &self,
-        scope: &DerivationScope,
+        context: &CraftContext,
         candidate_set_id: &str,
     ) -> anyhow::Result<()>;
 }

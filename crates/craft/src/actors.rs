@@ -5,11 +5,11 @@ use chrono::{DateTime, Utc};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    CandidateCatalog, CandidateSet, DerivationScope, ExpirationWork, FactBatchCommit,
+    CandidateCatalog, CandidateSet, CraftContext, ExpirationWork, FactBatchCommit,
     FinalizationStore, TweakWorkItem,
 };
 
-const CHANNEL_CAPACITY: usize = 128;
+const CAPACITY: usize = 128;
 
 #[derive(Clone)]
 pub struct CandidateCatalogActor {
@@ -19,7 +19,7 @@ pub struct CandidateCatalogActor {
 enum CandidateCommand {
     Put(Arc<CandidateSet>, oneshot::Sender<anyhow::Result<()>>),
     Get(
-        DerivationScope,
+        Arc<CraftContext>,
         String,
         oneshot::Sender<anyhow::Result<Option<Arc<CandidateSet>>>>,
     ),
@@ -28,31 +28,29 @@ enum CandidateCommand {
 
 impl CandidateCatalogActor {
     pub fn spawn() -> Self {
-        let (tx, mut rx) = mpsc::channel(CHANNEL_CAPACITY);
+        let (tx, mut rx) = mpsc::channel(CAPACITY);
         tokio::spawn(async move {
             let mut sets: BTreeMap<String, Arc<CandidateSet>> = BTreeMap::new();
             while let Some(command) = rx.recv().await {
                 match command {
                     CandidateCommand::Put(set, reply) => {
                         let result = set.validate().and_then(|()| {
-                            let key = scoped_key(&set.scope, &set.candidate_set_id);
-                            if sets.contains_key(&key) {
-                                anyhow::bail!(
-                                    "candidate set already exists: {}",
-                                    set.candidate_set_id
-                                )
-                            }
+                            let key = scoped_key(&set.context, &set.candidate_set_id);
+                            anyhow::ensure!(
+                                !sets.contains_key(&key),
+                                "candidate set already exists in context: {}",
+                                set.candidate_set_id
+                            );
                             sets.insert(key, set);
                             Ok(())
                         });
-                        let _reply_closed = reply.send(result);
+                        let _closed = reply.send(result);
                     }
-                    CandidateCommand::Get(scope, id, reply) => {
-                        let value = sets.get(&scoped_key(&scope, &id)).cloned();
-                        let _reply_closed = reply.send(Ok(value));
+                    CandidateCommand::Get(context, id, reply) => {
+                        let _closed = reply.send(Ok(sets.get(&scoped_key(&context, &id)).cloned()));
                     }
                     CandidateCommand::Shutdown(reply) => {
-                        let _reply_closed = reply.send(());
+                        let _closed = reply.send(());
                         break;
                     }
                 }
@@ -66,10 +64,10 @@ impl CandidateCatalogActor {
         self.tx
             .send(CandidateCommand::Shutdown(reply))
             .await
-            .map_err(|_| anyhow::anyhow!("candidate catalog actor already stopped"))?;
+            .map_err(|_| anyhow::anyhow!("candidate actor already stopped"))?;
         response
             .await
-            .map_err(|_| anyhow::anyhow!("candidate catalog stopped before acknowledging shutdown"))
+            .map_err(|_| anyhow::anyhow!("candidate actor dropped shutdown response"))
     }
 }
 
@@ -80,25 +78,29 @@ impl CandidateCatalog for CandidateCatalogActor {
         self.tx
             .send(CandidateCommand::Put(set, reply))
             .await
-            .map_err(|_| anyhow::anyhow!("candidate catalog actor stopped"))?;
+            .map_err(|_| anyhow::anyhow!("candidate actor stopped"))?;
         response
             .await
-            .map_err(|_| anyhow::anyhow!("candidate catalog dropped response"))?
+            .map_err(|_| anyhow::anyhow!("candidate actor dropped response"))?
     }
 
     async fn get(
         &self,
-        scope: &DerivationScope,
+        context: &CraftContext,
         id: &str,
     ) -> anyhow::Result<Option<Arc<CandidateSet>>> {
         let (reply, response) = oneshot::channel();
         self.tx
-            .send(CandidateCommand::Get(scope.clone(), id.to_owned(), reply))
+            .send(CandidateCommand::Get(
+                Arc::new(context.clone()),
+                id.to_owned(),
+                reply,
+            ))
             .await
-            .map_err(|_| anyhow::anyhow!("candidate catalog actor stopped"))?;
+            .map_err(|_| anyhow::anyhow!("candidate actor stopped"))?;
         response
             .await
-            .map_err(|_| anyhow::anyhow!("candidate catalog dropped response"))?
+            .map_err(|_| anyhow::anyhow!("candidate actor dropped response"))?
     }
 }
 
@@ -107,16 +109,16 @@ pub struct FinalizationActor {
     tx: mpsc::Sender<FinalizationCommand>,
 }
 
-struct RetentionState {
-    scope: DerivationScope,
+struct Retention {
     candidate_set_id: String,
+    context: Arc<CraftContext>,
     expires_at: DateTime<Utc>,
     expired: bool,
 }
 
 enum FinalizationCommand {
     Get(
-        DerivationScope,
+        Arc<CraftContext>,
         String,
         oneshot::Sender<anyhow::Result<Option<Arc<FactBatchCommit>>>>,
     ),
@@ -130,36 +132,41 @@ enum FinalizationCommand {
         DateTime<Utc>,
         oneshot::Sender<anyhow::Result<Vec<ExpirationWork>>>,
     ),
-    MarkExpired(DerivationScope, String, oneshot::Sender<anyhow::Result<()>>),
+    MarkExpired(
+        Arc<CraftContext>,
+        String,
+        oneshot::Sender<anyhow::Result<()>>,
+    ),
+    Shutdown(oneshot::Sender<()>),
 }
 
 impl FinalizationActor {
     pub fn spawn() -> Self {
-        let (tx, mut rx) = mpsc::channel(CHANNEL_CAPACITY);
+        let (tx, mut rx) = mpsc::channel(CAPACITY);
         tokio::spawn(async move {
             let mut commits: BTreeMap<String, Arc<FactBatchCommit>> = BTreeMap::new();
             let mut outbox: Vec<TweakWorkItem> = Vec::new();
-            let mut retention: BTreeMap<String, RetentionState> = BTreeMap::new();
+            let mut retention: BTreeMap<String, Retention> = BTreeMap::new();
             while let Some(command) = rx.recv().await {
                 match command {
-                    FinalizationCommand::Get(scope, id, reply) => {
+                    FinalizationCommand::Get(context, run_id, reply) => {
                         let value = commits
-                            .get(&id)
-                            .filter(|commit| commit.scope == scope)
+                            .get(&run_id)
+                            .filter(|commit| commit.context == context)
                             .cloned();
-                        let _reply_closed = reply.send(Ok(value));
+                        let _closed = reply.send(Ok(value));
                     }
-                    FinalizationCommand::Finalize(commit, tweak, until, reply) => {
+                    FinalizationCommand::Finalize(commit, tweak, expires_at, reply) => {
                         let result = if commits.contains_key(&commit.run_id) {
                             Err(anyhow::anyhow!("run already committed: {}", commit.run_id))
                         } else {
                             for id in commit.candidate_set_ids.iter() {
                                 retention.insert(
-                                    scoped_key(&commit.scope, id),
-                                    RetentionState {
-                                        scope: commit.scope.clone(),
+                                    scoped_key(&commit.context, id),
+                                    Retention {
                                         candidate_set_id: id.clone(),
-                                        expires_at: until,
+                                        context: Arc::clone(&commit.context),
+                                        expires_at,
                                         expired: false,
                                     },
                                 );
@@ -168,44 +175,46 @@ impl FinalizationActor {
                             outbox.push(tweak);
                             Ok(())
                         };
-                        let _reply_closed = reply.send(result);
+                        let _closed = reply.send(result);
                     }
                     FinalizationCommand::Due(now, reply) => {
                         let due = retention
-                            .iter()
-                            .filter(|(_, state)| !state.expired && state.expires_at <= now)
-                            .map(|(_, state)| ExpirationWork {
-                                candidate_set_id: state.candidate_set_id.clone(),
-                                scope: state.scope.clone(),
-                                expires_at: state.expires_at,
+                            .values()
+                            .filter(|item| !item.expired && item.expires_at <= now)
+                            .map(|item| ExpirationWork {
+                                candidate_set_id: item.candidate_set_id.clone(),
+                                context: Arc::clone(&item.context),
+                                expires_at: item.expires_at,
                             })
                             .collect();
-                        let _reply_closed = reply.send(Ok(due));
+                        let _closed = reply.send(Ok(due));
                     }
-                    FinalizationCommand::MarkExpired(scope, id, reply) => {
+                    FinalizationCommand::MarkExpired(context, id, reply) => {
                         let result = retention
-                            .get_mut(&scoped_key(&scope, &id))
+                            .get_mut(&scoped_key(&context, &id))
                             .ok_or_else(|| anyhow::anyhow!("unknown retention record: {id}"))
-                            .and_then(|state| {
-                                anyhow::ensure!(state.scope == scope, "retention scope mismatch");
-                                state.expired = true;
-                                Ok(())
-                            });
-                        let _reply_closed = reply.send(result);
+                            .map(|item| item.expired = true);
+                        let _closed = reply.send(result);
+                    }
+                    FinalizationCommand::Shutdown(reply) => {
+                        let _closed = reply.send(());
+                        break;
                     }
                 }
             }
         });
         Self { tx }
     }
-}
 
-fn scoped_key(scope: &DerivationScope, id: &str) -> String {
-    match scope {
-        DerivationScope::Public => format!("public:{id}"),
-        DerivationScope::Private { capability } => {
-            format!("private:{}:{id}", capability.tenant_id().as_str())
-        }
+    pub async fn shutdown(&self) -> anyhow::Result<()> {
+        let (reply, response) = oneshot::channel();
+        self.tx
+            .send(FinalizationCommand::Shutdown(reply))
+            .await
+            .map_err(|_| anyhow::anyhow!("finalization actor already stopped"))?;
+        response
+            .await
+            .map_err(|_| anyhow::anyhow!("finalization actor dropped shutdown response"))
     }
 }
 
@@ -213,13 +222,13 @@ fn scoped_key(scope: &DerivationScope, id: &str) -> String {
 impl FinalizationStore for FinalizationActor {
     async fn commit(
         &self,
-        scope: &DerivationScope,
+        context: &CraftContext,
         run_id: &str,
     ) -> anyhow::Result<Option<Arc<FactBatchCommit>>> {
         let (reply, response) = oneshot::channel();
         self.tx
             .send(FinalizationCommand::Get(
-                scope.clone(),
+                Arc::new(context.clone()),
                 run_id.to_owned(),
                 reply,
             ))
@@ -257,11 +266,11 @@ impl FinalizationStore for FinalizationActor {
             .map_err(|_| anyhow::anyhow!("finalization actor dropped response"))?
     }
 
-    async fn mark_expired(&self, scope: &DerivationScope, id: &str) -> anyhow::Result<()> {
+    async fn mark_expired(&self, context: &CraftContext, id: &str) -> anyhow::Result<()> {
         let (reply, response) = oneshot::channel();
         self.tx
             .send(FinalizationCommand::MarkExpired(
-                scope.clone(),
+                Arc::new(context.clone()),
                 id.to_owned(),
                 reply,
             ))
@@ -271,4 +280,8 @@ impl FinalizationStore for FinalizationActor {
             .await
             .map_err(|_| anyhow::anyhow!("finalization actor dropped response"))?
     }
+}
+
+fn scoped_key(context: &CraftContext, id: &str) -> String {
+    format!("{}:{id}", context.scope_key())
 }

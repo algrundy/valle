@@ -4,7 +4,9 @@ use async_trait::async_trait;
 use chrono::Utc;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{ClaimResult, EnrichmentWork, Target, TargetState, WorkProgress, WorkStateStore};
+use crate::{
+    ClaimResult, EnrichmentWork, Target, TargetState, TweakContext, WorkProgress, WorkStateStore,
+};
 
 const CHANNEL_CAPACITY: usize = 128;
 
@@ -23,14 +25,21 @@ enum Command {
         Arc<EnrichmentWork>,
         oneshot::Sender<anyhow::Result<WorkProgress>>,
     ),
-    Claim(String, Target, oneshot::Sender<anyhow::Result<ClaimResult>>),
+    Claim(
+        Arc<TweakContext>,
+        String,
+        Target,
+        oneshot::Sender<anyhow::Result<ClaimResult>>,
+    ),
     Set(
+        Arc<TweakContext>,
         String,
         Target,
         TargetState,
         oneshot::Sender<anyhow::Result<()>>,
     ),
     Get(
+        Arc<TweakContext>,
         String,
         oneshot::Sender<anyhow::Result<Option<WorkProgress>>>,
     ),
@@ -45,11 +54,13 @@ impl WorkStateActor {
             while let Some(command) = rx.recv().await {
                 match command {
                     Command::Register(work, reply) => {
+                        let key = work.context.state_key(&work.work_id);
                         let progress = entries
-                            .entry(work.work_id.clone())
+                            .entry(key)
                             .or_insert_with(|| Entry {
                                 progress: WorkProgress {
                                     work_id: work.work_id.clone(),
+                                    execution_id: work.context.execution().execution_id.clone(),
                                     analytics: if work.needs_analytics() {
                                         TargetState::Pending
                                     } else {
@@ -68,10 +79,11 @@ impl WorkStateActor {
                             .clone();
                         let _closed = reply.send(Ok(progress));
                     }
-                    Command::Claim(id, target, reply) => {
+                    Command::Claim(context, id, target, reply) => {
+                        let key = context.state_key(&id);
                         let result = entries
-                            .get_mut(&id)
-                            .ok_or_else(|| anyhow::anyhow!("unknown work: {id}"))
+                            .get_mut(&key)
+                            .ok_or_else(|| anyhow::anyhow!("unknown work in execution scope: {id}"))
                             .map(|entry| {
                                 let state = target_state_mut(&mut entry.progress, target);
                                 match *state {
@@ -86,18 +98,20 @@ impl WorkStateActor {
                             });
                         let _closed = reply.send(result);
                     }
-                    Command::Set(id, target, state, reply) => {
+                    Command::Set(context, id, target, state, reply) => {
+                        let key = context.state_key(&id);
                         let result = entries
-                            .get_mut(&id)
-                            .ok_or_else(|| anyhow::anyhow!("unknown work: {id}"))
+                            .get_mut(&key)
+                            .ok_or_else(|| anyhow::anyhow!("unknown work in execution scope: {id}"))
                             .map(|entry| {
                                 *target_state_mut(&mut entry.progress, target) = state;
                                 entry.progress.updated_at = Utc::now();
                             });
                         let _closed = reply.send(result);
                     }
-                    Command::Get(id, reply) => {
-                        let _closed = reply.send(Ok(entries.get(&id).map(|entry| {
+                    Command::Get(context, id, reply) => {
+                        let key = context.state_key(&id);
+                        let _closed = reply.send(Ok(entries.get(&key).map(|entry| {
                             let _keep_work_alive = &entry.work;
                             entry.progress.clone()
                         })));
@@ -151,34 +165,52 @@ impl WorkStateStore for WorkStateActor {
         let (reply, response) = oneshot::channel();
         self.request(Command::Register(work, reply), response).await
     }
-
-    async fn claim(&self, id: &str, target: Target) -> anyhow::Result<ClaimResult> {
-        let (reply, response) = oneshot::channel();
-        self.request(Command::Claim(id.to_owned(), target, reply), response)
-            .await
-    }
-
-    async fn complete(&self, id: &str, target: Target) -> anyhow::Result<()> {
+    async fn claim(
+        &self,
+        context: Arc<TweakContext>,
+        id: &str,
+        target: Target,
+    ) -> anyhow::Result<ClaimResult> {
         let (reply, response) = oneshot::channel();
         self.request(
-            Command::Set(id.to_owned(), target, TargetState::Complete, reply),
+            Command::Claim(context, id.to_owned(), target, reply),
             response,
         )
         .await
     }
-
-    async fn fail(&self, id: &str, target: Target) -> anyhow::Result<()> {
+    async fn complete(
+        &self,
+        context: Arc<TweakContext>,
+        id: &str,
+        target: Target,
+    ) -> anyhow::Result<()> {
         let (reply, response) = oneshot::channel();
         self.request(
-            Command::Set(id.to_owned(), target, TargetState::Failed, reply),
+            Command::Set(context, id.to_owned(), target, TargetState::Complete, reply),
             response,
         )
         .await
     }
-
-    async fn progress(&self, id: &str) -> anyhow::Result<Option<WorkProgress>> {
+    async fn fail(
+        &self,
+        context: Arc<TweakContext>,
+        id: &str,
+        target: Target,
+    ) -> anyhow::Result<()> {
         let (reply, response) = oneshot::channel();
-        self.request(Command::Get(id.to_owned(), reply), response)
+        self.request(
+            Command::Set(context, id.to_owned(), target, TargetState::Failed, reply),
+            response,
+        )
+        .await
+    }
+    async fn progress(
+        &self,
+        context: Arc<TweakContext>,
+        id: &str,
+    ) -> anyhow::Result<Option<WorkProgress>> {
+        let (reply, response) = oneshot::channel();
+        self.request(Command::Get(context, id.to_owned(), reply), response)
             .await
     }
 }

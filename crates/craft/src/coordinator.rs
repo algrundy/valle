@@ -3,8 +3,8 @@ use std::sync::Arc;
 use chrono::{Duration, Utc};
 
 use crate::{
-    CandidateCatalog, CandidateObjectStore, CandidateSet, DerivationEngine, DerivationJob,
-    DerivationScope, FactBatchCommit, FinalizationStore, PlanProvider, PrivateDerivationRequest,
+    CandidateCatalog, CandidateObjectStore, CandidateSet, CraftContext, DerivationEngine,
+    DerivationJob, FactBatchCommit, FinalizationStore, PlanProvider, PrivateDerivationRequest,
     ProcessOutcome::PreviouslyCommitted, PublicDerivationRequest, TweakWorkItem, stable_id,
 };
 
@@ -45,36 +45,35 @@ where
             "job has no candidate sets"
         );
         let run_id = job.run_id();
-        if let Some(commit) = self.finalization.commit(&job.scope, &run_id).await? {
+        if let Some(commit) = self.finalization.commit(&job.context, &run_id).await? {
             return Ok(PreviouslyCommitted(commit));
         }
         let sets = self
-            .load_candidates(&job.scope, &job.candidate_set_ids)
+            .load_candidates(&job.context, &job.candidate_set_ids)
             .await?;
         let plan = self.plans.get(&job.plan_id, job.plan_revision).await?;
         validate_sources(&sets, &plan.required_sources)?;
         let input_rows = sets.iter().map(|set| set.total_rows()).sum();
         let candidates: Arc<[Arc<CandidateSet>]> = Arc::from(sets);
-        let receipt = match &job.scope {
-            DerivationScope::Public => {
-                self.engine
-                    .execute_public(PublicDerivationRequest {
-                        run_id: run_id.clone(),
-                        plan: Arc::clone(&plan),
-                        candidates,
-                    })
-                    .await?
-            }
-            DerivationScope::Private { capability } => {
-                self.engine
-                    .execute_private(PrivateDerivationRequest {
-                        run_id: run_id.clone(),
-                        capability: Arc::clone(capability),
-                        plan: Arc::clone(&plan),
-                        candidates,
-                    })
-                    .await?
-            }
+        let receipt = if let Some(capability) = job.context.private_capability() {
+            self.engine
+                .execute_private(PrivateDerivationRequest {
+                    run_id: run_id.clone(),
+                    context: Arc::clone(&job.context),
+                    capability: Arc::clone(capability),
+                    plan: Arc::clone(&plan),
+                    candidates,
+                })
+                .await?
+        } else {
+            self.engine
+                .execute_public(PublicDerivationRequest {
+                    run_id: run_id.clone(),
+                    context: Arc::clone(&job.context),
+                    plan: Arc::clone(&plan),
+                    candidates,
+                })
+                .await?
         };
         anyhow::ensure!(receipt.run_id == run_id, "engine returned a foreign run id");
 
@@ -87,7 +86,7 @@ where
             predicate_id: plan.predicate_id.clone(),
             predicate_revision: plan.predicate_revision,
             candidate_set_ids: Arc::clone(&job.candidate_set_ids),
-            scope: job.scope,
+            context: job.context,
             input_rows,
             facts_written: receipt.facts_written,
             committed_at,
@@ -107,13 +106,13 @@ where
 
     async fn load_candidates(
         &self,
-        scope: &DerivationScope,
+        context: &CraftContext,
         ids: &[String],
     ) -> anyhow::Result<Vec<Arc<CandidateSet>>> {
         let mut sets = Vec::with_capacity(ids.len());
         for id in ids {
-            let set = self.candidates.get(scope, id).await?.ok_or_else(|| {
-                anyhow::anyhow!("candidate set is absent from the authorized scope: {id}")
+            let set = self.candidates.get(context, id).await?.ok_or_else(|| {
+                anyhow::anyhow!("candidate set is absent from the authorized context: {id}")
             })?;
             set.validate()?;
             sets.push(set);
@@ -127,21 +126,20 @@ where
         for work in due {
             let set = self
                 .candidates
-                .get(&work.scope, &work.candidate_set_id)
+                .get(&work.context, &work.candidate_set_id)
                 .await?
                 .ok_or_else(|| {
                     anyhow::anyhow!("authorized candidate manifest missing during expiration")
                 })?;
-            match &work.scope {
-                DerivationScope::Public => objects.delete_public(Arc::clone(&set.objects)).await?,
-                DerivationScope::Private { capability } => {
-                    objects
-                        .delete_private(Arc::clone(capability), Arc::clone(&set.objects))
-                        .await?
-                }
+            if let Some(capability) = work.context.private_capability() {
+                objects
+                    .delete_private(Arc::clone(capability), Arc::clone(&set.objects))
+                    .await?;
+            } else {
+                objects.delete_public(Arc::clone(&set.objects)).await?;
             }
             self.finalization
-                .mark_expired(&work.scope, &work.candidate_set_id)
+                .mark_expired(&work.context, &work.candidate_set_id)
                 .await?;
             expired += 1;
         }

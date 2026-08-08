@@ -178,6 +178,7 @@ pub fn extract_resources(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_attr(
     doc: &Html,
     base: &Url,

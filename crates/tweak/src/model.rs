@@ -1,58 +1,37 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use proto::tenant::context::{DataScope, ExecutionContext, TenantContext};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct TenantId(String);
-
-impl TenantId {
-    pub fn from_authenticated_claim(value: impl Into<String>) -> anyhow::Result<Self> {
-        let value = value.into();
-        anyhow::ensure!(!value.trim().is_empty(), "authenticated tenant id is empty");
-        Ok(Self(value))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// A server-created capability. Its routes are already scoped to one tenant;
-/// adapters do not select private data by adding a tenant-id filter.
+/// Tweak's least-privilege routes for a single authenticated tenant.
+/// Identity lives in the shared proto context; credentials remain local.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivateStorageCapability {
-    tenant_id: TenantId,
-    cell_id: String,
+    tenant: Arc<TenantContext>,
     clickhouse_database: String,
     clickhouse_credential_ref: String,
     tantivy_index: String,
     minio_bucket: String,
     minio_credential_ref: String,
-    authorization_revision: u64,
 }
 
 impl PrivateStorageCapability {
-    #[allow(clippy::too_many_arguments)]
     pub fn from_authenticated_route(
-        tenant_id: TenantId,
-        cell_id: impl Into<String>,
+        tenant: Arc<TenantContext>,
         clickhouse_database: impl Into<String>,
         clickhouse_credential_ref: impl Into<String>,
         tantivy_index: impl Into<String>,
         minio_bucket: impl Into<String>,
         minio_credential_ref: impl Into<String>,
-        authorization_revision: u64,
     ) -> anyhow::Result<Self> {
         let capability = Self {
-            tenant_id,
-            cell_id: cell_id.into(),
+            tenant,
             clickhouse_database: clickhouse_database.into(),
             clickhouse_credential_ref: clickhouse_credential_ref.into(),
             tantivy_index: tantivy_index.into(),
             minio_bucket: minio_bucket.into(),
             minio_credential_ref: minio_credential_ref.into(),
-            authorization_revision,
         };
         capability.validate()?;
         Ok(capability)
@@ -60,7 +39,6 @@ impl PrivateStorageCapability {
 
     fn validate(&self) -> anyhow::Result<()> {
         for (label, value) in [
-            ("cell id", self.cell_id.as_str()),
             ("ClickHouse database", self.clickhouse_database.as_str()),
             (
                 "ClickHouse credential reference",
@@ -75,18 +53,11 @@ impl PrivateStorageCapability {
         ] {
             anyhow::ensure!(!value.trim().is_empty(), "{label} is empty");
         }
-        anyhow::ensure!(
-            self.authorization_revision > 0,
-            "authorization revision must be positive"
-        );
         Ok(())
     }
 
-    pub fn tenant_id(&self) -> &TenantId {
-        &self.tenant_id
-    }
-    pub fn cell_id(&self) -> &str {
-        &self.cell_id
+    pub fn tenant(&self) -> &Arc<TenantContext> {
+        &self.tenant
     }
     pub fn clickhouse_database(&self) -> &str {
         &self.clickhouse_database
@@ -105,23 +76,70 @@ impl PrivateStorageCapability {
     }
 }
 
+/// Shared request identity plus Tweak's resolved storage authority.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "visibility", rename_all = "snake_case")]
-pub enum WorkScope {
-    Public,
-    Private {
-        capability: Arc<PrivateStorageCapability>,
-    },
+pub struct TweakContext {
+    execution: Arc<ExecutionContext>,
+    private_capability: Option<Arc<PrivateStorageCapability>>,
 }
 
-/// Compile-time routing wrappers. Their fields are private, so an adapter
-/// cannot manufacture private work from a public item or vice versa.
+impl TweakContext {
+    pub fn public(execution: Arc<ExecutionContext>) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            matches!(execution.scope, DataScope::Public),
+            "public Tweak context requires public execution scope"
+        );
+        Ok(Self {
+            execution,
+            private_capability: None,
+        })
+    }
+
+    pub fn private(
+        execution: Arc<ExecutionContext>,
+        capability: Arc<PrivateStorageCapability>,
+    ) -> anyhow::Result<Self> {
+        let execution_tenant = execution.scope.private_tenant().ok_or_else(|| {
+            anyhow::anyhow!("private Tweak context requires private execution scope")
+        })?;
+        anyhow::ensure!(
+            execution_tenant == capability.tenant().as_ref(),
+            "execution tenant does not match private storage capability"
+        );
+        Ok(Self {
+            execution,
+            private_capability: Some(capability),
+        })
+    }
+
+    pub fn execution(&self) -> &Arc<ExecutionContext> {
+        &self.execution
+    }
+    pub fn private_capability(&self) -> Option<&Arc<PrivateStorageCapability>> {
+        self.private_capability.as_ref()
+    }
+
+    pub(crate) fn state_key(&self, work_id: &str) -> String {
+        match self.execution.scope.private_tenant() {
+            Some(tenant) => format!(
+                "private:{}:{}:{work_id}",
+                tenant.cell_id(),
+                tenant.tenant_id().as_str()
+            ),
+            None => format!("public:{work_id}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PublicWork(pub(crate) Arc<EnrichmentWork>);
 
 impl PublicWork {
     pub fn work(&self) -> &Arc<EnrichmentWork> {
         &self.0
+    }
+    pub fn context(&self) -> &Arc<TweakContext> {
+        &self.0.context
     }
 }
 
@@ -135,7 +153,9 @@ impl PrivateWork {
     pub fn work(&self) -> &Arc<EnrichmentWork> {
         &self.work
     }
-
+    pub fn context(&self) -> &Arc<TweakContext> {
+        &self.work.context
+    }
     pub fn capability(&self) -> &Arc<PrivateStorageCapability> {
         &self.capability
     }
@@ -165,7 +185,7 @@ pub enum EnrichmentInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnrichmentWork {
     pub work_id: String,
-    pub scope: WorkScope,
+    pub context: Arc<TweakContext>,
     pub input: EnrichmentInput,
     pub plan_revision: u32,
 }
@@ -174,7 +194,6 @@ impl EnrichmentWork {
     pub fn needs_analytics(&self) -> bool {
         matches!(self.input, EnrichmentInput::Facts { .. })
     }
-
     pub fn needs_search(&self) -> bool {
         true
     }
@@ -199,6 +218,7 @@ pub enum TargetState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkProgress {
     pub work_id: String,
+    pub execution_id: String,
     pub analytics: TargetState,
     pub search: TargetState,
     pub updated_at: DateTime<Utc>,

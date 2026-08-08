@@ -1,57 +1,35 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use chrono::{DateTime, Utc};
+use proto::tenant::context::{DataScope, ExecutionContext, TenantContext, TenantId};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct TenantId(String);
 
-impl TenantId {
-    pub fn from_authenticated_claim(value: impl Into<String>) -> anyhow::Result<Self> {
-        let value = value.into();
-        anyhow::ensure!(!value.trim().is_empty(), "authenticated tenant id is empty");
-        Ok(Self(value))
-    }
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// Server-created routing authority. No secrets are stored here: credential
-/// references are resolved by the private adapters inside the assigned cell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivateStorageCapability {
-    tenant_id: TenantId,
-    cell_id: String,
+    tenant: Arc<TenantContext>,
     clickhouse_database: String,
     clickhouse_credential_ref: String,
     candidate_bucket: String,
     minio_credential_ref: String,
-    authorization_revision: u64,
 }
 
 impl PrivateStorageCapability {
-    #[allow(clippy::too_many_arguments)]
     pub fn from_authenticated_route(
-        tenant_id: TenantId,
-        cell_id: impl Into<String>,
+        tenant: Arc<TenantContext>,
         clickhouse_database: impl Into<String>,
         clickhouse_credential_ref: impl Into<String>,
         candidate_bucket: impl Into<String>,
         minio_credential_ref: impl Into<String>,
-        authorization_revision: u64,
     ) -> anyhow::Result<Self> {
         let value = Self {
-            tenant_id,
-            cell_id: cell_id.into(),
+            tenant,
             clickhouse_database: clickhouse_database.into(),
             clickhouse_credential_ref: clickhouse_credential_ref.into(),
             candidate_bucket: candidate_bucket.into(),
             minio_credential_ref: minio_credential_ref.into(),
-            authorization_revision,
         };
         for (name, field) in [
-            ("cell", value.cell_id.as_str()),
             ("ClickHouse database", value.clickhouse_database.as_str()),
             (
                 "ClickHouse credential",
@@ -62,17 +40,11 @@ impl PrivateStorageCapability {
         ] {
             anyhow::ensure!(!field.trim().is_empty(), "{name} is empty");
         }
-        anyhow::ensure!(
-            authorization_revision > 0,
-            "authorization revision must be positive"
-        );
         Ok(value)
     }
-    pub fn tenant_id(&self) -> &TenantId {
-        &self.tenant_id
-    }
-    pub fn cell_id(&self) -> &str {
-        &self.cell_id
+
+    pub fn tenant(&self) -> &Arc<TenantContext> {
+        &self.tenant
     }
     pub fn clickhouse_database(&self) -> &str {
         &self.clickhouse_database
@@ -88,13 +60,69 @@ impl PrivateStorageCapability {
     }
 }
 
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "visibility", rename_all = "snake_case")]
-pub enum DerivationScope {
-    Public,
-    Private {
+pub struct CraftContext {
+    execution: Arc<ExecutionContext>,
+    private: Option<Arc<PrivateStorageCapability>>,
+}
+
+impl CraftContext {
+    pub fn public(execution: Arc<ExecutionContext>) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            matches!(execution.scope, DataScope::Public),
+            "public Craft context received private execution context"
+        );
+        Ok(Self {
+            execution,
+            private: None,
+        })
+    }
+
+    pub fn private(
+        execution: Arc<ExecutionContext>,
         capability: Arc<PrivateStorageCapability>,
-    },
+    ) -> anyhow::Result<Self> {
+        let tenant = execution.scope.private_tenant().ok_or_else(|| {
+            anyhow::anyhow!("private Craft context received public execution context")
+        })?;
+        anyhow::ensure!(
+            tenant == capability.tenant().as_ref(),
+            "Craft capability does not match authenticated execution tenant"
+        );
+        Ok(Self {
+            execution,
+            private: Some(capability),
+        })
+    }
+
+    pub fn execution(&self) -> &Arc<ExecutionContext> {
+        &self.execution
+    }
+    pub fn tenant(&self) -> Option<&TenantContext> {
+        self.execution.scope.private_tenant()
+    }
+    pub fn tenant_id(&self) -> Option<&TenantId> {
+        self.tenant().map(TenantContext::tenant_id)
+    }
+    pub fn private_capability(&self) -> Option<&Arc<PrivateStorageCapability>> {
+        self.private.as_ref()
+    }
+    pub fn is_public(&self) -> bool {
+        matches!(self.execution.scope, DataScope::Public)
+    }
+    pub fn scope_key(&self) -> String {
+        self.tenant().map_or_else(
+            || "public".into(),
+            |tenant| {
+                format!(
+                    "private:{}:{}",
+                    tenant.cell_id(),
+                    tenant.tenant_id().as_str()
+                )
+            },
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,7 +141,7 @@ pub struct CandidateSet {
     pub source_type: String,
     pub schema_id: String,
     pub schema_revision: u32,
-    pub scope: DerivationScope,
+    pub context: Arc<CraftContext>,
     pub objects: Arc<[CandidateObject]>,
     pub sealed_at: DateTime<Utc>,
 }
@@ -133,7 +161,7 @@ impl CandidateSet {
                 .all(|object| object.rows > 0 && object.bytes > 0),
             "candidate objects must be non-empty"
         );
-        if let DerivationScope::Private { capability } = &self.scope {
+        if let Some(capability) = self.context.private_capability() {
             anyhow::ensure!(
                 self.objects
                     .iter()
@@ -150,19 +178,13 @@ pub struct DerivationJob {
     pub job_id: String,
     pub plan_id: String,
     pub plan_revision: u32,
-    pub scope: DerivationScope,
+    pub context: Arc<CraftContext>,
     pub candidate_set_ids: Arc<[String]>,
 }
 
 impl DerivationJob {
     pub fn run_id(&self) -> String {
-        let namespace = match &self.scope {
-            DerivationScope::Public => "public".to_owned(),
-            DerivationScope::Private { capability } => {
-                format!("private:{}", capability.tenant_id().as_str())
-            }
-        };
-        stable_id(&namespace, &self.job_id)
+        stable_id(&self.context.scope_key(), &self.job_id)
     }
 }
 
@@ -179,12 +201,16 @@ pub struct DerivationPlan {
 #[derive(Debug, Clone)]
 pub struct PublicDerivationRequest {
     pub(crate) run_id: String,
+    pub(crate) context: Arc<CraftContext>,
     pub(crate) plan: Arc<DerivationPlan>,
     pub(crate) candidates: Arc<[Arc<CandidateSet>]>,
 }
 impl PublicDerivationRequest {
     pub fn run_id(&self) -> &str {
         &self.run_id
+    }
+    pub fn context(&self) -> &Arc<CraftContext> {
+        &self.context
     }
     pub fn plan(&self) -> &Arc<DerivationPlan> {
         &self.plan
@@ -197,6 +223,7 @@ impl PublicDerivationRequest {
 #[derive(Debug, Clone)]
 pub struct PrivateDerivationRequest {
     pub(crate) run_id: String,
+    pub(crate) context: Arc<CraftContext>,
     pub(crate) capability: Arc<PrivateStorageCapability>,
     pub(crate) plan: Arc<DerivationPlan>,
     pub(crate) candidates: Arc<[Arc<CandidateSet>]>,
@@ -204,6 +231,9 @@ pub struct PrivateDerivationRequest {
 impl PrivateDerivationRequest {
     pub fn run_id(&self) -> &str {
         &self.run_id
+    }
+    pub fn context(&self) -> &Arc<CraftContext> {
+        &self.context
     }
     pub fn capability(&self) -> &Arc<PrivateStorageCapability> {
         &self.capability
@@ -231,7 +261,7 @@ pub struct FactBatchCommit {
     pub predicate_id: String,
     pub predicate_revision: u32,
     pub candidate_set_ids: Arc<[String]>,
-    pub scope: DerivationScope,
+    pub context: Arc<CraftContext>,
     pub input_rows: u64,
     pub facts_written: u64,
     pub committed_at: DateTime<Utc>,
@@ -249,7 +279,7 @@ pub struct TweakWorkItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpirationWork {
     pub candidate_set_id: String,
-    pub scope: DerivationScope,
+    pub context: Arc<CraftContext>,
     pub expires_at: DateTime<Utc>,
 }
 

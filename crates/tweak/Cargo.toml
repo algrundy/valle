@@ -8,9 +8,9 @@ description = "Virgil analytical and search enrichment coordinator"
 anyhow = "1"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
+proto = { path = "../proto" }
 serde = { version = "1", features = ["derive", "rc"] }
 tokio = { version = "1", features = ["rt", "sync"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-
