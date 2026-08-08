@@ -2,7 +2,7 @@ use std::{env, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
-use gum_ner::{ExtractionInput, OnnxExtractionEngine, OnnxNerConfig, TextSegment};
+use nerlib::{ExtractionInput, OnnxExtractionEngine, OnnxNerConfig, TextSegment};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},

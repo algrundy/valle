@@ -117,7 +117,9 @@ pub struct PdfOcrExtractor {
 
 impl Default for PdfOcrExtractor {
     fn default() -> Self {
-        Self { max_pages: Some(10) }
+        Self {
+            max_pages: Some(10),
+        }
     }
 }
 
@@ -171,7 +173,11 @@ fn pdf_magic(bytes: &[u8]) -> String {
 fn pdf_version(bytes: &[u8]) -> Option<String> {
     let header = bytes.get(..16)?;
     let text = std::str::from_utf8(header).ok()?;
-    let version = text.strip_prefix("%PDF-")?.chars().take(3).collect::<String>();
+    let version = text
+        .strip_prefix("%PDF-")?
+        .chars()
+        .take(3)
+        .collect::<String>();
 
     if version.is_empty() {
         None

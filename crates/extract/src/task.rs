@@ -4,8 +4,14 @@ use tokio::sync::mpsc;
 use tracing::{error, info};
 
 use crate::{
-    rich_media::{MediaInput, MediaMetadata, SearchDocument, VecExtractionSink, default_extractors, stable_doc_id},
-    web::{html, resources::{ExtractedResource, ResourceExtractionOptions, extract_resources}},
+    rich_media::{
+        MediaInput, MediaMetadata, SearchDocument, VecExtractionSink, default_extractors,
+        stable_doc_id,
+    },
+    web::{
+        html,
+        resources::{ExtractedResource, ResourceExtractionOptions, extract_resources},
+    },
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,7 +48,10 @@ pub struct ExtractInput {
 #[derive(Debug, Clone, Serialize)]
 pub enum ExtractTaskEvent {
     Extracted(ExtractOutput),
-    Failed { source_doc_id: String, error: String },
+    Failed {
+        source_doc_id: String,
+        error: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
