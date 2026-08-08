@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use proto::tenant::context::{ExecutionContext, TenantContext};
+use proto::tenant::{cand_context::CandidateConext, context::{ExecutionContext, TenantContext}};
 
 use crate::artifact::ArtifactReader;
 
@@ -24,11 +24,7 @@ pub struct CandidatePartition {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandidateSetManifest {
-    pub candidate_set_id: String,
-    pub ingestion_id: String,
-    pub source_type: String,
-    pub schema_id: String,
-    pub schema_revision: u32,
+    pub candidate_context : CandidateConext,
     pub partitions: Arc<[CandidatePartition]>,
 }
 

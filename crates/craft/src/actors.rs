@@ -35,11 +35,11 @@ impl CandidateCatalogActor {
                 match command {
                     CandidateCommand::Put(set, reply) => {
                         let result = set.validate().and_then(|()| {
-                            let key = scoped_key(&set.context, &set.candidate_set_id);
+                            let key = scoped_key(&set.context, &set.candidate_context.candidate_set_id);
                             anyhow::ensure!(
                                 !sets.contains_key(&key),
                                 "candidate set already exists in context: {}",
-                                set.candidate_set_id
+                                set.candidate_context.candidate_set_id
                             );
                             sets.insert(key, set);
                             Ok(())

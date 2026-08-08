@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use chrono::{DateTime, Utc};
-use proto::tenant::context::{DataScope, ExecutionContext, TenantContext, TenantId};
+use proto::tenant::{cand_context::CandidateConext, context::{DataScope, ExecutionContext, TenantContext, TenantId}};
 use serde::{Deserialize, Serialize};
 
 
@@ -136,11 +136,7 @@ pub struct CandidateObject {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandidateSet {
-    pub candidate_set_id: String,
-    pub ingestion_id: String,
-    pub source_type: String,
-    pub schema_id: String,
-    pub schema_revision: u32,
+    pub candidate_context : CandidateConext,
     pub context: Arc<CraftContext>,
     pub objects: Arc<[CandidateObject]>,
     pub sealed_at: DateTime<Utc>,

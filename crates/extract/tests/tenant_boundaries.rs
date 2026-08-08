@@ -5,7 +5,7 @@ use extractlib::tenancy::{
     PrivateCandidateWrite, PrivateExtractCapability, validate_private_artifact,
     validate_private_candidates,
 };
-use proto::tenant::context::{ExecutionContext, TenantContext, TenantId};
+use proto::tenant::{cand_context::CandidateConext, context::{ExecutionContext, TenantContext, TenantId}};
 
 fn tenant(id: &str) -> anyhow::Result<Arc<TenantContext>> {
     Ok(Arc::new(TenantContext::from_authenticated_route(
@@ -36,12 +36,17 @@ fn context(id: &str) -> anyhow::Result<Arc<ExecutionContext>> {
 }
 
 fn manifest(bucket: &str) -> Arc<CandidateSetManifest> {
-    Arc::new(CandidateSetManifest {
+
+    let candidate_context = CandidateConext {
         candidate_set_id: "set-1".into(),
-        ingestion_id: "ingestion-1".into(),
+        ingestion_id: "set-1".into(),
         source_type: "sec.num".into(),
         schema_id: "sec.num".into(),
         schema_revision: 1,
+    };
+
+    Arc::new(CandidateSetManifest {
+        candidate_context,
         partitions: Arc::from([CandidatePartition {
             bucket: bucket.into(),
             object_key: "set-1/part-0.parquet".into(),

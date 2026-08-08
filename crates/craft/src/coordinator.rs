@@ -152,7 +152,7 @@ fn validate_sources(
     required: &std::collections::BTreeSet<String>,
 ) -> anyhow::Result<()> {
     let actual: std::collections::BTreeSet<_> =
-        sets.iter().map(|set| set.source_type.as_str()).collect();
+        sets.iter().map(|set| set.candidate_context.source_type.as_str()).collect();
     let missing: Vec<_> = required
         .iter()
         .filter(|source| !actual.contains(source.as_str()))

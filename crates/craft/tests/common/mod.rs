@@ -15,7 +15,7 @@ use craft::{
     ExecutionReceipt, PlanProvider, PrivateDerivationRequest, PrivateStorageCapability,
     PublicDerivationRequest,
 };
-use proto::tenant::context::{ExecutionContext, TenantContext, TenantId};
+use proto::tenant::{cand_context::CandidateConext, context::{ExecutionContext, TenantContext, TenantId}};
 
 pub struct Plans(pub BTreeMap<(String, u32), Arc<DerivationPlan>>);
 #[async_trait]
@@ -100,12 +100,15 @@ pub fn candidate(id: &str, context: Arc<CraftContext>) -> Arc<CandidateSet> {
         || "public-candidates".to_owned(),
         |cap| cap.candidate_bucket().to_owned(),
     );
-    Arc::new(CandidateSet {
+    let candidate_context = CandidateConext{
         candidate_set_id: id.into(),
         ingestion_id: "ingestion".into(),
         source_type: "sec.num".into(),
         schema_id: "sec.num".into(),
         schema_revision: 1,
+    };
+    Arc::new(CandidateSet {
+        candidate_context,
         context,
         objects: Arc::from([CandidateObject {
             bucket,
