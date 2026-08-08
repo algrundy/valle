@@ -2,9 +2,10 @@ mod common;
 
 use std::sync::Arc;
 
-use craft::{CandidateCatalog, CandidateCatalogActor, CandidateObject};
+use craft::{CandidateCatalog, CandidateCatalogActor};
 
 use common::{candidate, private_context, public_context};
+use proto::tenant::cand_po::CandidatePartitionObject;
 
 #[tokio::test]
 async fn candidate_lookup_is_bound_to_proto_tenant_context() -> anyhow::Result<()> {
@@ -34,7 +35,7 @@ async fn identical_candidate_ids_can_exist_in_different_tenants() -> anyhow::Res
 #[test]
 fn private_candidate_rejects_another_bucket() -> anyhow::Result<()> {
     let mut value = candidate("num", private_context("acme")?);
-    Arc::make_mut(&mut value).objects = Arc::from([CandidateObject {
+    Arc::make_mut(&mut value).objects = Arc::from([CandidatePartitionObject {
         bucket: "candidate-other".into(),
         object_key: "bad.parquet".into(),
         checksum_blake3: "abc".into(),
@@ -48,7 +49,7 @@ fn private_candidate_rejects_another_bucket() -> anyhow::Result<()> {
 #[test]
 fn empty_candidate_partition_is_rejected() -> anyhow::Result<()> {
     let mut value = candidate("num", public_context()?);
-    Arc::make_mut(&mut value).objects = Arc::from([CandidateObject {
+    Arc::make_mut(&mut value).objects = Arc::from([CandidatePartitionObject {
         bucket: "public-candidates".into(),
         object_key: "empty.parquet".into(),
         checksum_blake3: "abc".into(),

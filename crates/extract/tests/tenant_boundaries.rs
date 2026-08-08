@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use extractlib::tenancy::{
-    ArtifactLocator, CandidatePartition, CandidateSetManifest, PrivateArtifactRequest,
+    ArtifactLocator, CandidateSetManifest, PrivateArtifactRequest,
     PrivateCandidateWrite, PrivateExtractCapability, validate_private_artifact,
     validate_private_candidates,
 };
-use proto::tenant::{cand_context::CandidateConext, context::{ExecutionContext, TenantContext, TenantId}};
+use proto::tenant::{cand_context::CandidateConext, cand_po::CandidatePartitionObject, context::{ExecutionContext, TenantContext, TenantId}};
 
 fn tenant(id: &str) -> anyhow::Result<Arc<TenantContext>> {
     Ok(Arc::new(TenantContext::from_authenticated_route(
@@ -47,7 +47,7 @@ fn manifest(bucket: &str) -> Arc<CandidateSetManifest> {
 
     Arc::new(CandidateSetManifest {
         candidate_context,
-        partitions: Arc::from([CandidatePartition {
+        partitions: Arc::from([CandidatePartitionObject {
             bucket: bucket.into(),
             object_key: "set-1/part-0.parquet".into(),
             checksum_blake3: "abc".into(),

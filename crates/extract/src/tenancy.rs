@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use proto::tenant::{cand_context::CandidateConext, context::{ExecutionContext, TenantContext}};
+use proto::tenant::{cand_context::CandidateConext, cand_po::CandidatePartitionObject, context::{ExecutionContext, TenantContext}};
 
 use crate::artifact::ArtifactReader;
 
@@ -13,19 +13,12 @@ pub struct ArtifactLocator {
     pub object_key: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CandidatePartition {
-    pub bucket: String,
-    pub object_key: String,
-    pub checksum_blake3: String,
-    pub rows: u64,
-    pub bytes: u64,
-}
+
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandidateSetManifest {
     pub candidate_context : CandidateConext,
-    pub partitions: Arc<[CandidatePartition]>,
+    pub partitions: Arc<[CandidatePartitionObject]>,
 }
 
 impl CandidateSetManifest {

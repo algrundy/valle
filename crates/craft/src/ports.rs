@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use proto::tenant::cand_po::CandidatePartitionObject;
 
 use crate::{
-    CandidateObject, CandidateSet, CraftContext, DerivationPlan, ExecutionReceipt, ExpirationWork,
+    CandidateSet, CraftContext, DerivationPlan, ExecutionReceipt, ExpirationWork,
     FactBatchCommit, PrivateDerivationRequest, PrivateStorageCapability, PublicDerivationRequest,
     TweakWorkItem,
 };
@@ -59,10 +60,10 @@ pub trait FinalizationStore: Send + Sync {
 
 #[async_trait]
 pub trait CandidateObjectStore: Send + Sync {
-    async fn delete_public(&self, objects: Arc<[CandidateObject]>) -> anyhow::Result<()>;
+    async fn delete_public(&self, objects: Arc<[CandidatePartitionObject]>) -> anyhow::Result<()>;
     async fn delete_private(
         &self,
         capability: Arc<PrivateStorageCapability>,
-        objects: Arc<[CandidateObject]>,
+        objects: Arc<[CandidatePartitionObject]>,
     ) -> anyhow::Result<()>;
 }

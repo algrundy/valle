@@ -11,11 +11,11 @@ use std::{
 use async_trait::async_trait;
 use chrono::Utc;
 use craft::{
-    CandidateObject, CandidateSet, CraftContext, DerivationEngine, DerivationJob, DerivationPlan,
+    CandidateSet, CraftContext, DerivationEngine, DerivationJob, DerivationPlan,
     ExecutionReceipt, PlanProvider, PrivateDerivationRequest, PrivateStorageCapability,
     PublicDerivationRequest,
 };
-use proto::tenant::{cand_context::CandidateConext, context::{ExecutionContext, TenantContext, TenantId}};
+use proto::tenant::{cand_context::CandidateConext, cand_po::CandidatePartitionObject, context::{ExecutionContext, TenantContext, TenantId}};
 
 pub struct Plans(pub BTreeMap<(String, u32), Arc<DerivationPlan>>);
 #[async_trait]
@@ -110,7 +110,7 @@ pub fn candidate(id: &str, context: Arc<CraftContext>) -> Arc<CandidateSet> {
     Arc::new(CandidateSet {
         candidate_context,
         context,
-        objects: Arc::from([CandidateObject {
+        objects: Arc::from([CandidatePartitionObject {
             bucket,
             object_key: format!("{id}.parquet"),
             checksum_blake3: "abc".into(),
