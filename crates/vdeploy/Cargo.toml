@@ -2,5 +2,20 @@
 name = "vdeploy"
 version = "0.1.0"
 edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "Deterministic deployment compiler for Virgil workers"
 
 [dependencies]
+anyhow = "1"
+blake3 = "1"
+bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
+object_store = { version = "0.14", features = ["aws"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+virgil_core = { package = "core", path = "../core" }
+
+[dev-dependencies]
+pretty_assertions = "1"
