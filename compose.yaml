@@ -1,0 +1,99 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: virgil
+      POSTGRES_USER: virgil
+      POSTGRES_PASSWORD: virgil
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U virgil -d virgil"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  nats:
+    image: nats:2.11-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    volumes:
+      - nats-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8222/healthz"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  nats-init:
+    image: natsio/nats-box:0.18.0
+    depends_on:
+      nats:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        nats --server nats://nats:4222 stream add VIRGIL_JOBS --subjects 'virgil.jobs.*' --storage file --retention work --discard old --defaults
+        nats --server nats://nats:4222 stream add VIRGIL_RESULTS --subjects 'virgil.results.*' --storage file --retention limits --discard old --defaults
+        nats --server nats://nats:4222 stream add VIRGIL_AUDIT --subjects 'virgil.audit.*' --storage file --retention limits --discard old --defaults
+    restart: "no"
+
+  minio:
+    image: quay.io/minio/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  minio-init:
+    image: quay.io/minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        mc alias set local http://minio:9000 minioadmin minioadmin
+        mc mb --ignore-existing local/virgil-components
+        mc mb --ignore-existing local/virgil-plans
+        mc mb --ignore-existing local/virgil-evidence
+        mc mb --ignore-existing local/virgil-results
+    restart: "no"
+
+  virgild:
+    build:
+      context: ../../..
+      dockerfile: soopvirgild-patched/virgild/Dockerfile
+    environment:
+      DATABASE_URL: postgres://virgil:virgil@postgres:5432/virgil
+      NATS_URL: nats://nats:4222
+      RUST_LOG: virgild=debug,info
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      nats-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  postgres-data: {}
+  nats-data: {}
+  minio-data: {}

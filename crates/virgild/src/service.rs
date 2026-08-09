@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use uuid::Uuid;
+use virgil_core::jobs::{ResolvedJob, ResolvedPipeline, ResolvedStage};
 
 use crate::{
     ComponentRelease, ControlPlaneError, ControlPlaneRepository, DispatchJob, ScheduleRequest,
@@ -43,17 +44,47 @@ impl ControlPlane {
             .repository
             .resolve_release(&request.component_id, request.version.as_deref())
             .await?;
-        let job = DispatchJob {
-            job_id: Uuid::now_v7(),
-            execution_id: request.execution_id,
-            scope: request.scope,
-            subsystem: request.subsystem,
-            component: release.artifact,
-            component_id: release.component_id,
-            component_version: release.version,
+        if release.component_id != release.descriptor.component_id.as_str()
+            || release.version != release.descriptor.version.as_str()
+        {
+            return Err(ControlPlaneError::Invalid(
+                "release identity does not match its component descriptor".to_owned(),
+            ));
+        }
+        if !release
+            .descriptor
+            .required_capabilities
+            .is_subset(&request.capabilities)
+        {
+            return Err(ControlPlaneError::Invalid(
+                "release requires a capability not granted by the subsystem".to_owned(),
+            ));
+        }
+        let dispatch_id = Uuid::now_v7();
+        let resolved = ResolvedJob {
+            schema_version: 1,
+            id: dispatch_id.to_string(),
+            idempotency_key: request.idempotency_key,
+            execution: request.execution,
+            pipeline: ResolvedPipeline {
+                stages: vec![ResolvedStage {
+                    id: request.stage_id,
+                    descriptor_ref: release.descriptor_ref,
+                    descriptor: release.descriptor,
+                    capabilities: request.capabilities,
+                    limits: request.limits,
+                }],
+            },
             inputs: request.inputs,
-            configuration: request.configuration,
             attempt: 0,
+        };
+        resolved
+            .validate()
+            .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
+        let job = DispatchJob {
+            dispatch_id,
+            subsystem: request.subsystem,
+            resolved,
             created_at: Utc::now(),
         };
         self.repository.enqueue_job(&job).await?;
@@ -64,23 +95,21 @@ impl ControlPlane {
 fn validate_release(release: &ComponentRelease) -> Result<(), ControlPlaneError> {
     validate_release_label("component ID", &release.component_id)?;
     validate_release_label("version", &release.version)?;
-    if release.artifact.digest.algorithm != "blake3" {
-        return Err(ControlPlaneError::Invalid(
-            "component digest must use BLAKE3".to_owned(),
-        ));
-    }
-    if release.artifact.digest.value.len() != 64
-        || !release
-            .artifact
-            .digest
-            .value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
+    if release.component_id != release.descriptor.component_id.as_str()
+        || release.version != release.descriptor.version.as_str()
     {
         return Err(ControlPlaneError::Invalid(
-            "component digest is malformed".to_owned(),
+            "release identity does not match its descriptor".to_owned(),
         ));
     }
+    release
+        .descriptor_ref
+        .validate()
+        .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
+    release
+        .descriptor
+        .validate()
+        .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
     Ok(())
 }
 
@@ -113,27 +142,49 @@ fn validate_subject_segment(label: &str, value: &str) -> Result<(), ControlPlane
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ContentDigest, SignedArtifactRef};
+    use std::collections::BTreeSet;
+    use virgil_core::{
+        components::{AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId},
+        objects::{ContentDigest, ObjectRef, SignedObjectRef},
+    };
+
+    fn object(key: &str, media_type: &str) -> ObjectRef {
+        ObjectRef::immutable(
+            "primary",
+            "virgil-components",
+            key,
+            ContentDigest::blake3("a".repeat(64)).unwrap(),
+            1024,
+            media_type,
+        )
+        .unwrap()
+    }
 
     fn release() -> ComponentRelease {
+        let artifact = object(
+            "components/blake3/component.wasm",
+            "application/wasm+component",
+        );
         ComponentRelease {
             component_id: "virgil.csv-to-json".to_owned(),
             version: "0.1.0".to_owned(),
-            abi: "virgil:vact@1.0.0".to_owned(),
-            artifact: SignedArtifactRef {
-                bucket: "virgil-components".to_owned(),
-                key: "objects/blake3/component.wasm".to_owned(),
-                digest: ContentDigest {
-                    algorithm: "blake3".to_owned(),
-                    value: "a".repeat(64),
-                },
-                size_bytes: 1024,
-                signing_key_id: None,
-                signature: Vec::new(),
+            descriptor_ref: SignedObjectRef {
+                payload_kind: "component_descriptor".into(),
+                schema_version: 1,
+                object: object("descriptors/blake3/descriptor.json", "application/json"),
+                signing_key_id: "development".into(),
+                signature: vec![1],
             },
-            input_contracts: vec!["document.csv".to_owned()],
-            output_contracts: vec!["records.csv.json".to_owned()],
-            capabilities: Vec::new(),
+            descriptor: ComponentDescriptor {
+                component_id: ComponentId::declared("virgil.csv-to-json").unwrap(),
+                version: ComponentVersion::declared("0.1.0").unwrap(),
+                abi: AbiVersion::declared("virgil:vact-demo@0.1.0").unwrap(),
+                artifact,
+                accepts: BTreeSet::from([ContractId::declared("document.csv").unwrap()]),
+                emits: BTreeSet::from([ContractId::declared("records.csv.json").unwrap()]),
+                required_capabilities: BTreeSet::new(),
+                default_limits: None,
+            },
         }
     }
 
@@ -149,9 +200,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_malformed_release_digest() {
+    fn rejects_release_identity_mismatch() {
         let mut release = release();
-        release.artifact.digest.value = "not-a-digest".to_owned();
+        release.version = "0.2.0".to_owned();
         assert!(validate_release(&release).is_err());
     }
 }

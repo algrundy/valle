@@ -29,7 +29,7 @@ impl ControlPlaneRepository for PostgresRepository {
         )
         .bind(&release.component_id)
         .bind(&release.version)
-        .bind(&release.abi)
+        .bind(release.descriptor.abi.as_str())
         .bind(sqlx::types::Json(release))
         .execute(&self.pool)
         .await?;
@@ -113,21 +113,23 @@ impl ControlPlaneRepository for PostgresRepository {
             "INSERT INTO jobs (id, execution_id, subsystem, scope, payload)
              VALUES ($1, $2, $3, $4, $5)",
         )
-        .bind(job.job_id)
-        .bind(job.execution_id)
+        .bind(job.dispatch_id)
+        .bind(
+            uuid::Uuid::parse_str(&job.resolved.execution.execution_id).unwrap_or(job.dispatch_id),
+        )
         .bind(&job.subsystem)
-        .bind(sqlx::types::Json(&job.scope))
-        .bind(sqlx::types::Json(job))
+        .bind(sqlx::types::Json(&job.resolved.execution.scope))
+        .bind(sqlx::types::Json(&job.resolved))
         .execute(&mut *transaction)
         .await?;
         sqlx::query(
             "INSERT INTO dispatch_outbox (id, job_id, subject, payload)
              VALUES ($1, $2, $3, $4)",
         )
-        .bind(job.job_id)
-        .bind(job.job_id)
+        .bind(job.dispatch_id)
+        .bind(job.dispatch_id)
         .bind(format!("virgil.jobs.{}", job.subsystem))
-        .bind(sqlx::types::Json(job))
+        .bind(sqlx::types::Json(&job.resolved))
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
