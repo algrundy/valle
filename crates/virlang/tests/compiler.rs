@@ -182,10 +182,96 @@ fn workspace_cannot_define_network_sources() {
 }
 
 #[test]
-fn pipeline_is_not_part_of_the_language() {
+fn standalone_pipeline_is_not_part_of_the_language() {
     assert!(
         compile(
             "pipeline demo { from: one }",
+            CompileOptions::system(LanguageProfile::Virgil)
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn subsystem_compiles_typed_topology_and_snoop_policy() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"
+component virgil.csv-to-json {
+    implements: virgil:vact-demo@0.1.0
+    version: 0.1.0
+    abi: virgil:vact-demo@0.1.0
+    accepts: [document.csv]
+    emits: [records.csv.json]
+}
+subsystem csv-transform {
+    worker: vworker
+    replicas: 2
+    concurrency: 4
+    consumes: [virgil.jobs.csv-transform=>document.csv]
+    produces: [virgil.results.csv-transform=>records.csv.json]
+    pipeline: [virgil.csv-to-json@0.1.0]
+    memory_bytes: 268435456
+    cpu_millis: 1000
+    artifact_cache_bytes: 268435456
+    compiled_cache_bytes: 268435456
+    scope: public
+    audit_subject: virgil.audit.csv-transform
+    audit_failure: buffer
+}
+"#;
+    let manifest = compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
+    let declaration = manifest
+        .declarations
+        .iter()
+        .find(|value| value.id() == "csv-transform")
+        .ok_or("missing subsystem")?;
+    let ManifestDeclaration::Subsystem(subsystem) = declaration else {
+        return Err("wrong declaration kind".into());
+    };
+    assert_eq!(subsystem.plan.worker.0, "vworker");
+    assert_eq!(subsystem.plan.replicas, 2);
+    assert_eq!(subsystem.plan.concurrency, 4);
+    assert_eq!(
+        subsystem.plan.consumes[0].subject,
+        "virgil.jobs.csv-transform"
+    );
+    assert_eq!(subsystem.plan.pipeline[0].version, "0.1.0");
+    assert_eq!(
+        subsystem.plan.audit.failure_policy,
+        virlang::AuditFailurePolicy::Buffer
+    );
+    assert!(
+        manifest
+            .required_capabilities
+            .contains(&Capability::DeploySubsystem)
+    );
+    assert!(
+        manifest
+            .required_capabilities
+            .contains(&Capability::EmitAuditEvents)
+    );
+    Ok(())
+}
+
+#[test]
+fn subsystem_rejects_wildcard_subjects_and_unversioned_components() {
+    let wildcard = r#"
+subsystem bad {
+    worker: vworker
+    consumes: [virgil.jobs.*=>document.csv]
+    produces: [virgil.results.bad=>records.csv.json]
+    pipeline: [virgil.csv-to-json@0.1.0]
+    scope: public
+    audit_subject: virgil.audit.bad
+    audit_failure: buffer
+}
+"#;
+    assert!(compile(wildcard, CompileOptions::system(LanguageProfile::Virgil)).is_err());
+    let unversioned = wildcard
+        .replace("virgil.jobs.*", "virgil.jobs.bad")
+        .replace("virgil.csv-to-json@0.1.0", "virgil.csv-to-json");
+    assert!(
+        compile(
+            &unversioned,
             CompileOptions::system(LanguageProfile::Virgil)
         )
         .is_err()

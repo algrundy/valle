@@ -30,6 +30,7 @@ pub enum ManifestDeclaration {
     Compare(Box<DeclarationManifest<ComparePlan>>),
     Upload(Box<DeclarationManifest<UploadPlan>>),
     Assert(Box<DeclarationManifest<AssertionPlan>>),
+    Subsystem(Box<DeclarationManifest<SubsystemPlan>>),
 }
 
 impl ManifestDeclaration {
@@ -45,6 +46,7 @@ impl ManifestDeclaration {
             Self::Compare(value) => &value.id,
             Self::Upload(value) => &value.id,
             Self::Assert(value) => &value.id,
+            Self::Subsystem(value) => &value.id,
         }
     }
 }
@@ -94,7 +96,74 @@ pub enum TrustClass {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentPlan {
     pub implementation: ComponentContractId,
+    pub version: Option<String>,
+    pub abi: Option<String>,
+    pub accepts: Vec<ContractId>,
     pub emits: Vec<ContractId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubsystemPlan {
+    pub worker: WorkerRuntime,
+    pub replicas: u32,
+    pub concurrency: u32,
+    pub consumes: Vec<TopologyBinding>,
+    pub produces: Vec<TopologyBinding>,
+    pub pipeline: Vec<ComponentBinding>,
+    pub resources: WorkerResources,
+    pub scope: SubsystemScope,
+    pub audit: AuditPlan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerRuntime(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopologyBinding {
+    pub subject: String,
+    pub contract: ContractId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentBinding {
+    pub component: ComponentId,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerResources {
+    pub memory_bytes: u64,
+    pub cpu_millis: u32,
+    pub artifact_cache_bytes: u64,
+    pub compiled_cache_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubsystemScope {
+    Public,
+    Tenant,
+    PublicOrTenant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditPlan {
+    pub sink: AuditSinkPlan,
+    pub failure_policy: AuditFailurePolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AuditSinkPlan {
+    Snoop { subject: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditFailurePolicy {
+    FailClosed,
+    Buffer,
+    BestEffort,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -388,4 +457,6 @@ pub enum Capability {
     AcceptUpload,
     RecordAssertion,
     ResolveComponent,
+    DeploySubsystem,
+    EmitAuditEvents,
 }

@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "subsystem": {
+    "id": "csv-transform",
+    "pipeline": {
+      "stages": [
+        {
+          "id": "csv-to-json",
+          "component": {
+            "id": "virgil.csv-to-json",
+            "version": "0.1.0"
+          },
+          "accepts": ["document.csv"],
+          "emits": ["records.csv.json"],
+          "capabilities": [],
+          "limits": {
+            "maximum_memory_bytes": 67108864,
+            "maximum_fuel": 10000000,
+            "timeout_ms": 5000,
+            "maximum_output_bytes": 8388608
+          }
+        }
+      ]
+    },
+    "security": {
+      "scope": "public_only"
+    },
+    "transport": {
+      "input": {
+        "kind": "local"
+      },
+      "output": {
+        "kind": "stdout"
+      }
+    },
+    "audit": {
+      "sink": {
+        "kind": "snoop",
+        "subject": "virgil.audit.csv-transform"
+      },
+      "failure_policy": "required"
+    }
+  },
+  "worker": {
+    "artifact_cache_bytes": 268435456,
+    "compiled_cache_bytes": 268435456,
+    "maximum_concurrency": 1
+  }
+}

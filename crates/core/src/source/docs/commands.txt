@@ -1,4 +1,0 @@
-% cargo run -p gumpla-ctl export-csv \
-  --spec ../gumshoe-data/gumplatest.yaml \
-  --input ../gumshoe-data/fec/by-state/itcont_2026_DE.txt \
-  --output ../gumshoe-data/gumpla-data-test/fec-delaware

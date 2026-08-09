@@ -138,6 +138,11 @@ fn lower(
             assertion_plan(declaration, source)?,
             source,
         )?))),
+        "subsystem" => Ok(ManifestDeclaration::Subsystem(Box::new(envelope(
+            metadata,
+            subsystem_plan(declaration, source)?,
+            source,
+        )?))),
         other => Err(error(
             declaration,
             source,
@@ -217,8 +222,158 @@ fn source_plan(d: &ParsedDeclaration, source: &str) -> Result<SourcePlan, Compil
 fn component_plan(d: &ParsedDeclaration, source: &str) -> Result<ComponentPlan, CompileError> {
     Ok(ComponentPlan {
         implementation: ComponentContractId(clean(required(d, "implements", source)?)),
+        version: optional(d, "version").map(clean),
+        abi: optional(d, "abi").map(clean),
+        accepts: optional(d, "accepts")
+            .map(parse_list)
+            .unwrap_or_default()
+            .into_iter()
+            .map(ContractId)
+            .collect(),
         emits: ids(required_list(d, "emits", source)?, ContractId),
     })
+}
+
+fn subsystem_plan(d: &ParsedDeclaration, source: &str) -> Result<SubsystemPlan, CompileError> {
+    let replicas = parse_positive(d, "replicas", 1, source)?;
+    let concurrency = parse_positive(d, "concurrency", 1, source)?;
+    let consumes = required_list(d, "consumes", source)?
+        .into_iter()
+        .map(|value| topology_binding(&value, d, source, "consumes"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let produces = required_list(d, "produces", source)?
+        .into_iter()
+        .map(|value| topology_binding(&value, d, source, "produces"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let pipeline = required_list(d, "pipeline", source)?
+        .into_iter()
+        .map(|value| component_binding(&value, d, source))
+        .collect::<Result<Vec<_>, _>>()?;
+    let audit_subject = clean(required(d, "audit_subject", source)?);
+    validate_subject(&audit_subject, d, source, "audit_subject")?;
+    Ok(SubsystemPlan {
+        worker: WorkerRuntime(clean(required(d, "worker", source)?)),
+        replicas,
+        concurrency,
+        consumes,
+        produces,
+        pipeline,
+        resources: WorkerResources {
+            memory_bytes: parse_positive(d, "memory_bytes", 256 * 1024 * 1024, source)?,
+            cpu_millis: parse_positive(d, "cpu_millis", 1000, source)?,
+            artifact_cache_bytes: parse_positive(
+                d,
+                "artifact_cache_bytes",
+                256 * 1024 * 1024,
+                source,
+            )?,
+            compiled_cache_bytes: parse_positive(
+                d,
+                "compiled_cache_bytes",
+                256 * 1024 * 1024,
+                source,
+            )?,
+        },
+        scope: parse_enum(required(d, "scope", source)?, d, source, "scope")?,
+        audit: AuditPlan {
+            sink: AuditSinkPlan::Snoop {
+                subject: audit_subject,
+            },
+            failure_policy: parse_enum(
+                required(d, "audit_failure", source)?,
+                d,
+                source,
+                "audit_failure",
+            )?,
+        },
+    })
+}
+
+fn topology_binding(
+    value: &str,
+    d: &ParsedDeclaration,
+    source: &str,
+    field: &str,
+) -> Result<TopologyBinding, CompileError> {
+    let (subject, contract) = value.split_once("=>").ok_or_else(|| {
+        error(
+            d,
+            source,
+            format!("`{field}` entries use `subject=>contract`"),
+        )
+    })?;
+    let subject = clean(subject);
+    let contract = clean(contract);
+    validate_subject(&subject, d, source, field)?;
+    if contract.is_empty() {
+        return Err(error(d, source, format!("`{field}` contract is empty")));
+    }
+    Ok(TopologyBinding {
+        subject,
+        contract: ContractId(contract),
+    })
+}
+
+fn component_binding(
+    value: &str,
+    d: &ParsedDeclaration,
+    source: &str,
+) -> Result<ComponentBinding, CompileError> {
+    let (component, version) = value.rsplit_once('@').ok_or_else(|| {
+        error(
+            d,
+            source,
+            "pipeline components require an explicit `@version`",
+        )
+    })?;
+    if component.trim().is_empty() || version.trim().is_empty() {
+        return Err(error(d, source, "pipeline component or version is empty"));
+    }
+    Ok(ComponentBinding {
+        component: ComponentId(clean(component)),
+        version: clean(version),
+    })
+}
+
+fn validate_subject(
+    value: &str,
+    d: &ParsedDeclaration,
+    source: &str,
+    field: &str,
+) -> Result<(), CompileError> {
+    if value.is_empty()
+        || value.split('.').any(|segment| {
+            segment.is_empty()
+                || !segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        })
+    {
+        return Err(error(
+            d,
+            source,
+            format!("`{field}` contains an unsafe subject"),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_positive<T>(
+    d: &ParsedDeclaration,
+    name: &str,
+    default: T,
+    source: &str,
+) -> Result<T, CompileError>
+where
+    T: FromStr + PartialEq + Default,
+{
+    let value =
+        optional(d, name).map_or(Ok(default), |value| parse_number(value, d, source, name))?;
+    if value == T::default() {
+        Err(error(d, source, format!("`{name}` must be positive")))
+    } else {
+        Ok(value)
+    }
 }
 
 fn flow_plan(d: &ParsedDeclaration, source: &str) -> Result<FlowPlan, CompileError> {
@@ -435,6 +590,7 @@ fn validate_plane(
                 | "projection"
                 | "query"
                 | "compare"
+                | "subsystem"
         ),
         AuthorPlane::Workspace => {
             matches!(d.kind.as_str(), "query" | "compare" | "upload" | "assert")
@@ -588,6 +744,7 @@ fn kind_capabilities(kind: &str) -> BTreeSet<Capability> {
         "compare" => &[Capability::CompareEvidence],
         "upload" => &[Capability::AcceptUpload],
         "assert" => &[Capability::RecordAssertion],
+        "subsystem" => &[Capability::DeploySubsystem, Capability::EmitAuditEvents],
         _ => &[],
     };
     values.iter().copied().collect()
@@ -605,6 +762,7 @@ fn declaration_capabilities(declaration: &ManifestDeclaration) -> BTreeSet<Capab
         ManifestDeclaration::Compare(value) => value.capabilities.clone(),
         ManifestDeclaration::Upload(value) => value.capabilities.clone(),
         ManifestDeclaration::Assert(value) => value.capabilities.clone(),
+        ManifestDeclaration::Subsystem(value) => value.capabilities.clone(),
     }
 }
 
@@ -618,6 +776,8 @@ impl_enum_parse!(DocumentFormat, {"html"=>DocumentFormat::Html,"pdf"=>DocumentFo
 impl_enum_parse!(ValueType, {"text"=>ValueType::Text,"integer"=>ValueType::Integer,"decimal"=>ValueType::Decimal,"boolean"=>ValueType::Boolean,"date"=>ValueType::Date,"timestamp"=>ValueType::Timestamp,"entity"=>ValueType::Entity,"money"=>ValueType::Money});
 impl_enum_parse!(Aggregation, {"count"=>Aggregation::Count,"sum"=>Aggregation::Sum,"min"=>Aggregation::Min,"max"=>Aggregation::Max,"average"=>Aggregation::Average,"any_last"=>Aggregation::AnyLast});
 impl_enum_parse!(CorpusSelector, {"public"=>CorpusSelector::Public,"private"=>CorpusSelector::Private,"combined"=>CorpusSelector::Combined});
+impl_enum_parse!(SubsystemScope, {"public"=>SubsystemScope::Public,"tenant"=>SubsystemScope::Tenant,"public_or_tenant"=>SubsystemScope::PublicOrTenant});
+impl_enum_parse!(AuditFailurePolicy, {"fail_closed"=>AuditFailurePolicy::FailClosed,"buffer"=>AuditFailurePolicy::Buffer,"best_effort"=>AuditFailurePolicy::BestEffort});
 impl_enum_parse!(QueryField, {"subject"=>QueryField::Subject,"predicate"=>QueryField::Predicate,"value"=>QueryField::Value,"unit"=>QueryField::Unit,"period_start"=>QueryField::PeriodStart,"period_end"=>QueryField::PeriodEnd,"instant_at"=>QueryField::InstantAt,"filed_at"=>QueryField::FiledAt,"observed_at"=>QueryField::ObservedAt,"source"=>QueryField::Source});
 impl_enum_parse!(FilterOperator, {"equal"=>FilterOperator::Equal,"not_equal"=>FilterOperator::NotEqual,"greater_than"=>FilterOperator::GreaterThan,"greater_or_equal"=>FilterOperator::GreaterOrEqual,"less_than"=>FilterOperator::LessThan,"less_or_equal"=>FilterOperator::LessOrEqual,"contains"=>FilterOperator::Contains,"in"=>FilterOperator::In});
 impl_enum_parse!(SortDirection, {"ascending"=>SortDirection::Ascending,"descending"=>SortDirection::Descending,"asc"=>SortDirection::Ascending,"desc"=>SortDirection::Descending});
