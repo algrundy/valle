@@ -1,0 +1,18 @@
+#[derive(Debug, thiserror::Error)]
+pub enum ControlPlaneError {
+    #[error("component release not found: {component_id}@{version}")]
+    ReleaseNotFound {
+        component_id: String,
+        version: String,
+    },
+    #[error("no active release for component {0}")]
+    NoActiveRelease(String),
+    #[error("invalid control-plane request: {0}")]
+    Invalid(String),
+    #[error("serialization failed: {0}")]
+    Serialization(#[from] serde_json::Error),
+    #[error("Postgres operation failed: {0}")]
+    Postgres(#[from] sqlx::Error),
+    #[error("message publication failed: {0}")]
+    Publication(String),
+}

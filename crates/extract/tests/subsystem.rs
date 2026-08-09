@@ -15,7 +15,7 @@ use proto::{
     work::{IdempotencyKey, MessageId, StepKind, TypedObjectRef, WorkEnvelope},
 };
 use tokio::sync::mpsc;
-use vrun::{ComponentOutput, Subsystem};
+use vrun::ComponentOutput;
 
 struct Published {
     stage_id: String,
@@ -106,18 +106,6 @@ fn descriptor(capabilities: BTreeSet<HostCapability>) -> anyhow::Result<Componen
     )
 }
 
-async fn manifest_file(
-    name: &str,
-    manifest: &ExtractionManifest,
-) -> anyhow::Result<std::path::PathBuf> {
-    let path = std::env::temp_dir().join(format!(
-        "extract-manifest-{name}-{}.json",
-        std::process::id()
-    ));
-    tokio::fs::write(&path, serde_json::to_vec(manifest)?).await?;
-    Ok(path)
-}
-
 fn envelope() -> anyhow::Result<WorkEnvelope> {
     let input = object("input.html", b"<html></html>", "text/html")?;
     let descriptor_ref = signed(
@@ -158,15 +146,12 @@ async fn valid_stage_becomes_a_bounded_execution_policy() -> anyhow::Result<()> 
         HostCapability::WriteIntermediateObject,
     ]);
     let manifest = ExtractionManifest::validated(1, "html", 1, vec![stage(capabilities.clone())?])?;
-    let path = manifest_file("valid", &manifest).await?;
     let (tx, _rx) = mpsc::channel(1);
     let subsystem = ExtractSubsystem::new(Arc::new(Publisher { tx }));
-    let policy = subsystem
-        .authorize(&envelope()?, &descriptor(capabilities.clone())?, &path)
-        .await?;
+    let policy =
+        subsystem.authorize(&envelope()?, &descriptor(capabilities.clone())?, &manifest)?;
     assert_eq!(policy.maximum_memory_bytes, 64 * 1024 * 1024);
     assert_eq!(policy.allowed_host_capabilities, capabilities);
-    tokio::fs::remove_file(path).await?;
     Ok(())
 }
 
@@ -182,16 +167,13 @@ async fn input_contract_mismatch_is_rejected() -> anyhow::Result<()> {
     let mut expected = stage(BTreeSet::new())?;
     expected.accepts = BTreeSet::from([ContractId::declared("artifact.pdf")?]);
     let manifest = ExtractionManifest::validated(1, "pdf", 1, vec![expected])?;
-    let path = manifest_file("mismatch", &manifest).await?;
     let (tx, _rx) = mpsc::channel(1);
     let subsystem = ExtractSubsystem::new(Arc::new(Publisher { tx }));
     assert!(
         subsystem
-            .authorize(&envelope()?, &descriptor(BTreeSet::new())?, &path)
-            .await
+            .authorize(&envelope()?, &descriptor(BTreeSet::new())?, &manifest)
             .is_err()
     );
-    tokio::fs::remove_file(path).await?;
     Ok(())
 }
 

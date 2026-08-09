@@ -1,9 +1,7 @@
-mod cache;
 mod module_cache;
 mod ports;
-mod runner;
+mod runtime;
 
-pub use cache::DiskArtifactCache;
 pub use module_cache::{CompiledComponent, ModuleCache};
 pub use ports::*;
-pub use runner::{Runner, RunnerConfig};
+pub use runtime::Vrun;
