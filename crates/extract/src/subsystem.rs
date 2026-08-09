@@ -195,9 +195,13 @@ impl ExtractWorker {
         let policy = self.subsystem.authorize(envelope, &descriptor, &manifest)?;
 
         let component = self.artifacts.resolve_object(&descriptor.artifact).await?;
+        let mut inputs = Vec::with_capacity(envelope.inputs.len());
+        for input in &envelope.inputs {
+            inputs.push(self.artifacts.resolve_object(&input.object).await?);
+        }
         let output = self
             .runtime
-            .execute(&component, &descriptor, envelope, &policy)
+            .execute(&component, &inputs, &descriptor, envelope, &policy)
             .await?;
         validate_output(&descriptor, &policy, &output)?;
         self.subsystem.finalize(envelope, output).await

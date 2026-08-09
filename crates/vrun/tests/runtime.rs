@@ -8,6 +8,10 @@ impl CompiledComponent for Compiled {
     fn estimated_bytes(&self) -> usize {
         self.0
     }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
 }
 
 #[tokio::test]

@@ -20,6 +20,7 @@ impl Vrun {
     pub async fn execute(
         &self,
         artifact: &VerifiedArtifact,
+        inputs: &[VerifiedArtifact],
         descriptor: &ComponentDescriptor,
         envelope: &WorkEnvelope,
         policy: &ExecutionPolicy,
@@ -35,6 +36,8 @@ impl Vrun {
                 component
             }
         };
-        self.engine.execute(component, envelope, policy).await
+        self.engine
+            .execute(component, inputs, envelope, policy)
+            .await
     }
 }

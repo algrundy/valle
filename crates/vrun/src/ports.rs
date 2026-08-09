@@ -36,6 +36,7 @@ pub trait ComponentEngine: Send + Sync {
     async fn execute(
         &self,
         component: Arc<dyn CompiledComponent>,
+        inputs: &[VerifiedArtifact],
         envelope: &WorkEnvelope,
         policy: &ExecutionPolicy,
     ) -> anyhow::Result<ComponentOutput>;

@@ -1,9 +1,10 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{any::Any, collections::BTreeMap, sync::Arc};
 
 use tokio::sync::{mpsc, oneshot};
 
 pub trait CompiledComponent: Send + Sync {
     fn estimated_bytes(&self) -> usize;
+    fn as_any(&self) -> &dyn Any;
 }
 
 #[derive(Clone)]

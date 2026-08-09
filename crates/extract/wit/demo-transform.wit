@@ -1,0 +1,17 @@
+package virgil:vact-demo@0.1.0;
+
+world demo-transform {
+    record transform-output {
+        contract: string,
+        bytes: list<u8>,
+        records: u64,
+    }
+
+    record transform-failure {
+        code: string,
+        message: string,
+        retryable: bool,
+    }
+
+    export transform: func(input: list<u8>) -> result<transform-output, transform-failure>;
+}
