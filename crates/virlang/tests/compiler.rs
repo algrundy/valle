@@ -193,7 +193,7 @@ fn standalone_pipeline_is_not_part_of_the_language() {
 }
 
 #[test]
-fn subsystem_compiles_typed_topology_and_snoop_policy() -> Result<(), Box<dyn std::error::Error>> {
+fn subsystem_compiles_typed_topology_and_snoopRequired_policy() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"
 component virgil.csv-to-json {
     implements: virgil:vact-demo@0.1.0
@@ -215,7 +215,7 @@ subsystem csv-transform {
     compiled_cache_bytes: 268435456
     scope: public
     audit_subject: virgil.audit.csv-transform
-    audit_failure: buffer
+    audit_failure: required
 }
 "#;
     let manifest = compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
@@ -237,7 +237,7 @@ subsystem csv-transform {
     assert_eq!(subsystem.plan.pipeline[0].version, "0.1.0");
     assert_eq!(
         subsystem.plan.audit.failure_policy,
-        virlang::AuditFailurePolicy::Buffer
+        virlang::AuditFailurePolicy::Required
     );
     assert!(
         manifest
@@ -262,7 +262,7 @@ subsystem bad {
     pipeline: [virgil.csv-to-json@0.1.0]
     scope: public
     audit_subject: virgil.audit.bad
-    audit_failure: buffer
+    audit_failure: required
 }
 "#;
     assert!(compile(wildcard, CompileOptions::system(LanguageProfile::Virgil)).is_err());
