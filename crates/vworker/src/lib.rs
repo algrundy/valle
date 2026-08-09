@@ -3,6 +3,7 @@ mod bootstrap;
 mod error;
 mod plan_store;
 mod worker;
+pub mod adapters;
 
 pub use assembly::{AdapterRequirements, WorkerAssembler, run};
 pub use bootstrap::{Command, PlanObjectRef, PlanSource, Startup, WorkerBootstrap};
