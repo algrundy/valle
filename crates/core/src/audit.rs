@@ -1,14 +1,22 @@
-//! Copy into `core/src/audit.rs`, then export it with `pub mod audit;`.
-
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::{components::ContractId, objects::ContentDigest};
+use crate::{
+    components::ContractId,
+    objects::{ContentDigest, validate_token},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditPlan {
     pub sink: AuditSinkPlan,
     pub failure_policy: AuditFailurePolicy,
+}
+impl AuditPlan {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        match &self.sink {
+            AuditSinkPlan::Snoop { subject } => validate_token("audit subject", subject),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,19 +28,10 @@ pub enum AuditSinkPlan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditFailurePolicy {
-    /// The operation does not continue until the sink confirms acceptance.
-    /// A NATS implementation confirms acceptance with a JetStream publish ACK.
-    Required,
-    /// Delivery is attempted, but an unavailable sink does not stop work.
+    FailClosed,
+    Buffer,
     BestEffort,
-}
-
-impl AuditPlan {
-    pub fn validate(&self) -> anyhow::Result<()> {
-        match &self.sink {
-            AuditSinkPlan::Snoop { subject } => validate_subject(subject),
-        }
-    }
+    Required,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,14 +110,12 @@ pub enum ObjectOperation {
     Read,
     Write,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditOutput {
     pub contract: ContractId,
     pub size_bytes: u64,
     pub emitted_records: u64,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobDisposition {
@@ -129,22 +126,5 @@ pub enum JobDisposition {
 
 #[async_trait]
 pub trait AuditSink: Send + Sync {
-    /// Returns only after the configured transport accepts the event. A NATS
-    /// implementation should return after the JetStream publish ACK. Retry and
-    /// best-effort behavior are worker policy, not sink behavior.
     async fn record(&self, event: &AuditEvent) -> anyhow::Result<()>;
-}
-
-fn validate_subject(subject: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(!subject.is_empty(), "audit subject is empty");
-    anyhow::ensure!(
-        subject.split('.').all(|segment| {
-            !segment.is_empty()
-                && segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-        }),
-        "audit subject must be exact and cannot contain wildcards"
-    );
-    Ok(())
 }

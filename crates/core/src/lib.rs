@@ -26,6 +26,7 @@ macro_rules! deployment_plan {
         schema_version: $schema_version:expr,
         subsystem: {
             id: $subsystem_id:expr,
+            audit: $audit:expr,
             security: $security:expr,
             transport: $transport:expr,
             stages: [
@@ -39,8 +40,7 @@ macro_rules! deployment_plan {
                         limits: $limits:expr $(,)?
                     }
                 ),+ $(,)?
-            ],
-            audit: $audit:expr $(,)?
+            ] $(,)?
         },
         worker: $worker:expr $(,)?
     ) => {{
@@ -48,6 +48,7 @@ macro_rules! deployment_plan {
             schema_version: $schema_version,
             subsystem: $crate::plans::SubsystemPlan {
                 id: ($subsystem_id).into(),
+                audit: $audit,
                 pipeline: $crate::plans::PipelinePlan {
                     stages: vec![
                         $(
@@ -64,7 +65,6 @@ macro_rules! deployment_plan {
                 },
                 security: $security,
                 transport: $transport,
-                audit: $audit,
             },
             worker: $worker,
         }

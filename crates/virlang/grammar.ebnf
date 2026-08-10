@@ -1,0 +1,28 @@
+program         = declaration* ;
+declaration     = kind, identifier, "{", field*, "}" ;
+kind            = "source" | "component" | "flow" | "extract" | "fact"
+                | "projection" | "subsystem" | "lane" | "authority"
+                | "projector" | "query" | "compare" | "upload" | "assert" ;
+field           = identifier, ":", value, newline ;
+value           = scalar | list ;
+list            = "[", (scalar, (",", scalar)*)?, "]" ;
+scalar          = quoted | unquoted ;
+
+(* System-plane structural declarations *)
+subsystem       = "subsystem", identifier, "{",
+                  version_field, document_types?, fact_requirements?,
+                  external_inputs?, external_outputs?, lanes_field,
+                  authorities?, projectors?, scope_field, "}" ;
+lane            = "lane", identifier, "{",
+                  subsystem_field, class_field, engine_field, components?,
+                  accepts_field, emits_field, scaling_fields, ordering_field,
+                  resources?, routes?, audit_fields, "}" ;
+authority       = "authority", identifier, "{",
+                  subsystem_field, authority_kind, accepts_field, emits_field,
+                  partition_fields, owns_field, "}" ;
+projector       = "projector", identifier, "{",
+                  subsystem_field, projection_engine, accepts_field,
+                  owns_field, partitions_field, "}" ;
+
+(* The Rust lowering layer assigns meaning and performs cross-declaration
+   validation. EBNF documents syntax; it is not a second parser dependency. *)

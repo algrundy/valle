@@ -51,19 +51,6 @@ projection sec.compensation_history {
     dimensions: [subject, period_end]
     measures: [value:sum]
 }
-query sec.compensation {
-    corpus: combined
-    predicates: [financial.executive_compensation@1]
-    filters: [subject:equal:$company]
-    order_by: [period_end:descending]
-    limit: 100
-}
-compare sec.compensation_change {
-    left: sec.compensation
-    right: sec.compensation
-    match_on: [subject, predicate, unit]
-    calculation: percent_change
-}
 "#;
 
 #[test]
@@ -72,9 +59,9 @@ fn system_source_compiles_to_deterministic_manifest() -> Result<(), Box<dyn std:
     let first = compile(SYSTEM, options)?;
     let second = compile(SYSTEM, options)?;
     assert_eq!(first, second);
-    assert_eq!(first.declarations.len(), 8);
-    assert!(first.source_digest.starts_with("sha256:"));
-    assert!(first.manifest_digest.starts_with("sha256:"));
+    assert_eq!(first.declarations.len(), 6);
+    assert!(first.source_digest.starts_with("blake3:"));
+    assert!(first.manifest_digest.starts_with("blake3:"));
     Ok(())
 }
 
@@ -193,52 +180,24 @@ fn standalone_pipeline_is_not_part_of_the_language() {
 }
 
 #[test]
-fn subsystem_compiles_typed_topology_and_snoopRequired_policy() -> Result<(), Box<dyn std::error::Error>> {
-    let source = r#"
-component virgil.csv-to-json {
-    implements: virgil:vact-demo@0.1.0
-    version: 0.1.0
-    abi: virgil:vact-demo@0.1.0
-    accepts: [document.csv]
-    emits: [records.csv.json]
-}
-subsystem csv-transform {
-    worker: vworker
-    replicas: 2
-    concurrency: 4
-    consumes: [virgil.jobs.csv-transform=>document.csv]
-    produces: [virgil.results.csv-transform=>records.csv.json]
-    pipeline: [virgil.csv-to-json@0.1.0]
-    memory_bytes: 268435456
-    cpu_millis: 1000
-    artifact_cache_bytes: 268435456
-    compiled_cache_bytes: 268435456
-    scope: public
-    audit_subject: virgil.audit.csv-transform
-    audit_failure: required
-}
-"#;
+fn subsystem_compiles_lanes_authority_and_projectors() -> Result<(), Box<dyn std::error::Error>> {
+    let source = include_str!("../examples/municipal-finance.vir");
     let manifest = compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
     let declaration = manifest
         .declarations
         .iter()
-        .find(|value| value.id() == "csv-transform")
+        .find(|value| value.id() == "municipal-finance")
         .ok_or("missing subsystem")?;
     let ManifestDeclaration::Subsystem(subsystem) = declaration else {
         return Err("wrong declaration kind".into());
     };
-    assert_eq!(subsystem.plan.worker.0, "vworker");
-    assert_eq!(subsystem.plan.replicas, 2);
-    assert_eq!(subsystem.plan.concurrency, 4);
-    assert_eq!(
-        subsystem.plan.consumes[0].subject,
-        "virgil.jobs.csv-transform"
-    );
-    assert_eq!(subsystem.plan.pipeline[0].version, "0.1.0");
-    assert_eq!(
-        subsystem.plan.audit.failure_policy,
-        virlang::AuditFailurePolicy::Required
-    );
+    assert_eq!(subsystem.plan.lanes.len(), 5);
+    assert_eq!(subsystem.plan.authorities, ["facts"]);
+    assert_eq!(subsystem.plan.projectors.len(), 2);
+    assert!(manifest.declarations.iter().any(
+        |value| matches!(value, ManifestDeclaration::Lane(lane) if lane.id == "relationship-depth")
+    ));
+    assert!(manifest.declarations.iter().any(|value| matches!(value, ManifestDeclaration::Authority(authority) if authority.plan.owns == "ledger.facts")));
     assert!(
         manifest
             .required_capabilities
@@ -253,29 +212,34 @@ subsystem csv-transform {
 }
 
 #[test]
-fn subsystem_rejects_wildcard_subjects_and_unversioned_components() {
-    let wildcard = r#"
-subsystem bad {
-    worker: vworker
-    consumes: [virgil.jobs.*=>document.csv]
-    produces: [virgil.results.bad=>records.csv.json]
-    pipeline: [virgil.csv-to-json@0.1.0]
-    scope: public
-    audit_subject: virgil.audit.bad
-    audit_failure: required
+fn subsystem_rejects_unversioned_lane_components() {
+    let source = include_str!("../examples/municipal-finance.vir")
+        .replace("virgil.extract.budget@1.4.0", "virgil.extract.budget");
+    assert!(compile(&source, CompileOptions::system(LanguageProfile::Virgil)).is_err());
 }
-"#;
-    assert!(compile(wildcard, CompileOptions::system(LanguageProfile::Virgil)).is_err());
-    let unversioned = wildcard
-        .replace("virgil.jobs.*", "virgil.jobs.bad")
-        .replace("virgil.csv-to-json@0.1.0", "virgil.csv-to-json");
-    assert!(
-        compile(
-            &unversioned,
-            CompileOptions::system(LanguageProfile::Virgil)
-        )
-        .is_err()
+
+#[test]
+fn subsystem_rejects_multiple_writers_for_one_resource() {
+    let source = include_str!("../examples/municipal-finance.vir").replace(
+        "tantivy.municipal-finance",
+        "clickhouse.municipal-financial-facts",
     );
+    assert!(compile(&source, CompileOptions::system(LanguageProfile::Virgil)).is_err());
+}
+
+#[test]
+fn subsystem_rejects_contracts_without_producers() {
+    let source = include_str!("../examples/municipal-finance.vir").replace(
+        "accepts: [document.normalized]",
+        "accepts: [document.unknown]",
+    );
+    assert!(compile(&source, CompileOptions::system(LanguageProfile::Virgil)).is_err());
+}
+
+#[test]
+fn system_plane_rejects_user_queries() {
+    let source = "query not.system { corpus: public\npredicates: [demo.fact@1] }";
+    assert!(compile(source, CompileOptions::system(LanguageProfile::Virgil)).is_err());
 }
 
 #[test]
@@ -306,14 +270,14 @@ fn predicate_revision_is_required() {
 
 #[test]
 fn query_limit_is_bounded() {
-    let source = SYSTEM.replace("limit: 100", "limit: 10001");
-    assert!(compile(&source, CompileOptions::system(LanguageProfile::Virgil)).is_err());
+    let source = "query too.large { corpus: public\npredicates: [demo.fact@1]\nlimit: 10001 }";
+    assert!(compile(source, CompileOptions::workspace(LanguageProfile::Virgil)).is_err());
 }
 
 #[test]
 fn duplicate_declaration_ids_are_rejected() {
     let source = "query same { corpus: public\npredicates: [demo.fact@1] }\nquery same { corpus: public\npredicates: [demo.fact@1] }";
-    assert!(compile(source, CompileOptions::system(LanguageProfile::Virgil)).is_err());
+    assert!(compile(source, CompileOptions::workspace(LanguageProfile::Virgil)).is_err());
 }
 
 #[test]

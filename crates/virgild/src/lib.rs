@@ -4,6 +4,7 @@ pub mod domain;
 pub mod error;
 pub mod postgres;
 pub mod service;
+pub mod systems;
 
 pub use catalog::ControlPlaneRepository;
 pub use dispatch::{EventPublisher, JetStreamPublisher, OutboxRelay};

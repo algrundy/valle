@@ -29,17 +29,17 @@ impl DeploymentPlan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubsystemPlan {
     pub id: String,
+    pub audit: AuditPlan,
     pub pipeline: PipelinePlan,
     pub security: SecurityPlan,
     pub transport: TransportPlan,
-    pub audit: AuditPlan,
 }
 
 impl SubsystemPlan {
     fn validate(&self) -> anyhow::Result<()> {
         validate_token("subsystem id", &self.id)?;
-        self.pipeline.validate()?;
-        self.audit.validate()
+        self.audit.validate()?;
+        self.pipeline.validate()
     }
 }
 

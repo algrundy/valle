@@ -141,7 +141,7 @@ impl ControlPlaneRepository for PostgresRepository {
         worker_id: Uuid,
         limit: i64,
     ) -> Result<Vec<OutboxMessage>, ControlPlaneError> {
-        Ok(sqlx::query_as::<_, OutboxMessage>(
+        let mut messages = sqlx::query_as::<_, OutboxMessage>(
             "WITH candidates AS (
                 SELECT id FROM dispatch_outbox
                 WHERE published_at IS NULL
@@ -162,12 +162,47 @@ impl ControlPlaneRepository for PostgresRepository {
         .bind(worker_id)
         .bind(limit)
         .fetch_all(&self.pool)
-        .await?)
+        .await?;
+        let remaining = limit.saturating_sub(messages.len() as i64);
+        if remaining > 0 {
+            let mut control = sqlx::query_as::<_, OutboxMessage>(
+                "WITH candidates AS (
+                    SELECT id FROM control_outbox
+                    WHERE published_at IS NULL
+                      AND (claimed_until IS NULL OR claimed_until < now())
+                      AND available_at <= now()
+                    ORDER BY created_at
+                    FOR UPDATE SKIP LOCKED
+                    LIMIT $2
+                 )
+                 UPDATE control_outbox AS outbox
+                 SET claimed_by = $1,
+                     claimed_until = now() + interval '30 seconds',
+                     attempts = attempts + 1
+                 FROM candidates
+                 WHERE outbox.id = candidates.id
+                 RETURNING outbox.id, outbox.subject, outbox.payload, outbox.attempts",
+            )
+            .bind(worker_id)
+            .bind(remaining)
+            .fetch_all(&self.pool)
+            .await?;
+            messages.append(&mut control);
+        }
+        Ok(messages)
     }
 
     async fn mark_published(&self, id: Uuid) -> Result<(), ControlPlaneError> {
         sqlx::query(
             "UPDATE dispatch_outbox
+             SET published_at = now(), claimed_by = NULL, claimed_until = NULL
+             WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            "UPDATE control_outbox
              SET published_at = now(), claimed_by = NULL, claimed_until = NULL
              WHERE id = $1",
         )
@@ -180,6 +215,18 @@ impl ControlPlaneRepository for PostgresRepository {
     async fn release_claim(&self, id: Uuid, error: &str) -> Result<(), ControlPlaneError> {
         sqlx::query(
             "UPDATE dispatch_outbox
+             SET claimed_by = NULL,
+                 claimed_until = NULL,
+                 available_at = now() + make_interval(secs => LEAST(300, attempts * attempts)),
+                 last_error = $2
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(error)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            "UPDATE control_outbox
              SET claimed_by = NULL,
                  claimed_until = NULL,
                  available_at = now() + make_interval(secs => LEAST(300, attempts * attempts)),

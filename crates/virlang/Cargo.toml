@@ -8,5 +8,4 @@ description = "Profile-aware intent compiler and manifest producer for Virgil an
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
-
+blake3 = "1"

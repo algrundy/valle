@@ -1,9 +1,7 @@
 use std::{collections::BTreeSet, str::FromStr};
 
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-
 use crate::*;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,6 +57,7 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<VirlangManifest,
         required_capabilities.extend(declaration_capabilities(&manifest));
         declarations.push(manifest);
     }
+    validate_system(&declarations, source, options.author_plane)?;
     let source_digest = digest(source.as_bytes());
     let unsigned = serde_json::to_vec(&(
         MANIFEST_SCHEMA_VERSION,
@@ -141,6 +140,21 @@ fn lower(
         "subsystem" => Ok(ManifestDeclaration::Subsystem(Box::new(envelope(
             metadata,
             subsystem_plan(declaration, source)?,
+            source,
+        )?))),
+        "lane" => Ok(ManifestDeclaration::Lane(Box::new(envelope(
+            metadata,
+            lane_plan(declaration, source)?,
+            source,
+        )?))),
+        "authority" => Ok(ManifestDeclaration::Authority(Box::new(envelope(
+            metadata,
+            authority_plan(declaration, source)?,
+            source,
+        )?))),
+        "projector" => Ok(ManifestDeclaration::Projector(Box::new(envelope(
+            metadata,
+            projector_plan(declaration, source)?,
             source,
         )?))),
         other => Err(error(
@@ -235,46 +249,99 @@ fn component_plan(d: &ParsedDeclaration, source: &str) -> Result<ComponentPlan, 
 }
 
 fn subsystem_plan(d: &ParsedDeclaration, source: &str) -> Result<SubsystemPlan, CompileError> {
-    let replicas = parse_positive(d, "replicas", 1, source)?;
-    let concurrency = parse_positive(d, "concurrency", 1, source)?;
-    let consumes = required_list(d, "consumes", source)?
-        .into_iter()
-        .map(|value| topology_binding(&value, d, source, "consumes"))
-        .collect::<Result<Vec<_>, _>>()?;
-    let produces = required_list(d, "produces", source)?
-        .into_iter()
-        .map(|value| topology_binding(&value, d, source, "produces"))
-        .collect::<Result<Vec<_>, _>>()?;
-    let pipeline = required_list(d, "pipeline", source)?
+    Ok(SubsystemPlan {
+        version: clean(required(d, "version", source)?),
+        document_types: ids(
+            optional(d, "document_types")
+                .map(parse_list)
+                .unwrap_or_default(),
+            DocumentTypeId,
+        ),
+        fact_requirements: optional(d, "fact_requirements")
+            .map(parse_list)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|value| fact_requirement(&value, d, source))
+            .collect::<Result<_, _>>()?,
+        external_inputs: ids(
+            optional(d, "external_inputs")
+                .map(parse_list)
+                .unwrap_or_default(),
+            ContractId,
+        ),
+        external_outputs: ids(
+            optional(d, "external_outputs")
+                .map(parse_list)
+                .unwrap_or_default(),
+            ContractId,
+        ),
+        lanes: required_list(d, "lanes", source)?,
+        authorities: optional(d, "authorities")
+            .map(parse_list)
+            .unwrap_or_default(),
+        projectors: optional(d, "projectors")
+            .map(parse_list)
+            .unwrap_or_default(),
+        scope: parse_enum(required(d, "scope", source)?, d, source, "scope")?,
+    })
+}
+
+fn lane_plan(d: &ParsedDeclaration, source: &str) -> Result<LanePlan, CompileError> {
+    let engine = parse_enum(required(d, "engine", source)?, d, source, "engine")?;
+    let components = optional(d, "components")
+        .map(parse_list)
+        .unwrap_or_default()
         .into_iter()
         .map(|value| component_binding(&value, d, source))
         .collect::<Result<Vec<_>, _>>()?;
+    if engine == LaneEngine::Vact && components.is_empty() {
+        return Err(error(
+            d,
+            source,
+            "Vact lanes require at least one component",
+        ));
+    }
+    if engine == LaneEngine::Vnet && !components.is_empty() {
+        return Err(error(
+            d,
+            source,
+            "Vnet lanes cannot declare Vact components",
+        ));
+    }
+    let minimum_replicas = parse_positive(d, "minimum_replicas", 1, source)?;
+    let maximum_replicas = parse_positive(d, "maximum_replicas", minimum_replicas, source)?;
+    if maximum_replicas < minimum_replicas {
+        return Err(error(
+            d,
+            source,
+            "maximum_replicas is less than minimum_replicas",
+        ));
+    }
     let audit_subject = clean(required(d, "audit_subject", source)?);
     validate_subject(&audit_subject, d, source, "audit_subject")?;
-    Ok(SubsystemPlan {
-        worker: WorkerRuntime(clean(required(d, "worker", source)?)),
-        replicas,
-        concurrency,
-        consumes,
-        produces,
-        pipeline,
-        resources: WorkerResources {
-            memory_bytes: parse_positive(d, "memory_bytes", 256 * 1024 * 1024, source)?,
-            cpu_millis: parse_positive(d, "cpu_millis", 1000, source)?,
-            artifact_cache_bytes: parse_positive(
-                d,
-                "artifact_cache_bytes",
-                256 * 1024 * 1024,
-                source,
-            )?,
-            compiled_cache_bytes: parse_positive(
-                d,
-                "compiled_cache_bytes",
-                256 * 1024 * 1024,
-                source,
-            )?,
-        },
-        scope: parse_enum(required(d, "scope", source)?, d, source, "scope")?,
+    Ok(LanePlan {
+        subsystem: clean(required(d, "subsystem", source)?),
+        class: parse_enum(required(d, "class", source)?, d, source, "class")?,
+        engine,
+        components,
+        accepts: ids(required_list(d, "accepts", source)?, ContractId),
+        emits: ids(required_list(d, "emits", source)?, ContractId),
+        minimum_replicas,
+        maximum_replicas,
+        concurrency: parse_positive(d, "concurrency", 1, source)?,
+        ordering: ordering(required(d, "ordering", source)?, d, source)?,
+        resources: optional(d, "resources")
+            .map(parse_list)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|value| resource_grant(&value, d, source))
+            .collect::<Result<_, _>>()?,
+        routes: optional(d, "routes")
+            .map(parse_list)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|value| document_route(&value, d, source))
+            .collect::<Result<_, _>>()?,
         audit: AuditPlan {
             sink: AuditSinkPlan::Snoop {
                 subject: audit_subject,
@@ -289,28 +356,56 @@ fn subsystem_plan(d: &ParsedDeclaration, source: &str) -> Result<SubsystemPlan, 
     })
 }
 
-fn topology_binding(
-    value: &str,
-    d: &ParsedDeclaration,
-    source: &str,
-    field: &str,
-) -> Result<TopologyBinding, CompileError> {
-    let (subject, contract) = value.split_once("=>").ok_or_else(|| {
-        error(
+fn authority_plan(d: &ParsedDeclaration, source: &str) -> Result<AuthorityPlan, CompileError> {
+    let audit_subject = clean(required(d, "audit_subject", source)?);
+    validate_subject(&audit_subject, d, source, "audit_subject")?;
+    Ok(AuthorityPlan {
+        subsystem: clean(required(d, "subsystem", source)?),
+        authority_kind: parse_enum(required(d, "kind", source)?, d, source, "kind")?,
+        accepts: ids(required_list(d, "accepts", source)?, ContractId),
+        emits: ids(required_list(d, "emits", source)?, ContractId),
+        partition_by: parse_enum(
+            required(d, "partition_by", source)?,
             d,
             source,
-            format!("`{field}` entries use `subject=>contract`"),
-        )
-    })?;
-    let subject = clean(subject);
-    let contract = clean(contract);
-    validate_subject(&subject, d, source, field)?;
-    if contract.is_empty() {
-        return Err(error(d, source, format!("`{field}` contract is empty")));
-    }
-    Ok(TopologyBinding {
-        subject,
-        contract: ContractId(contract),
+            "partition_by",
+        )?,
+        partitions: parse_positive(d, "partitions", 1, source)?,
+        owns: clean(required(d, "owns", source)?),
+        audit: AuditPlan {
+            sink: AuditSinkPlan::Snoop {
+                subject: audit_subject,
+            },
+            failure_policy: parse_enum(
+                required(d, "audit_failure", source)?,
+                d,
+                source,
+                "audit_failure",
+            )?,
+        },
+    })
+}
+
+fn projector_plan(d: &ParsedDeclaration, source: &str) -> Result<ProjectorPlan, CompileError> {
+    let audit_subject = clean(required(d, "audit_subject", source)?);
+    validate_subject(&audit_subject, d, source, "audit_subject")?;
+    Ok(ProjectorPlan {
+        subsystem: clean(required(d, "subsystem", source)?),
+        engine: parse_enum(required(d, "engine", source)?, d, source, "engine")?,
+        accepts: ids(required_list(d, "accepts", source)?, ContractId),
+        owns: clean(required(d, "owns", source)?),
+        partitions: parse_positive(d, "partitions", 1, source)?,
+        audit: AuditPlan {
+            sink: AuditSinkPlan::Snoop {
+                subject: audit_subject,
+            },
+            failure_policy: parse_enum(
+                required(d, "audit_failure", source)?,
+                d,
+                source,
+                "audit_failure",
+            )?,
+        },
     })
 }
 
@@ -574,6 +669,307 @@ fn assertion_plan(d: &ParsedDeclaration, source: &str) -> Result<AssertionPlan, 
     })
 }
 
+fn fact_requirement(
+    value: &str,
+    d: &ParsedDeclaration,
+    source: &str,
+) -> Result<FactRequirementPlan, CompileError> {
+    let (predicate, rest) = value.split_once("=>").ok_or_else(|| {
+        error(
+            d,
+            source,
+            "fact requirements use `predicate=>value_type:minimum_evidence`",
+        )
+    })?;
+    let (value_type, evidence) = rest
+        .rsplit_once(':')
+        .ok_or_else(|| error(d, source, "fact requirement is missing minimum evidence"))?;
+    let minimum_evidence = parse_number(evidence.trim(), d, source, "minimum evidence")?;
+    if minimum_evidence == 0 {
+        return Err(error(d, source, "minimum evidence must be positive"));
+    }
+    Ok(FactRequirementPlan {
+        predicate: clean(predicate),
+        value_type: parse_enum(value_type.trim(), d, source, "fact value type")?,
+        minimum_evidence,
+    })
+}
+
+fn ordering(
+    value: &str,
+    d: &ParsedDeclaration,
+    source: &str,
+) -> Result<OrderingPlan, CompileError> {
+    let value = clean(value);
+    if value == "unordered" {
+        return Ok(OrderingPlan::Unordered);
+    }
+    let (key, partitions) = value.split_once(':').ok_or_else(|| {
+        error(
+            d,
+            source,
+            "ordering uses `unordered` or `partition_key:partitions`",
+        )
+    })?;
+    let partitions = parse_number(partitions, d, source, "ordering partitions")?;
+    if partitions == 0 {
+        return Err(error(d, source, "ordering partitions must be positive"));
+    }
+    Ok(OrderingPlan::Partitioned {
+        key: parse_enum(key, d, source, "ordering key")?,
+        partitions,
+    })
+}
+
+fn resource_grant(
+    value: &str,
+    d: &ParsedDeclaration,
+    source: &str,
+) -> Result<ResourceGrant, CompileError> {
+    let (resource, access) = value
+        .split_once("=>")
+        .ok_or_else(|| error(d, source, "resource grants use `resource=>access`"))?;
+    Ok(ResourceGrant {
+        resource: clean(resource),
+        access: parse_enum(access.trim(), d, source, "resource access")?,
+    })
+}
+
+fn document_route(
+    value: &str,
+    d: &ParsedDeclaration,
+    source: &str,
+) -> Result<DocumentRoute, CompileError> {
+    let (document_type, component) = value
+        .split_once("=>")
+        .ok_or_else(|| error(d, source, "routes use `document_type=>component@version`"))?;
+    Ok(DocumentRoute {
+        document_type: DocumentTypeId(clean(document_type)),
+        component: component_binding(component, d, source)?,
+    })
+}
+
+fn validate_system(
+    declarations: &[ManifestDeclaration],
+    source: &str,
+    plane: AuthorPlane,
+) -> Result<(), CompileError> {
+    if plane != AuthorPlane::System {
+        return Ok(());
+    }
+    let subsystem_ids = declarations
+        .iter()
+        .filter_map(|declaration| match declaration {
+            ManifestDeclaration::Subsystem(value) => Some(value.id.as_str()),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    for declaration in declarations {
+        let referenced = match declaration {
+            ManifestDeclaration::Lane(value) => Some((
+                value.id.as_str(),
+                value.plan.subsystem.as_str(),
+                value.source_location.offset,
+            )),
+            ManifestDeclaration::Authority(value) => Some((
+                value.id.as_str(),
+                value.plan.subsystem.as_str(),
+                value.source_location.offset,
+            )),
+            ManifestDeclaration::Projector(value) => Some((
+                value.id.as_str(),
+                value.plan.subsystem.as_str(),
+                value.source_location.offset,
+            )),
+            _ => None,
+        };
+        if let Some((id, subsystem, offset)) = referenced {
+            if !subsystem_ids.contains(subsystem) {
+                return Err(CompileError::new(
+                    format!("node `{id}` references unknown subsystem `{subsystem}`"),
+                    source,
+                    offset,
+                ));
+            }
+        }
+    }
+    let subsystems = declarations
+        .iter()
+        .filter_map(|declaration| match declaration {
+            ManifestDeclaration::Subsystem(value) => Some(value.as_ref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for subsystem in subsystems {
+        let lanes = declarations
+            .iter()
+            .filter_map(|declaration| match declaration {
+                ManifestDeclaration::Lane(value) if value.plan.subsystem == subsystem.id => {
+                    Some(value.as_ref())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let authorities = declarations
+            .iter()
+            .filter_map(|declaration| match declaration {
+                ManifestDeclaration::Authority(value) if value.plan.subsystem == subsystem.id => {
+                    Some(value.as_ref())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let projectors = declarations
+            .iter()
+            .filter_map(|declaration| match declaration {
+                ManifestDeclaration::Projector(value) if value.plan.subsystem == subsystem.id => {
+                    Some(value.as_ref())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        check_members(
+            "lane",
+            &subsystem.plan.lanes,
+            lanes.iter().map(|value| value.id.as_str()),
+            source,
+            subsystem.source_location.offset,
+        )?;
+        check_members(
+            "authority",
+            &subsystem.plan.authorities,
+            authorities.iter().map(|value| value.id.as_str()),
+            source,
+            subsystem.source_location.offset,
+        )?;
+        check_members(
+            "projector",
+            &subsystem.plan.projectors,
+            projectors.iter().map(|value| value.id.as_str()),
+            source,
+            subsystem.source_location.offset,
+        )?;
+
+        let documents = subsystem
+            .plan
+            .document_types
+            .iter()
+            .map(|value| value.0.as_str())
+            .collect::<BTreeSet<_>>();
+        for lane in &lanes {
+            for route in &lane.plan.routes {
+                if !documents.contains(route.document_type.0.as_str()) {
+                    return Err(CompileError::new(
+                        format!(
+                            "lane `{}` routes undeclared document type `{}`",
+                            lane.id, route.document_type.0
+                        ),
+                        source,
+                        lane.source_location.offset,
+                    ));
+                }
+                if !lane.plan.components.contains(&route.component) {
+                    return Err(CompileError::new(
+                        format!(
+                            "lane `{}` routes to a component outside its allowlist",
+                            lane.id
+                        ),
+                        source,
+                        lane.source_location.offset,
+                    ));
+                }
+            }
+        }
+
+        let mut produced = subsystem
+            .plan
+            .external_inputs
+            .iter()
+            .map(|value| value.0.clone())
+            .collect::<BTreeSet<_>>();
+        let mut consumed = BTreeSet::new();
+        for lane in &lanes {
+            produced.extend(lane.plan.emits.iter().map(|value| value.0.clone()));
+            consumed.extend(lane.plan.accepts.iter().map(|value| value.0.clone()));
+        }
+        for authority in &authorities {
+            produced.extend(authority.plan.emits.iter().map(|value| value.0.clone()));
+            consumed.extend(authority.plan.accepts.iter().map(|value| value.0.clone()));
+        }
+        for projector in &projectors {
+            consumed.extend(projector.plan.accepts.iter().map(|value| value.0.clone()));
+        }
+        for contract in consumed.difference(&produced) {
+            return Err(CompileError::new(
+                format!(
+                    "contract `{contract}` is consumed but never produced or declared external"
+                ),
+                source,
+                subsystem.source_location.offset,
+            ));
+        }
+        let external_outputs = subsystem
+            .plan
+            .external_outputs
+            .iter()
+            .map(|value| value.0.clone())
+            .collect::<BTreeSet<_>>();
+        for contract in produced.difference(&consumed) {
+            if !external_outputs.contains(contract)
+                && !subsystem
+                    .plan
+                    .external_inputs
+                    .iter()
+                    .any(|value| value.0 == *contract)
+            {
+                return Err(CompileError::new(
+                    format!(
+                        "contract `{contract}` is produced but has no consumer or external output"
+                    ),
+                    source,
+                    subsystem.source_location.offset,
+                ));
+            }
+        }
+        let mut owners = BTreeSet::new();
+        for (id, resource) in authorities
+            .iter()
+            .map(|value| (&value.id, &value.plan.owns))
+            .chain(projectors.iter().map(|value| (&value.id, &value.plan.owns)))
+        {
+            if !owners.insert(resource) {
+                return Err(CompileError::new(
+                    format!("resource `{resource}` has multiple writers; conflict at `{id}`"),
+                    source,
+                    subsystem.source_location.offset,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_members<'a>(
+    kind: &str,
+    declared: &[String],
+    actual: impl Iterator<Item = &'a str>,
+    source: &str,
+    offset: usize,
+) -> Result<(), CompileError> {
+    let declared = declared.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    let actual = actual.collect::<BTreeSet<_>>();
+    if declared != actual {
+        return Err(CompileError::new(
+            format!(
+                "subsystem {kind} membership does not match declarations: expected {declared:?}, found {actual:?}"
+            ),
+            source,
+            offset,
+        ));
+    }
+    Ok(())
+}
+
 fn validate_plane(
     d: &ParsedDeclaration,
     plane: AuthorPlane,
@@ -588,9 +984,10 @@ fn validate_plane(
                 | "extract"
                 | "fact"
                 | "projection"
-                | "query"
-                | "compare"
                 | "subsystem"
+                | "lane"
+                | "authority"
+                | "projector"
         ),
         AuthorPlane::Workspace => {
             matches!(d.kind.as_str(), "query" | "compare" | "upload" | "assert")
@@ -729,7 +1126,7 @@ fn error(d: &ParsedDeclaration, source: &str, message: impl Into<String>) -> Com
     CompileError::new(message, source, d.location.offset)
 }
 fn digest(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
+    format!("blake3:{}", blake3::hash(bytes).to_hex())
 }
 
 fn kind_capabilities(kind: &str) -> BTreeSet<Capability> {
@@ -745,6 +1142,9 @@ fn kind_capabilities(kind: &str) -> BTreeSet<Capability> {
         "upload" => &[Capability::AcceptUpload],
         "assert" => &[Capability::RecordAssertion],
         "subsystem" => &[Capability::DeploySubsystem, Capability::EmitAuditEvents],
+        "lane" => &[Capability::DeploySubsystem, Capability::EmitAuditEvents],
+        "authority" => &[Capability::WriteAuthority],
+        "projector" => &[Capability::ManageProjections],
         _ => &[],
     };
     values.iter().copied().collect()
@@ -763,6 +1163,9 @@ fn declaration_capabilities(declaration: &ManifestDeclaration) -> BTreeSet<Capab
         ManifestDeclaration::Upload(value) => value.capabilities.clone(),
         ManifestDeclaration::Assert(value) => value.capabilities.clone(),
         ManifestDeclaration::Subsystem(value) => value.capabilities.clone(),
+        ManifestDeclaration::Lane(value) => value.capabilities.clone(),
+        ManifestDeclaration::Authority(value) => value.capabilities.clone(),
+        ManifestDeclaration::Projector(value) => value.capabilities.clone(),
     }
 }
 
@@ -777,7 +1180,13 @@ impl_enum_parse!(ValueType, {"text"=>ValueType::Text,"integer"=>ValueType::Integ
 impl_enum_parse!(Aggregation, {"count"=>Aggregation::Count,"sum"=>Aggregation::Sum,"min"=>Aggregation::Min,"max"=>Aggregation::Max,"average"=>Aggregation::Average,"any_last"=>Aggregation::AnyLast});
 impl_enum_parse!(CorpusSelector, {"public"=>CorpusSelector::Public,"private"=>CorpusSelector::Private,"combined"=>CorpusSelector::Combined});
 impl_enum_parse!(SubsystemScope, {"public"=>SubsystemScope::Public,"tenant"=>SubsystemScope::Tenant,"public_or_tenant"=>SubsystemScope::PublicOrTenant});
-impl_enum_parse!(AuditFailurePolicy, {"required"=>AuditFailurePolicy::Required,"required"=>AuditFailurePolicy::Required,"best_effort"=>AuditFailurePolicy::BestEffort});
+impl_enum_parse!(AuditFailurePolicy, {"required"=>AuditFailurePolicy::Required,"best_effort"=>AuditFailurePolicy::BestEffort});
+impl_enum_parse!(LaneClass, {"target"=>LaneClass::Target,"enrichment"=>LaneClass::Enrichment});
+impl_enum_parse!(LaneEngine, {"vnet"=>LaneEngine::Vnet,"vact"=>LaneEngine::Vact});
+impl_enum_parse!(PartitionKey, {"target_id"=>PartitionKey::TargetId,"document_id"=>PartitionKey::DocumentId,"subject_entity_id"=>PartitionKey::SubjectEntityId,"root_entity_id"=>PartitionKey::RootEntityId});
+impl_enum_parse!(ResourceAccess, {"read"=>ResourceAccess::Read,"append_content_addressed"=>ResourceAccess::AppendContentAddressed});
+impl_enum_parse!(AuthorityKind, {"facts"=>AuthorityKind::Facts,"relationships"=>AuthorityKind::Relationships,"entities"=>AuthorityKind::Entities,"documents"=>AuthorityKind::Documents});
+impl_enum_parse!(ProjectionEngine, {"clickhouse"=>ProjectionEngine::Clickhouse,"tantivy"=>ProjectionEngine::Tantivy});
 impl_enum_parse!(QueryField, {"subject"=>QueryField::Subject,"predicate"=>QueryField::Predicate,"value"=>QueryField::Value,"unit"=>QueryField::Unit,"period_start"=>QueryField::PeriodStart,"period_end"=>QueryField::PeriodEnd,"instant_at"=>QueryField::InstantAt,"filed_at"=>QueryField::FiledAt,"observed_at"=>QueryField::ObservedAt,"source"=>QueryField::Source});
 impl_enum_parse!(FilterOperator, {"equal"=>FilterOperator::Equal,"not_equal"=>FilterOperator::NotEqual,"greater_than"=>FilterOperator::GreaterThan,"greater_or_equal"=>FilterOperator::GreaterOrEqual,"less_than"=>FilterOperator::LessThan,"less_or_equal"=>FilterOperator::LessOrEqual,"contains"=>FilterOperator::Contains,"in"=>FilterOperator::In});
 impl_enum_parse!(SortDirection, {"ascending"=>SortDirection::Ascending,"descending"=>SortDirection::Descending,"asc"=>SortDirection::Ascending,"desc"=>SortDirection::Descending});

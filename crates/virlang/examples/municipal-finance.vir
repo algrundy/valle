@@ -1,0 +1,146 @@
+component virgil.document-normalizer {
+    implements: virgil:vact@1.0.0
+    version: 1.0.0
+    abi: virgil:vact@1.0.0
+    accepts: [document.raw]
+    emits: [document.normalized]
+}
+
+component virgil.extract.budget {
+    implements: virgil:vact@1.0.0
+    version: 1.4.0
+    abi: virgil:vact@1.0.0
+    accepts: [document.normalized]
+    emits: [fact.candidate]
+}
+
+component virgil.compile.municipal-facts {
+    implements: virgil:vact@1.0.0
+    version: 1.0.0
+    abi: virgil:vact@1.0.0
+    accepts: [fact.candidate]
+    emits: [fact.proposal]
+}
+
+subsystem municipal-finance {
+    version: 1.0.0
+    document_types: [municipal-budget, annual-financial-report]
+    fact_requirements: [financial.revenue=>money:1, organization.officer=>entity:1]
+    external_inputs: [target.acquire-request]
+    lanes: [acquire, normalize, extract, compile-facts, relationship-depth]
+    authorities: [facts]
+    projectors: [financial-analysis, search]
+    scope: tenant
+}
+
+lane acquire {
+    subsystem: municipal-finance
+    class: target
+    engine: vnet
+    accepts: [target.acquire-request]
+    emits: [document.raw]
+    minimum_replicas: 1
+    maximum_replicas: 4
+    concurrency: 8
+    ordering: target_id:16
+    resources: [minio.evidence=>append_content_addressed]
+    audit_subject: virgil.audit.municipal-finance.acquire
+    audit_failure: required
+}
+
+lane normalize {
+    subsystem: municipal-finance
+    class: target
+    engine: vact
+    components: [virgil.document-normalizer@1.0.0]
+    accepts: [document.raw]
+    emits: [document.normalized]
+    minimum_replicas: 2
+    maximum_replicas: 16
+    concurrency: 4
+    ordering: unordered
+    resources: [minio.evidence=>read, minio.normalized=>append_content_addressed]
+    audit_subject: virgil.audit.municipal-finance.normalize
+    audit_failure: required
+}
+
+lane extract {
+    subsystem: municipal-finance
+    class: target
+    engine: vact
+    components: [virgil.extract.budget@1.4.0]
+    accepts: [document.normalized]
+    emits: [fact.candidate]
+    routes: [municipal-budget=>virgil.extract.budget@1.4.0]
+    minimum_replicas: 4
+    maximum_replicas: 48
+    concurrency: 2
+    ordering: unordered
+    resources: [minio.normalized=>read, minio.candidates=>append_content_addressed]
+    audit_subject: virgil.audit.municipal-finance.extract
+    audit_failure: required
+}
+
+lane compile-facts {
+    subsystem: municipal-finance
+    class: target
+    engine: vact
+    components: [virgil.compile.municipal-facts@1.0.0]
+    accepts: [fact.candidate]
+    emits: [fact.proposal]
+    minimum_replicas: 2
+    maximum_replicas: 24
+    concurrency: 4
+    ordering: subject_entity_id:32
+    resources: [minio.candidates=>read]
+    audit_subject: virgil.audit.municipal-finance.compile-facts
+    audit_failure: required
+}
+
+authority facts {
+    subsystem: municipal-finance
+    kind: facts
+    accepts: [fact.proposal, derived-fact.proposal]
+    emits: [fact.event, relationship.event]
+    partition_by: subject_entity_id
+    partitions: 32
+    owns: ledger.facts
+    audit_subject: virgil.audit.municipal-finance.facts
+    audit_failure: required
+}
+
+lane relationship-depth {
+    subsystem: municipal-finance
+    class: enrichment
+    engine: vact
+    components: [virgil.enrich.relationship-depth@1.0.0]
+    accepts: [relationship.event]
+    emits: [derived-fact.proposal]
+    minimum_replicas: 2
+    maximum_replicas: 16
+    concurrency: 2
+    ordering: root_entity_id:32
+    resources: [clickhouse.relationships=>read]
+    audit_subject: virgil.audit.municipal-finance.relationship-depth
+    audit_failure: required
+}
+
+projector financial-analysis {
+    subsystem: municipal-finance
+    engine: clickhouse
+    accepts: [fact.event]
+    owns: clickhouse.municipal-financial-facts
+    partitions: 16
+    audit_subject: virgil.audit.municipal-finance.financial-analysis
+    audit_failure: required
+}
+
+projector search {
+    subsystem: municipal-finance
+    engine: tantivy
+    accepts: [fact.event]
+    owns: tantivy.municipal-finance
+    partitions: 8
+    audit_subject: virgil.audit.municipal-finance.search
+    audit_failure: required
+}

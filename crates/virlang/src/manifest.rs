@@ -31,6 +31,9 @@ pub enum ManifestDeclaration {
     Upload(Box<DeclarationManifest<UploadPlan>>),
     Assert(Box<DeclarationManifest<AssertionPlan>>),
     Subsystem(Box<DeclarationManifest<SubsystemPlan>>),
+    Lane(Box<DeclarationManifest<LanePlan>>),
+    Authority(Box<DeclarationManifest<AuthorityPlan>>),
+    Projector(Box<DeclarationManifest<ProjectorPlan>>),
 }
 
 impl ManifestDeclaration {
@@ -47,6 +50,9 @@ impl ManifestDeclaration {
             Self::Upload(value) => &value.id,
             Self::Assert(value) => &value.id,
             Self::Subsystem(value) => &value.id,
+            Self::Lane(value) => &value.id,
+            Self::Authority(value) => &value.id,
+            Self::Projector(value) => &value.id,
         }
     }
 }
@@ -104,38 +110,132 @@ pub struct ComponentPlan {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubsystemPlan {
-    pub worker: WorkerRuntime,
-    pub replicas: u32,
-    pub concurrency: u32,
-    pub consumes: Vec<TopologyBinding>,
-    pub produces: Vec<TopologyBinding>,
-    pub pipeline: Vec<ComponentBinding>,
-    pub resources: WorkerResources,
+    pub version: String,
+    pub document_types: Vec<DocumentTypeId>,
+    pub fact_requirements: Vec<FactRequirementPlan>,
+    pub external_inputs: Vec<ContractId>,
+    pub external_outputs: Vec<ContractId>,
+    pub lanes: Vec<String>,
+    pub authorities: Vec<String>,
+    pub projectors: Vec<String>,
     pub scope: SubsystemScope,
-    pub audit: AuditPlan,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkerRuntime(pub String);
+pub struct FactRequirementPlan {
+    pub predicate: String,
+    pub value_type: ValueType,
+    pub minimum_evidence: u32,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TopologyBinding {
-    pub subject: String,
-    pub contract: ContractId,
+pub struct LanePlan {
+    pub subsystem: String,
+    pub class: LaneClass,
+    pub engine: LaneEngine,
+    pub components: Vec<ComponentBinding>,
+    pub accepts: Vec<ContractId>,
+    pub emits: Vec<ContractId>,
+    pub minimum_replicas: u32,
+    pub maximum_replicas: u32,
+    pub concurrency: u32,
+    pub ordering: OrderingPlan,
+    pub resources: Vec<ResourceGrant>,
+    pub routes: Vec<DocumentRoute>,
+    pub audit: AuditPlan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaneClass {
+    Target,
+    Enrichment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaneEngine {
+    Vnet,
+    Vact,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OrderingPlan {
+    Unordered,
+    Partitioned { key: PartitionKey, partitions: u32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartitionKey {
+    TargetId,
+    DocumentId,
+    SubjectEntityId,
+    RootEntityId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceGrant {
+    pub resource: String,
+    pub access: ResourceAccess,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceAccess {
+    Read,
+    AppendContentAddressed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentRoute {
+    pub document_type: DocumentTypeId,
+    pub component: ComponentBinding,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthorityPlan {
+    pub subsystem: String,
+    pub authority_kind: AuthorityKind,
+    pub accepts: Vec<ContractId>,
+    pub emits: Vec<ContractId>,
+    pub partition_by: PartitionKey,
+    pub partitions: u32,
+    pub owns: String,
+    pub audit: AuditPlan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorityKind {
+    Facts,
+    Relationships,
+    Entities,
+    Documents,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectorPlan {
+    pub subsystem: String,
+    pub engine: ProjectionEngine,
+    pub accepts: Vec<ContractId>,
+    pub owns: String,
+    pub partitions: u32,
+    pub audit: AuditPlan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectionEngine {
+    Clickhouse,
+    Tantivy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentBinding {
     pub component: ComponentId,
     pub version: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkerResources {
-    pub memory_bytes: u64,
-    pub cpu_millis: u32,
-    pub artifact_cache_bytes: u64,
-    pub compiled_cache_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -458,4 +558,5 @@ pub enum Capability {
     ResolveComponent,
     DeploySubsystem,
     EmitAuditEvents,
+    WriteAuthority,
 }

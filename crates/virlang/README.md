@@ -1,33 +1,13 @@
 # Virlang
 
-Virlang compiles bounded declarations of Virgil intent into deterministic,
-typed manifests. It does not execute components, access object storage, hold
-credentials, or deploy services.
+Virlang compiles immutable declarations of intent into deterministic BLAKE3-
+bound manifests. It has a small hand-written parser and does not depend on Pest
+or another parsing framework.
 
-## Subsystems
+System-plane Virlang declares sources, component contracts, target/enrichment
+lanes, canonical authorities, and disposable projectors. Queries and compares
+are workspace-plane user intent and are rejected in system source.
 
-The initial deployment vocabulary remains flat enough for the existing parser
-while lowering into a strongly typed `SubsystemPlan`:
-
-```virlang
-subsystem csv-transform {
-    worker: vworker
-    replicas: 2
-    concurrency: 4
-    consumes: [virgil.jobs.csv-transform=>document.csv]
-    produces: [virgil.results.csv-transform=>records.csv.json]
-    pipeline: [virgil.csv-to-json@0.1.0]
-    memory_bytes: 268435456
-    cpu_millis: 1000
-    artifact_cache_bytes: 268435456
-    compiled_cache_bytes: 268435456
-    scope: public
-    audit_subject: virgil.audit.csv-transform
-    audit_failure: buffer
-}
-```
-
-Subjects are exact declarations and cannot contain NATS wildcards. Pipeline
-components require explicit versions. Snoop configuration records intended
-audit topology; workers emit observed events at runtime.
-
+See `SYSTEM.md` for semantics and `examples/municipal-finance.vir` for the full
+system flow. The declarations are intentionally flat: this keeps source errors,
+declaration digests, reviews, and future partial compilation straightforward.

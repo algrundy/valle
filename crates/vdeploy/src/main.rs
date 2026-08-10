@@ -25,6 +25,8 @@ enum Command {
     Publish(PublishArgs),
     /// Render a deterministic local Compose stack for a plan read from standard input.
     Compose(ComposeArgs),
+    /// Consume immutable subsystem manifests and materialize worker descriptions.
+    Controller(ControllerArgs),
 }
 
 #[derive(Args, Default)]
@@ -69,6 +71,24 @@ struct ComposeArgs {
     worker_mode: Mode,
 }
 
+#[derive(Args)]
+struct ControllerArgs {
+    #[arg(long, env = "NATS_URL", default_value = "nats://127.0.0.1:4222")]
+    nats_url: String,
+    #[arg(long, env = "MINIO_ENDPOINT")]
+    endpoint: String,
+    #[arg(long, env = "VIRGIL_SYSTEM_BUCKET", default_value = "virgil-systems")]
+    bucket: String,
+    #[arg(long, env = "MINIO_REGION", default_value = "us-east-1")]
+    region: String,
+    #[arg(long, env = "MINIO_ACCESS_KEY", hide_env_values = true)]
+    access_key: String,
+    #[arg(long, env = "MINIO_SECRET_KEY", hide_env_values = true)]
+    secret_key: String,
+    #[arg(long, env = "MINIO_ALLOW_HTTP", default_value_t = false)]
+    allow_http: bool,
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
@@ -111,6 +131,19 @@ async fn main() -> anyhow::Result<()> {
                 },
             };
             print!("{}", compose::render(&reference, &options)?);
+        }
+        Command::Controller(args) => {
+            let config = MinioConfig {
+                endpoint: args.endpoint,
+                bucket: args.bucket.clone(),
+                region: args.region,
+                access_key: args.access_key,
+                secret_key: args.secret_key,
+                allow_http: args.allow_http,
+            };
+            let store = publish::minio_store(&config)?;
+            let client = async_nats::connect(args.nats_url).await?;
+            vdeploy::controller::run(client, store.into(), args.bucket).await?;
         }
     }
     Ok(())
