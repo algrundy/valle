@@ -1029,6 +1029,7 @@ fn required<'a>(
     name: &str,
     source: &str,
 ) -> Result<&'a str, CompileError> {
+
     d.fields
         .get(name)
         .map(String::as_str)
