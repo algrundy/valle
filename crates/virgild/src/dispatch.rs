@@ -1,74 +1,32 @@
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
-use async_trait::async_trait;
-use bytes::Bytes;
 use uuid::Uuid;
 
-use crate::{ControlPlaneError, ControlPlaneRepository};
+use crate::{ControlPlaneError, PostgresRepository};
 
-#[async_trait]
-pub trait EventPublisher: Send + Sync {
-    async fn publish(
-        &self,
-        subject: &str,
-        message_id: Uuid,
-        payload: Bytes,
-    ) -> Result<(), ControlPlaneError>;
-}
-
-pub struct JetStreamPublisher {
-    context: async_nats::jetstream::Context,
-}
-
-impl JetStreamPublisher {
-    pub fn new(client: async_nats::Client) -> Self {
-        Self {
-            context: async_nats::jetstream::new(client),
-        }
-    }
-}
-
-#[async_trait]
-impl EventPublisher for JetStreamPublisher {
-    async fn publish(
-        &self,
-        subject: &str,
-        message_id: Uuid,
-        payload: Bytes,
-    ) -> Result<(), ControlPlaneError> {
-        let mut headers = async_nats::HeaderMap::new();
-        headers.insert("Nats-Msg-Id", message_id.to_string());
-        self.context
-            .publish_with_headers(subject.to_owned(), headers, payload)
-            .await
-            .map_err(|error| ControlPlaneError::Publication(error.to_string()))?
-            .await
-            .map_err(|error| ControlPlaneError::Publication(error.to_string()))?;
-        Ok(())
-    }
-}
-
+/// Internal-only relay. NATS credentials remain inside virgild; vgate and
+/// public-facing services only write admitted commands to PostgreSQL.
 pub struct OutboxRelay {
-    repository: Arc<dyn ControlPlaneRepository>,
-    publisher: Arc<dyn EventPublisher>,
+    repository: PostgresRepository,
+    context: async_nats::jetstream::Context,
     worker_id: Uuid,
     batch_size: i64,
 }
 
 impl OutboxRelay {
     pub fn new(
-        repository: Arc<dyn ControlPlaneRepository>,
-        publisher: Arc<dyn EventPublisher>,
+        repository: PostgresRepository,
+        client: async_nats::Client,
         batch_size: i64,
     ) -> Result<Self, ControlPlaneError> {
         if batch_size <= 0 {
             return Err(ControlPlaneError::Invalid(
-                "outbox batch size must be positive".to_owned(),
+                "outbox batch size must be positive".into(),
             ));
         }
         Ok(Self {
             repository,
-            publisher,
+            context: async_nats::jetstream::new(client),
             worker_id: Uuid::now_v7(),
             batch_size,
         })
@@ -81,17 +39,25 @@ impl OutboxRelay {
             .await?;
         let count = messages.len();
         for message in messages {
-            let payload = Bytes::from(serde_json::to_vec(&message.payload)?);
-            match self
-                .publisher
-                .publish(&message.subject, message.id, payload)
-                .await
-            {
+            let payload = serde_json::to_vec(&message.payload)?;
+            let mut headers = async_nats::HeaderMap::new();
+            headers.insert("Nats-Msg-Id", message.id.to_string());
+            let result = async {
+                self.context
+                    .publish_with_headers(message.subject.clone(), headers, payload.into())
+                    .await
+                    .map_err(|error| ControlPlaneError::Publication(error.to_string()))?
+                    .await
+                    .map_err(|error| ControlPlaneError::Publication(error.to_string()))?;
+                Ok::<_, ControlPlaneError>(())
+            }
+            .await;
+            match result {
                 Ok(()) => self.repository.mark_published(message.id).await?,
                 Err(error) => {
                     self.repository
                         .release_claim(message.id, &error.to_string())
-                        .await?;
+                        .await?
                 }
             }
         }

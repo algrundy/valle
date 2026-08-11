@@ -49,3 +49,14 @@ pub struct OutboxMessage {
     pub payload: serde_json::Value,
     pub attempts: i32,
 }
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct VirlangSubmission {
+    pub id: Uuid,
+    pub source: String,
+    pub source_digest: String,
+    pub profile: String,
+    pub author_plane: String,
+    pub tenant_id: Option<String>,
+    pub submitted_by: String,
+}

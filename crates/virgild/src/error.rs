@@ -1,5 +1,7 @@
 #[derive(Debug, thiserror::Error)]
 pub enum ControlPlaneError {
+    #[error(transparent)]
+    Internal(#[from] anyhow::Error),
     #[error("component release not found: {component_id}@{version}")]
     ReleaseNotFound {
         component_id: String,

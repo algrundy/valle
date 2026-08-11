@@ -12,11 +12,12 @@ immutable Virlang source
   -> immutable SubsystemBundle
   -> tenant/target Activation
   -> least-privilege WorkerPlan slices
-  -> vdeploy reconciliation
+  -> virgild deployment reconciliation
 ```
 
-`virgild` records the source object and activation. The Virlang compiler is a
-library. `vdeploy` materializes topology; no daemon shells out to another CLI.
+`virgild` records the source, manifest, declared topology, activation, replica
+intent, and observed worker containers. The Virlang compiler and deployment
+planner are libraries inside that control-plane process.
 
 ## Planes
 

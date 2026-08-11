@@ -5,15 +5,15 @@ use uuid::Uuid;
 use virgil_core::jobs::{ResolvedJob, ResolvedPipeline, ResolvedStage};
 
 use crate::{
-    ComponentRelease, ControlPlaneError, ControlPlaneRepository, DispatchJob, ScheduleRequest,
+    ComponentRelease, ControlPlaneError, DispatchJob, PostgresRepository, ScheduleRequest,
 };
 
 pub struct ControlPlane {
-    repository: Arc<dyn ControlPlaneRepository>,
+    repository: Arc<PostgresRepository>,
 }
 
 impl ControlPlane {
-    pub fn new(repository: Arc<dyn ControlPlaneRepository>) -> Self {
+    pub fn new(repository: Arc<PostgresRepository>) -> Self {
         Self { repository }
     }
 
