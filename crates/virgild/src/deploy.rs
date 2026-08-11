@@ -4,7 +4,6 @@ use object_store::{
     ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, aws::AmazonS3Builder, path::Path,
 };
 use serde::{Deserialize, Serialize};
-use tokio::process::Command;
 use uuid::Uuid;
 use virgil_core::{
     audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
@@ -27,7 +26,6 @@ pub struct DeploymentConfig {
     pub minio_secret_key: String,
     pub minio_allow_http: bool,
     pub nats_url: String,
-    pub docker_binary: String,
 }
 
 impl DeploymentConfig {
@@ -41,7 +39,6 @@ impl DeploymentConfig {
             minio_secret_key: required("MINIO_SECRET_KEY")?,
             minio_allow_http: boolean("MINIO_ALLOW_HTTP", false)?,
             nats_url: optional("NATS_URL", "nats://127.0.0.1:4222"),
-            docker_binary: optional("VIRGIL_DOCKER_BINARY", "docker"),
         })
     }
 }
@@ -54,6 +51,8 @@ pub struct Deployer {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeploymentReceipt {
     pub deployment_id: Uuid,
+    /// Declarative hand-off for an external, privileged deployment agent.
+    pub intent: DeploymentIntent,
     pub workers: Vec<DeployedWorker>,
     pub retained_roles: Vec<RetainedRole>,
 }
@@ -79,6 +78,37 @@ pub struct DeployedInstance {
     pub container_id: String,
     pub container_name: String,
     pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeploymentIntent {
+    pub schema_version: u32,
+    pub deployment_id: Uuid,
+    pub manifest_digest: String,
+    /// Exactly one container is emitted for the Virlang subsystem.
+    pub container: ContainerSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerSpec {
+    pub name: String,
+    pub image: String,
+    pub command: Vec<String>,
+    pub dockerfile: String,
+    pub worker_plan_keys: Vec<String>,
+}
+
+impl ContainerSpec {
+    fn dummy(subsystem_id: &str, image: &str, worker_plan_keys: Vec<String>) -> Self {
+        Self {
+            name: safe_name(&format!("virgil-{subsystem_id}")),
+            image: image.to_owned(),
+            command: vec!["sh".into(), "-c".into(), "printf 'hello world\\n'".into()],
+            dockerfile: "FROM alpine:3.20\nCMD [\"sh\", \"-c\", \"printf 'hello world\\\\n'\"]\n"
+                .into(),
+            worker_plan_keys,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,6 +146,7 @@ impl Deployer {
         let components = components(manifest);
         let mut workers = Vec::new();
         let mut retained_roles = Vec::new();
+        let mut worker_plan_keys = Vec::new();
         for declaration in &manifest.declarations {
             match declaration {
                 ManifestDeclaration::Lane(lane) => {
@@ -137,20 +168,7 @@ impl Deployer {
                         subsystem.id, lane.id, plan_digest
                     );
                     self.publish_plan(&plan_key, &bytes).await?;
-                    let mut instances = Vec::new();
-                    for replica in 0..lane.plan.minimum_replicas {
-                        instances.push(
-                            self.start_worker(
-                                deployment_id,
-                                manifest_digest,
-                                &lane.id,
-                                replica,
-                                &plan_key,
-                                &plan_digest,
-                            )
-                            .await?,
-                        );
-                    }
+                    worker_plan_keys.push(plan_key.clone());
                     workers.push(DeployedWorker {
                         worker_id: lane.id.clone(),
                         worker_kind: "lane".into(),
@@ -162,7 +180,8 @@ impl Deployer {
                         plan_bucket: self.config.plan_bucket.clone(),
                         plan_key,
                         plan_digest,
-                        instances,
+                        // Runtime instances are observed and reported by the external agent.
+                        instances: Vec::new(),
                     });
                 }
                 ManifestDeclaration::Authority(value) => retained_roles.push(RetainedRole {
@@ -181,8 +200,20 @@ impl Deployer {
             }
         }
         anyhow::ensure!(!workers.is_empty(), "manifest contains no deployable lanes");
+        let intent = DeploymentIntent {
+            schema_version: 1,
+            deployment_id,
+            manifest_digest: manifest_digest.to_owned(),
+            container: ContainerSpec::dummy(
+                &subsystem.id,
+                &self.config.worker_image,
+                worker_plan_keys,
+            ),
+        };
+        self.publish_intent(&intent).await?;
         Ok(DeploymentReceipt {
             deployment_id,
+            intent,
             workers,
             retained_roles,
         })
@@ -206,91 +237,17 @@ impl Deployer {
         }
     }
 
-    async fn start_worker(
-        &self,
-        deployment_id: Uuid,
-        manifest_digest: &str,
-        worker_id: &str,
-        replica: u32,
-        plan_key: &str,
-        plan_digest: &str,
-    ) -> anyhow::Result<DeployedInstance> {
-        let container_name = safe_name(&format!("virgil-{deployment_id}-{worker_id}-{replica}"));
-        let output = Command::new(&self.config.docker_binary)
-            .args([
-                "run",
-                "--detach",
-                "--name",
-                &container_name,
-                "--restart",
-                "unless-stopped",
-            ])
-            .args(["--label", "virgil.managed=true"])
-            .args(["--label", &format!("virgil.deployment_id={deployment_id}")])
-            .args([
-                "--label",
-                &format!("virgil.manifest_digest={manifest_digest}"),
-            ])
-            .args(["--env", "VWORKER_PLAN_STORE=primary"])
-            .args([
-                "--env",
-                &format!("VWORKER_PLAN_BUCKET={}", self.config.plan_bucket),
-            ])
-            .args(["--env", &format!("VWORKER_PLAN_KEY={plan_key}")])
-            .args(["--env", &format!("VWORKER_PLAN_BLAKE3={plan_digest}")])
-            .args([
-                "--env",
-                &format!("MINIO_ENDPOINT={}", self.config.minio_endpoint),
-            ])
-            .args([
-                "--env",
-                &format!("MINIO_REGION={}", self.config.minio_region),
-            ])
-            .args([
-                "--env",
-                &format!("MINIO_ACCESS_KEY={}", self.config.minio_access_key),
-            ])
-            .args([
-                "--env",
-                &format!("MINIO_SECRET_KEY={}", self.config.minio_secret_key),
-            ])
-            .args([
-                "--env",
-                &format!("MINIO_ALLOW_HTTP={}", self.config.minio_allow_http),
-            ])
-            .args(["--env", &format!("NATS_URL={}", self.config.nats_url)])
-            .arg(&self.config.worker_image)
-            .arg("run")
-            .output()
-            .await?;
-        anyhow::ensure!(
-            output.status.success(),
-            "docker failed to start worker: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-        let container_id = String::from_utf8(output.stdout)?.trim().to_owned();
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        let inspected = Command::new(&self.config.docker_binary)
-            .args(["inspect", "--format", "{{.State.Running}}", &container_id])
-            .output()
-            .await?;
-        let running = inspected.status.success()
-            && String::from_utf8_lossy(&inspected.stdout).trim() == "true";
-        if !running {
-            let _ = Command::new(&self.config.docker_binary)
-                .args(["rm", "--force", &container_id])
-                .output()
-                .await;
-            anyhow::bail!(
-                "worker container `{container_name}` exited during startup; vworker runtime assembly may be incomplete"
-            );
-        }
-        Ok(DeployedInstance {
-            replica,
-            container_id,
-            container_name,
-            status: "started".into(),
-        })
+    async fn publish_intent(&self, intent: &DeploymentIntent) -> anyhow::Result<()> {
+        let bytes = serde_json::to_vec(intent)?;
+        let digest = blake3::hash(&bytes).to_hex().to_string();
+        self.publish_plan(
+            &format!(
+                "deployment-intents/{}/{}.json",
+                intent.deployment_id, digest
+            ),
+            &bytes,
+        )
+        .await
     }
 }
 
@@ -510,5 +467,14 @@ lane extract {
         assert!(
             matches!(plan.subsystem.transport.input, InputTransport::Nats { ref subject, .. } if subject == "virgil.systems.demo.extract.jobs")
         );
+    }
+
+    #[test]
+    fn dummy_container_is_one_subsystem_intent_and_says_hello_world() {
+        let spec = ContainerSpec::dummy("demo", "virgil/vworker:dev", vec!["plan.json".into()]);
+        assert_eq!(spec.name, "virgil-demo");
+        assert!(spec.command.join(" ").contains("hello world"));
+        assert!(spec.dockerfile.contains("hello world"));
+        assert_eq!(spec.worker_plan_keys, ["plan.json"]);
     }
 }

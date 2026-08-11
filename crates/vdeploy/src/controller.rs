@@ -15,6 +15,8 @@ pub struct BlobRef {
     pub key: String,
     pub blake3: String,
     pub size_bytes: u64,
+    /// Authorization scope attached when Virgild published the object.
+    pub scope: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +45,24 @@ pub struct WorkerDescription {
     pub plan: serde_json::Value,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeploymentIntent {
+    pub schema_version: u32,
+    pub deployment_id: Uuid,
+    pub manifest_digest: String,
+    /// The deployment unit is the subsystem, not each lane/service.
+    pub container: ContainerSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerSpec {
+    pub name: String,
+    pub image: String,
+    pub command: Vec<String>,
+    pub dockerfile: String,
+    pub workers: Vec<WorkerDescription>,
+}
+
 pub async fn read_manifest(
     store: &dyn ObjectStore,
     request: &DeploymentRequested,
@@ -52,6 +72,10 @@ pub async fn read_manifest(
         request.manifest.bucket == configured_bucket,
         "deployment references bucket `{}` but vdeploy is bound to `{configured_bucket}`",
         request.manifest.bucket
+    );
+    anyhow::ensure!(
+        request.manifest.scope == request.tenant_id,
+        "manifest scope is not authorized for this deployment"
     );
     let bytes = store
         .get(&Path::parse(&request.manifest.key)?)
@@ -68,6 +92,39 @@ pub async fn read_manifest(
         "manifest digest does not match its immutable reference"
     );
     Ok(serde_json::from_slice(&bytes)?)
+}
+
+pub fn lower_to_intent(
+    deployment: SubsystemDeployment,
+    subsystem_id: &str,
+    image: &str,
+) -> DeploymentIntent {
+    DeploymentIntent {
+        schema_version: 1,
+        deployment_id: deployment.deployment_id,
+        manifest_digest: deployment.manifest_digest,
+        container: ContainerSpec {
+            name: safe_name(&format!("virgil-{subsystem_id}")),
+            image: image.into(),
+            command: vec!["sh".into(), "-c".into(), "printf 'hello world\\n'".into()],
+            dockerfile: "FROM alpine:3.20\nCMD [\"sh\", \"-c\", \"printf 'hello world\\\\n'\"]\n"
+                .into(),
+            workers: deployment.workers,
+        },
+    }
+}
+
+fn safe_name(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 pub fn describe(
@@ -121,6 +178,7 @@ pub async fn run(
     client: async_nats::Client,
     store: Arc<dyn ObjectStore>,
     bucket: String,
+    worker_image: String,
 ) -> anyhow::Result<()> {
     let jetstream = async_nats::jetstream::new(client);
     let stream = jetstream
@@ -146,8 +204,17 @@ pub async fn run(
         let request: DeploymentRequested = serde_json::from_slice(&message.payload)?;
         let manifest = read_manifest(store.as_ref(), &request, &bucket).await?;
         let deployment = describe(&request, &manifest)?;
+        let subsystem_id = manifest
+            .declarations
+            .iter()
+            .find_map(|value| match value {
+                ManifestDeclaration::Subsystem(value) => Some(value.id.as_str()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("manifest contains no subsystem"))?;
+        let intent = lower_to_intent(deployment, subsystem_id, &worker_image);
         jetstream
-            .publish(PLANNED_SUBJECT, serde_json::to_vec(&deployment)?.into())
+            .publish(PLANNED_SUBJECT, serde_json::to_vec(&intent)?.into())
             .await?
             .await?;
         message
@@ -184,6 +251,7 @@ mod tests {
                 key: "manifest.json".into(),
                 blake3: digest,
                 size_bytes: bytes.len() as u64,
+                scope: "t1".into(),
             },
             tenant_id: "t1".into(),
             target_cohort: "default".into(),
@@ -193,5 +261,56 @@ mod tests {
         assert_eq!(deployment.workers[0].id, "extract");
         assert_eq!(deployment.workers[0].minimum_replicas, 2);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejects_unknown_corrupt_malformed_and_unauthorized_manifests() -> anyhow::Result<()> {
+        let store = InMemory::new();
+        let bytes = b"not-json".to_vec();
+        store
+            .put(&Path::from("bad.json"), PutPayload::from(bytes.clone()))
+            .await?;
+        let base = DeploymentRequested {
+            deployment_id: Uuid::nil(),
+            manifest: BlobRef {
+                bucket: "systems".into(),
+                key: "bad.json".into(),
+                blake3: blake3::hash(&bytes).to_hex().to_string(),
+                size_bytes: bytes.len() as u64,
+                scope: "t1".into(),
+            },
+            tenant_id: "t1".into(),
+            target_cohort: "default".into(),
+        };
+        assert!(read_manifest(&store, &base, "systems").await.is_err());
+        let mut unknown = base.clone();
+        unknown.manifest.key = "missing.json".into();
+        assert!(read_manifest(&store, &unknown, "systems").await.is_err());
+        let mut corrupt = base.clone();
+        corrupt.manifest.blake3 = "0".repeat(64);
+        assert!(read_manifest(&store, &corrupt, "systems").await.is_err());
+        let mut unauthorized = base;
+        unauthorized.tenant_id = "t2".into();
+        assert!(
+            read_manifest(&store, &unauthorized, "systems")
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lowers_described_subsystem_to_one_non_executing_container_intent() {
+        let deployment = SubsystemDeployment {
+            deployment_id: Uuid::nil(),
+            manifest_digest: "abc".into(),
+            tenant_id: "t1".into(),
+            target_cohort: "default".into(),
+            workers: vec![],
+        };
+        let intent = lower_to_intent(deployment, "demo", "virgil/vworker:dev");
+        assert_eq!(intent.container.name, "virgil-demo");
+        assert!(intent.container.command.join(" ").contains("hello world"));
+        assert!(intent.container.dockerfile.contains("hello world"));
     }
 }

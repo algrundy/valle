@@ -147,13 +147,13 @@ impl PostgresRepository {
                 .bind(&worker.worker_kind)
                 .bind(worker.minimum_replicas as i32)
                 .bind(worker.maximum_replicas as i32)
-                .bind(worker.desired_replicas as i32)
+                .bind(0_i32)
                 .bind(&worker.input_subject)
                 .bind(&worker.output_subject)
                 .bind(&worker.plan_bucket)
                 .bind(&worker.plan_key)
                 .bind(&worker.plan_digest)
-                .bind("active")
+                .bind("planned")
                 .execute(&mut *transaction)
                 .await?;
             for instance in &worker.instances {

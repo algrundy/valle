@@ -72,7 +72,8 @@ pub const FAIL_MANIFEST_DEPLOYMENT: &str =
     "UPDATE system_manifests SET status='deployment_failed' WHERE digest=$1 AND status='staged'";
 pub const INSERT_SYSTEM_DEPLOYMENT: &str = r#"
 INSERT INTO system_deployments (id, manifest_digest, tenant_id, target_cohort, status)
-VALUES ($1, $2, $3, 'default', 'active')
+-- Virgild emits an intent; only an external runtime agent may make it active.
+VALUES ($1, $2, $3, 'default', 'planned')
 "#;
 pub const INSERT_DEPLOYMENT_WORKER: &str = r#"
 INSERT INTO deployment_workers
