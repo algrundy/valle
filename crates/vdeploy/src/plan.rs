@@ -22,20 +22,6 @@ pub struct VactDevPlan {
     pub audit_subject: String,
 }
 
-impl Default for VactDevPlan {
-    fn default() -> Self {
-        Self {
-            subsystem_id: "csv-demo".into(),
-            component_id: "virgil.csv-to-json".into(),
-            component_version: "0.1.0".into(),
-            input_contract: "document.csv".into(),
-            output_contract: "records.csv.json".into(),
-            input_subject: "virgil.csv-demo.jobs".into(),
-            output_subject: "virgil.csv-demo.results".into(),
-            audit_subject: "virgil.audit.csv-demo".into(),
-        }
-    }
-}
 
 impl VactDevPlan {
     pub fn build(self) -> anyhow::Result<DeploymentPlan> {

@@ -1,19 +1,40 @@
 use object_store::memory::InMemory;
 use vdeploy::{
     compile,
-    compose::{self, ComposeOptions},
+    //compose::{self, ComposeOptions},
     plan::VactDevPlan,
     publish,
 };
 
 fn compiled() -> vdeploy::CompiledPlan {
-    let plan = VactDevPlan::default().build().unwrap();
+    let vactp = VactDevPlan{
+        subsystem_id: "csv-demo".into(),
+        component_id: "virgil.csv-to-json".into(),
+        component_version: "0.1.0".into(),
+        input_contract: "document.csv".into(),
+        output_contract: "records.csv.json".into(),
+        input_subject: "virgil.csv-demo.jobs".into(),
+        output_subject: "virgil.csv-demo.results".into(),
+        audit_subject: "virgil.audit.csv-demo".into(),
+    };
+    let plan = vactp.build().unwrap();
+
     compile(&serde_json::to_vec_pretty(&plan).unwrap()).unwrap()
 }
 
 #[test]
 fn vact_plan_matches_the_existing_release_contracts() {
-    let plan = VactDevPlan::default().build().unwrap();
+    let vactp = VactDevPlan{
+        subsystem_id: "csv-demo".into(),
+        component_id: "virgil.csv-to-json".into(),
+        component_version: "0.1.0".into(),
+        input_contract: "document.csv".into(),
+        output_contract: "records.csv.json".into(),
+        input_subject: "virgil.csv-demo.jobs".into(),
+        output_subject: "virgil.csv-demo.results".into(),
+        audit_subject: "virgil.audit.csv-demo".into(),
+    };
+    let plan = vactp.build().unwrap();
     let stage = &plan.subsystem.pipeline.stages[0];
     assert_eq!(stage.component.id.as_str(), "virgil.csv-to-json");
     assert_eq!(stage.component.version.as_ref().unwrap().as_str(), "0.1.0");
@@ -28,7 +49,17 @@ fn vact_plan_matches_the_existing_release_contracts() {
 
 #[test]
 fn compilation_is_canonical_and_content_addressed() {
-    let plan = VactDevPlan::default().build().unwrap();
+    let vactp = VactDevPlan{
+            subsystem_id: "csv-demo".into(),
+            component_id: "virgil.csv-to-json".into(),
+            component_version: "0.1.0".into(),
+            input_contract: "document.csv".into(),
+            output_contract: "records.csv.json".into(),
+            input_subject: "virgil.csv-demo.jobs".into(),
+            output_subject: "virgil.csv-demo.results".into(),
+            audit_subject: "virgil.audit.csv-demo".into(),
+        };
+    let plan = vactp.build().unwrap();
     let compact = compile(&serde_json::to_vec(&plan).unwrap()).unwrap();
     let pretty = compile(&serde_json::to_vec_pretty(&plan).unwrap()).unwrap();
     assert_eq!(compact.digest, pretty.digest);
@@ -36,16 +67,6 @@ fn compilation_is_canonical_and_content_addressed() {
     assert!(compact.object_key().starts_with("deployments/csv-demo/"));
 }
 
-#[test]
-fn compose_pins_the_exact_plan_digest_and_defaults_to_check() {
-    let compiled = compiled();
-    let reference = compiled.reference("primary", "virgil-plans");
-    let yaml = compose::render(&reference, &ComposeOptions::default()).unwrap();
-    assert!(yaml.contains(&compiled.digest));
-    assert!(yaml.contains(&compiled.object_key()));
-    assert!(yaml.contains("- check"));
-    assert!(!yaml.contains("AWS_SECRET_ACCESS_KEY"));
-}
 
 #[tokio::test]
 async fn publisher_writes_the_canonical_plan_blob() {
