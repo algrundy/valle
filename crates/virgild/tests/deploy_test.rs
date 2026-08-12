@@ -1,10 +1,9 @@
-
 use virgil_core::plans::InputTransport;
 use virgild::deploy::{
     aux::{components, lane_plan, subsystem},
     container::ContainerSpec,
 };
-use virlang::{CompileOptions, LanguageProfile, ManifestDeclaration};
+use virlang::{CompileOptions, DeclarationKind as Kind, LanguageProfile};
 
 #[test]
 fn lowers_a_lane_to_one_immutable_worker_plan() {
@@ -46,14 +45,11 @@ fn lowers_a_lane_to_one_immutable_worker_plan() {
     let lane = manifest
         .declarations
         .iter()
-        .find_map(|value| match value {
-            ManifestDeclaration::Lane(value) => Some(value.as_ref()),
-            _ => None,
-        })
+        .find(|value| value.kind == Kind::Lane)
         .unwrap();
     let plan = lane_plan(
         &subsystem.id,
-        subsystem.plan.scope,
+        subsystem.text("scope").unwrap(),
         lane,
         &components,
         "virgil.systems.demo.extract.jobs",

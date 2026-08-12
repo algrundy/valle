@@ -9,71 +9,52 @@ use virgil_core::{
         WorkerPlan,
     },
 };
-use virlang::{ManifestDeclaration, SubsystemScope, VirlangManifest};
+use virlang::{DeclarationKind as Kind, ManifestDeclaration, VirlangManifest};
 
-pub fn subsystem(
-    manifest: &VirlangManifest,
-) -> anyhow::Result<&virlang::DeclarationManifest<virlang::SubsystemPlan>> {
+pub fn subsystem(manifest: &VirlangManifest) -> anyhow::Result<&ManifestDeclaration> {
     manifest
-        .declarations
-        .iter()
-        .find_map(|value| match value {
-            ManifestDeclaration::Subsystem(value) => Some(value.as_ref()),
-            _ => None,
-        })
+        .subsystem()
         .ok_or_else(|| anyhow::anyhow!("manifest contains no subsystem"))
 }
 
-pub fn components(
-    manifest: &VirlangManifest,
-) -> BTreeMap<String, &virlang::DeclarationManifest<virlang::ComponentPlan>> {
+pub fn components(manifest: &VirlangManifest) -> BTreeMap<String, &ManifestDeclaration> {
     manifest
-        .declarations
-        .iter()
-        .filter_map(|value| match value {
-            ManifestDeclaration::Component(value) => Some((value.id.clone(), value.as_ref())),
-            _ => None,
-        })
+        .declarations_of(Kind::Component)
+        .map(|component| (component.id.clone(), component))
         .collect()
 }
 
 pub fn lane_plan(
     subsystem_id: &str,
-    scope: SubsystemScope,
-    lane: &virlang::DeclarationManifest<virlang::LanePlan>,
-    components: &BTreeMap<String, &virlang::DeclarationManifest<virlang::ComponentPlan>>,
+    scope: &str,
+    lane: &ManifestDeclaration,
+    components: &BTreeMap<String, &ManifestDeclaration>,
     input_subject: &str,
     output_subject: &str,
 ) -> anyhow::Result<DeploymentPlan> {
-    let stages = lane
-        .plan
-        .components
+    let stages = list(lane, "components")?
         .iter()
         .enumerate()
         .map(|(index, binding)| {
-            let component = components.get(&binding.component.0).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "component `{}` is not declared in the manifest",
-                    binding.component.0
-                )
+            let (component_id, version) = binding
+                .rsplit_once('@')
+                .ok_or_else(|| anyhow::anyhow!("invalid component binding `{binding}`"))?;
+            let component = components.get(component_id).ok_or_else(|| {
+                anyhow::anyhow!("component `{component_id}` is not declared in the manifest")
             })?;
             Ok(StagePlan {
-                id: format!("{}-{index}", binding.component.0),
+                id: format!("{component_id}-{index}"),
                 component: ComponentSelector {
-                    id: ComponentId::declared(&binding.component.0)?,
-                    version: Some(ComponentVersion::declared(&binding.version)?),
+                    id: ComponentId::declared(component_id)?,
+                    version: Some(ComponentVersion::declared(version)?),
                 },
-                accepts: component
-                    .plan
-                    .accepts
+                accepts: list(component, "accepts")?
                     .iter()
-                    .map(|value| ContractId::declared(&value.0))
+                    .map(ContractId::declared)
                     .collect::<Result<BTreeSet<_>, _>>()?,
-                emits: component
-                    .plan
-                    .emits
+                emits: list(component, "emits")?
                     .iter()
-                    .map(|value| ContractId::declared(&value.0))
+                    .map(ContractId::declared)
                     .collect::<Result<BTreeSet<_>, _>>()?,
                 capabilities: BTreeSet::from([
                     HostCapability::ReadInputObject,
@@ -88,29 +69,24 @@ pub fn lane_plan(
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let (sink, failure_policy) = match &lane.plan.audit.sink {
-        virlang::AuditSinkPlan::Snoop { subject } => (
-            AuditSinkPlan::Snoop {
-                subject: subject.clone(),
-            },
-            match lane.plan.audit.failure_policy {
-                virlang::AuditFailurePolicy::Required => AuditFailurePolicy::Required,
-                virlang::AuditFailurePolicy::BestEffort => AuditFailurePolicy::BestEffort,
-            },
-        ),
+
+    let failure_policy = match text(lane, "audit_failure")? {
+        "required" => AuditFailurePolicy::Required,
+        "best_effort" => AuditFailurePolicy::BestEffort,
+        value => anyhow::bail!("invalid audit failure policy `{value}`"),
+    };
+    let scope = match scope {
+        "public" => ScopePolicy::PublicOnly,
+        "tenant" => ScopePolicy::TenantOnly,
+        "public_or_tenant" => ScopePolicy::PublicOrTenant,
+        value => anyhow::bail!("invalid subsystem scope `{value}`"),
     };
     let plan = DeploymentPlan {
         schema_version: 1,
         subsystem: SubsystemPlan {
             id: format!("{subsystem_id}-{}", lane.id),
             pipeline: PipelinePlan { stages },
-            security: SecurityPlan {
-                scope: match scope {
-                    SubsystemScope::Public => ScopePolicy::PublicOnly,
-                    SubsystemScope::Tenant => ScopePolicy::TenantOnly,
-                    SubsystemScope::PublicOrTenant => ScopePolicy::PublicOrTenant,
-                },
-            },
+            security: SecurityPlan { scope },
             transport: TransportPlan {
                 input: InputTransport::Nats {
                     subject: input_subject.into(),
@@ -121,18 +97,36 @@ pub fn lane_plan(
                 },
             },
             audit: AuditPlan {
-                sink,
+                sink: AuditSinkPlan::Snoop {
+                    subject: text(lane, "audit_subject")?.into(),
+                },
                 failure_policy,
             },
         },
         worker: WorkerPlan {
             artifact_cache_bytes: 256 * 1024 * 1024,
             compiled_cache_bytes: 256 * 1024 * 1024,
-            maximum_concurrency: lane.plan.concurrency,
+            maximum_concurrency: number(lane, "concurrency")?,
         },
     };
     plan.validate()?;
     Ok(plan)
+}
+
+fn text<'a>(declaration: &'a ManifestDeclaration, field: &str) -> anyhow::Result<&'a str> {
+    declaration
+        .text(field)
+        .ok_or_else(|| anyhow::anyhow!("{} has no text field `{field}`", declaration.id))
+}
+
+fn list<'a>(declaration: &'a ManifestDeclaration, field: &str) -> anyhow::Result<&'a [String]> {
+    Ok(declaration.list(field).unwrap_or_default())
+}
+
+fn number(declaration: &ManifestDeclaration, field: &str) -> anyhow::Result<u32> {
+    declaration
+        .number(field)
+        .ok_or_else(|| anyhow::anyhow!("{} has no integer field `{field}`", declaration.id))
 }
 
 pub fn safe_name(value: &str) -> String {

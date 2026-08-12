@@ -1,12 +1,14 @@
-//! Virlang compiles bounded declarations of intent into immutable manifests.
-//! It does not execute flows, access storage, hold credentials, or schedule work.
+//! Pest-based compiler for bounded Virgil and Felix declarations.
 
-mod compiler;
-mod error;
-mod manifest;
-mod parser;
+pub mod compiler;
+pub mod error;
+pub mod manifest;
+
+mod validate;
 
 pub use compiler::{AuthorPlane, CompileOptions, LanguageProfile, compile};
 pub use error::{CompileError, SourceLocation};
-pub use manifest::*;
-pub use parser::{ParsedDeclaration, ParsedProgram, parse};
+pub use manifest::{
+    Capability, DeclarationKind, FieldValue, MANIFEST_SCHEMA_VERSION, ManifestDeclaration,
+    VirlangManifest,
+};

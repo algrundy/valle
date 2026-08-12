@@ -1,5 +1,6 @@
 use virlang::{
-    AuthorPlane, Capability, CompileOptions, LanguageProfile, ManifestDeclaration, compile,
+    compiler::{AuthorPlane, CompileOptions, LanguageProfile, compile},
+    manifest::{Capability, DeclarationKind},
 };
 
 const SYSTEM: &str = r#"
@@ -96,14 +97,15 @@ fn fact_contract_contains_temporal_predicate_and_evidence_mappings()
         .iter()
         .find(|value| value.id() == "sec.executive_compensation")
         .ok_or("missing fact")?;
-    let ManifestDeclaration::Fact(fact) = declaration else {
-        return Err("wrong declaration kind".into());
-    };
-    assert_eq!(fact.revision, 2);
-    assert_eq!(fact.plan.predicate.revision, 1);
-    assert!(fact.plan.temporal.period_start.is_some());
-    assert!(fact.plan.temporal.period_end.is_some());
-    assert_eq!(fact.plan.evidence.source_fields.len(), 2);
+    assert_eq!(declaration.kind, DeclarationKind::Fact);
+    assert_eq!(declaration.revision, 2);
+    assert_eq!(
+        declaration.text("predicate"),
+        Some("financial.executive_compensation@1")
+    );
+    assert!(declaration.text("period_start").is_some());
+    assert!(declaration.text("period_end").is_some());
+    assert_eq!(declaration.list("evidence_fields").map(<[_]>::len), Some(2));
     Ok(())
 }
 
@@ -115,13 +117,11 @@ fn extraction_contract_is_typed() -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .find(|value| value.id() == "sec.def14a")
         .ok_or("missing extract")?;
-    let ManifestDeclaration::Extract(extract) = declaration else {
-        return Err("wrong declaration kind".into());
-    };
-    assert_eq!(extract.plan.accepts.formats.len(), 2);
-    assert_eq!(extract.plan.analyzers.len(), 2);
-    assert_eq!(extract.plan.emits.len(), 2);
-    assert!(extract.plan.evidence.require_location);
+    assert_eq!(declaration.kind, DeclarationKind::Extract);
+    assert_eq!(declaration.list("formats").map(<[_]>::len), Some(2));
+    assert_eq!(declaration.list("analyzers").map(<[_]>::len), Some(2));
+    assert_eq!(declaration.list("emits").map(<[_]>::len), Some(2));
+    assert_eq!(declaration.boolean("require_location"), Some(true));
     Ok(())
 }
 
@@ -188,16 +188,18 @@ fn subsystem_compiles_lanes_authority_and_projectors() -> Result<(), Box<dyn std
         .iter()
         .find(|value| value.id() == "municipal-finance")
         .ok_or("missing subsystem")?;
-    let ManifestDeclaration::Subsystem(subsystem) = declaration else {
-        return Err("wrong declaration kind".into());
-    };
-    assert_eq!(subsystem.plan.lanes.len(), 5);
-    assert_eq!(subsystem.plan.authorities, ["facts"]);
-    assert_eq!(subsystem.plan.projectors.len(), 2);
-    assert!(manifest.declarations.iter().any(
-        |value| matches!(value, ManifestDeclaration::Lane(lane) if lane.id == "relationship-depth")
-    ));
-    assert!(manifest.declarations.iter().any(|value| matches!(value, ManifestDeclaration::Authority(authority) if authority.plan.owns == "ledger.facts")));
+    assert_eq!(declaration.kind, DeclarationKind::Subsystem);
+    assert_eq!(declaration.list("lanes").map(<[_]>::len), Some(5));
+    assert_eq!(declaration.list("authorities").unwrap(), ["facts"]);
+    assert_eq!(declaration.list("projectors").map(<[_]>::len), Some(2));
+    assert!(
+        manifest.declarations.iter().any(|value| {
+            value.kind == DeclarationKind::Lane && value.id == "relationship-depth"
+        })
+    );
+    assert!(manifest.declarations.iter().any(|value| {
+        value.kind == DeclarationKind::Authority && value.text("owns") == Some("ledger.facts")
+    }));
     assert!(
         manifest
             .required_capabilities

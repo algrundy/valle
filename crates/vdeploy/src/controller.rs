@@ -4,7 +4,7 @@ use futures_util::StreamExt;
 use object_store::{ObjectStore, ObjectStoreExt, path::Path};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use virlang::{ManifestDeclaration, VirlangManifest};
+use virlang::{DeclarationKind as Kind, VirlangManifest};
 
 pub const REQUEST_SUBJECT: &str = "virgil.control.deployments.requested";
 pub const PLANNED_SUBJECT: &str = "virgil.control.deployments.planned";
@@ -133,27 +133,20 @@ pub fn describe(
 ) -> anyhow::Result<SubsystemDeployment> {
     let mut workers = Vec::new();
     for declaration in &manifest.declarations {
-        let worker = match declaration {
-            ManifestDeclaration::Lane(value) => Some(WorkerDescription {
-                id: value.id.clone(),
+        let worker = match declaration.kind {
+            Kind::Lane => Some(WorkerDescription {
+                id: declaration.id.clone(),
                 kind: "lane".into(),
-                minimum_replicas: value.plan.minimum_replicas,
-                maximum_replicas: value.plan.maximum_replicas,
-                plan: serde_json::to_value(&value.plan)?,
+                minimum_replicas: required_number(declaration, "minimum_replicas")?,
+                maximum_replicas: required_number(declaration, "maximum_replicas")?,
+                plan: serde_json::to_value(&declaration.fields)?,
             }),
-            ManifestDeclaration::Authority(value) => Some(WorkerDescription {
-                id: value.id.clone(),
-                kind: "authority".into(),
+            Kind::Authority | Kind::Projector => Some(WorkerDescription {
+                id: declaration.id.clone(),
+                kind: declaration.kind.as_str().into(),
                 minimum_replicas: 1,
-                maximum_replicas: value.plan.partitions,
-                plan: serde_json::to_value(&value.plan)?,
-            }),
-            ManifestDeclaration::Projector(value) => Some(WorkerDescription {
-                id: value.id.clone(),
-                kind: "projector".into(),
-                minimum_replicas: 1,
-                maximum_replicas: value.plan.partitions,
-                plan: serde_json::to_value(&value.plan)?,
+                maximum_replicas: required_number(declaration, "partitions")?,
+                plan: serde_json::to_value(&declaration.fields)?,
             }),
             _ => None,
         };
@@ -172,6 +165,12 @@ pub fn describe(
         target_cohort: request.target_cohort.clone(),
         workers,
     })
+}
+
+fn required_number(declaration: &virlang::ManifestDeclaration, field: &str) -> anyhow::Result<u32> {
+    declaration
+        .number(field)
+        .ok_or_else(|| anyhow::anyhow!("{} has no integer field `{field}`", declaration.id))
 }
 
 pub async fn run(
@@ -205,12 +204,8 @@ pub async fn run(
         let manifest = read_manifest(store.as_ref(), &request, &bucket).await?;
         let deployment = describe(&request, &manifest)?;
         let subsystem_id = manifest
-            .declarations
-            .iter()
-            .find_map(|value| match value {
-                ManifestDeclaration::Subsystem(value) => Some(value.id.as_str()),
-                _ => None,
-            })
+            .subsystem()
+            .map(|subsystem| subsystem.id.as_str())
             .ok_or_else(|| anyhow::anyhow!("manifest contains no subsystem"))?;
         let intent = lower_to_intent(deployment, subsystem_id, &worker_image);
         jetstream

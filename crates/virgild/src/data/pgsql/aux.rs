@@ -1,6 +1,6 @@
 use sqlx::PgTransaction;
 use uuid::Uuid;
-use virlang::{ManifestDeclaration, VirlangManifest};
+use virlang::VirlangManifest;
 
 use crate::{
     data::pgsql::{
@@ -125,11 +125,7 @@ pub async fn finish_manifest_activation(
 
 pub fn subsystem_id(manifest: &VirlangManifest) -> Result<&str, ControlPlaneError> {
     manifest
-        .declarations
-        .iter()
-        .find_map(|declaration| match declaration {
-            ManifestDeclaration::Subsystem(value) => Some(value.id.as_str()),
-            _ => None,
-        })
+        .subsystem()
+        .map(|declaration| declaration.id.as_str())
         .ok_or_else(|| ControlPlaneError::Invalid("source contains no subsystem".into()))
 }

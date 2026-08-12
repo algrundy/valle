@@ -1,8 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AuthorPlane, LanguageProfile, SourceLocation};
+use crate::{
+    compiler::{AuthorPlane, LanguageProfile},
+    error::SourceLocation,
+};
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
@@ -17,532 +20,162 @@ pub struct VirlangManifest {
     pub required_capabilities: BTreeSet<Capability>,
 }
 
+impl VirlangManifest {
+    pub fn find(&self, id: &str) -> Option<&ManifestDeclaration> {
+        self.declarations
+            .iter()
+            .find(|declaration| declaration.id == id)
+    }
+
+    pub fn subsystem(&self) -> Option<&ManifestDeclaration> {
+        self.declarations
+            .iter()
+            .find(|declaration| declaration.kind == DeclarationKind::Subsystem)
+    }
+
+    pub fn declarations_of(
+        &self,
+        kind: DeclarationKind,
+    ) -> impl Iterator<Item = &ManifestDeclaration> {
+        self.declarations
+            .iter()
+            .filter(move |declaration| declaration.kind == kind)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "manifest", rename_all = "snake_case")]
-pub enum ManifestDeclaration {
-    Source(Box<DeclarationManifest<SourcePlan>>),
-    Component(Box<DeclarationManifest<ComponentPlan>>),
-    Flow(Box<DeclarationManifest<FlowPlan>>),
-    Extract(Box<DeclarationManifest<ExtractPlan>>),
-    Fact(Box<DeclarationManifest<FactPlan>>),
-    Projection(Box<DeclarationManifest<ProjectionPlan>>),
-    Query(Box<DeclarationManifest<QueryPlan>>),
-    Compare(Box<DeclarationManifest<ComparePlan>>),
-    Upload(Box<DeclarationManifest<UploadPlan>>),
-    Assert(Box<DeclarationManifest<AssertionPlan>>),
-    Subsystem(Box<DeclarationManifest<SubsystemPlan>>),
-    Lane(Box<DeclarationManifest<LanePlan>>),
-    Authority(Box<DeclarationManifest<AuthorityPlan>>),
-    Projector(Box<DeclarationManifest<ProjectorPlan>>),
+pub struct ManifestDeclaration {
+    pub id: String,
+    pub kind: DeclarationKind,
+    pub revision: u32,
+    pub digest: String,
+    pub dependencies: BTreeSet<String>,
+    pub capabilities: BTreeSet<Capability>,
+    pub fields: BTreeMap<String, FieldValue>,
+    pub source_location: SourceLocation,
 }
 
 impl ManifestDeclaration {
     pub fn id(&self) -> &str {
-        match self {
-            Self::Source(value) => &value.id,
-            Self::Component(value) => &value.id,
-            Self::Flow(value) => &value.id,
-            Self::Extract(value) => &value.id,
-            Self::Fact(value) => &value.id,
-            Self::Projection(value) => &value.id,
-            Self::Query(value) => &value.id,
-            Self::Compare(value) => &value.id,
-            Self::Upload(value) => &value.id,
-            Self::Assert(value) => &value.id,
-            Self::Subsystem(value) => &value.id,
-            Self::Lane(value) => &value.id,
-            Self::Authority(value) => &value.id,
-            Self::Projector(value) => &value.id,
+        &self.id
+    }
+
+    pub fn text(&self, name: &str) -> Option<&str> {
+        match self.fields.get(name) {
+            Some(FieldValue::Text(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn list(&self, name: &str) -> Option<&[String]> {
+        match self.fields.get(name) {
+            Some(FieldValue::List(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn number(&self, name: &str) -> Option<u32> {
+        match self.fields.get(name) {
+            Some(FieldValue::Number(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn boolean(&self, name: &str) -> Option<bool> {
+        match self.fields.get(name) {
+            Some(FieldValue::Boolean(value)) => Some(*value),
+            _ => None,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeclarationManifest<P> {
-    pub id: String,
-    pub revision: u32,
-    pub digest: String,
-    pub dependencies: BTreeSet<String>,
-    pub capabilities: BTreeSet<Capability>,
-    pub plan: P,
-    pub source_location: SourceLocation,
+#[serde(untagged)]
+pub enum FieldValue {
+    Text(String),
+    Number(u32),
+    Boolean(bool),
+    List(Vec<String>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourcePlan {
-    pub class: EvidenceClass,
-    pub jurisdiction: Option<String>,
-    pub trust: TrustClass,
-    pub catalog_key: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum EvidenceClass {
-    Regulatory,
-    Government,
-    Court,
-    Company,
-    Journalism,
-    Industry,
-    Research,
-    WebArchive,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TrustClass {
-    Authoritative,
-    FirstParty,
-    Independent,
-    Assertion,
-    Signal,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComponentPlan {
-    pub implementation: ComponentContractId,
-    pub version: Option<String>,
-    pub abi: Option<String>,
-    pub accepts: Vec<ContractId>,
-    pub emits: Vec<ContractId>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubsystemPlan {
-    pub version: String,
-    pub document_types: Vec<DocumentTypeId>,
-    pub fact_requirements: Vec<FactRequirementPlan>,
-    pub external_inputs: Vec<ContractId>,
-    pub external_outputs: Vec<ContractId>,
-    pub lanes: Vec<String>,
-    pub authorities: Vec<String>,
-    pub projectors: Vec<String>,
-    pub scope: SubsystemScope,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FactRequirementPlan {
-    pub predicate: String,
-    pub value_type: ValueType,
-    pub minimum_evidence: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LanePlan {
-    pub subsystem: String,
-    pub class: LaneClass,
-    pub engine: LaneEngine,
-    pub components: Vec<ComponentBinding>,
-    pub accepts: Vec<ContractId>,
-    pub emits: Vec<ContractId>,
-    pub minimum_replicas: u32,
-    pub maximum_replicas: u32,
-    pub concurrency: u32,
-    pub ordering: OrderingPlan,
-    pub resources: Vec<ResourceGrant>,
-    pub routes: Vec<DocumentRoute>,
-    pub audit: AuditPlan,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LaneClass {
-    Target,
-    Enrichment,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LaneEngine {
-    Vnet,
-    Vact,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum OrderingPlan {
-    Unordered,
-    Partitioned { key: PartitionKey, partitions: u32 },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PartitionKey {
-    TargetId,
-    DocumentId,
-    SubjectEntityId,
-    RootEntityId,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResourceGrant {
-    pub resource: String,
-    pub access: ResourceAccess,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ResourceAccess {
-    Read,
-    AppendContentAddressed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DocumentRoute {
-    pub document_type: DocumentTypeId,
-    pub component: ComponentBinding,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthorityPlan {
-    pub subsystem: String,
-    pub authority_kind: AuthorityKind,
-    pub accepts: Vec<ContractId>,
-    pub emits: Vec<ContractId>,
-    pub partition_by: PartitionKey,
-    pub partitions: u32,
-    pub owns: String,
-    pub audit: AuditPlan,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AuthorityKind {
-    Facts,
-    Relationships,
-    Entities,
-    Documents,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProjectorPlan {
-    pub subsystem: String,
-    pub engine: ProjectionEngine,
-    pub accepts: Vec<ContractId>,
-    pub owns: String,
-    pub partitions: u32,
-    pub audit: AuditPlan,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProjectionEngine {
-    Clickhouse,
-    Tantivy,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComponentBinding {
-    pub component: ComponentId,
-    pub version: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SubsystemScope {
-    Public,
-    Tenant,
-    PublicOrTenant,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditPlan {
-    pub sink: AuditSinkPlan,
-    pub failure_policy: AuditFailurePolicy,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum AuditSinkPlan {
-    Snoop { subject: String },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AuditFailurePolicy {
-    Required,
-    BestEffort,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FlowPlan {
-    pub source: SourceId,
-    pub component: ComponentId,
-    pub document_type: DocumentTypeId,
-    pub schedule: Option<ScheduleIntent>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExtractPlan {
-    pub accepts: DocumentContract,
-    pub decoder: DecoderId,
-    pub segmenter: Option<SegmenterId>,
-    pub analyzers: Vec<AnalyzerId>,
-    pub emits: Vec<CandidateTypeId>,
-    pub evidence: EvidencePolicy,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DocumentContract {
-    pub document_type: DocumentTypeId,
-    pub formats: Vec<DocumentFormat>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DocumentFormat {
-    Html,
-    Pdf,
-    Text,
-    Csv,
-    Tsv,
-    Json,
-    Xml,
-    Xbrl,
-    Xlsx,
-    Parquet,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EvidencePolicy {
-    pub require_document: bool,
-    pub require_location: bool,
-    pub preserve_coordinates: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FactPlan {
-    pub accepts: CandidateTypeId,
-    pub predicate: PredicateRef,
-    pub subject: SubjectMapping,
-    pub value: ValueMapping,
-    pub temporal: TemporalMapping,
-    pub evidence: EvidenceRequirements,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PredicateRef {
-    pub id: PredicateId,
-    pub revision: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubjectMapping {
-    pub entity_type: EntityTypeId,
-    pub key: FieldRef,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ValueMapping {
-    pub value: FieldRef,
-    pub unit: Option<FieldRef>,
-    pub value_type: ValueType,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ValueType {
-    Text,
-    Integer,
-    Decimal,
-    Boolean,
-    Date,
-    Timestamp,
-    Entity,
-    Money,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct TemporalMapping {
-    pub period_start: Option<FieldRef>,
-    pub period_end: Option<FieldRef>,
-    pub instant_at: Option<FieldRef>,
-    pub filed_at: Option<FieldRef>,
-    pub observed_at: Option<FieldRef>,
-    pub accepted_at: Option<FieldRef>,
-    pub supersedes: Option<FieldRef>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EvidenceRequirements {
-    pub document: FieldRef,
-    pub location: FieldRef,
-    pub source_fields: Vec<FieldRef>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProjectionPlan {
-    pub from: FactSetId,
-    pub dimensions: Vec<FieldRef>,
-    pub measures: Vec<Measure>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Measure {
-    pub field: FieldRef,
-    pub aggregation: Aggregation,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Aggregation {
-    Count,
-    Sum,
-    Min,
-    Max,
-    Average,
-    AnyLast,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QueryPlan {
-    pub corpus: CorpusSelector,
-    pub predicates: Vec<PredicateSelector>,
-    pub filters: Vec<BoundedFilter>,
-    pub ordering: Vec<QueryOrdering>,
-    pub limit: BoundedLimit,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CorpusSelector {
-    Public,
-    Private,
-    Combined,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PredicateSelector {
-    pub predicate: PredicateRef,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BoundedFilter {
-    pub field: QueryField,
-    pub operator: FilterOperator,
-    pub value: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum QueryField {
-    Subject,
-    Predicate,
-    Value,
-    Unit,
-    PeriodStart,
-    PeriodEnd,
-    InstantAt,
-    FiledAt,
-    ObservedAt,
+pub enum DeclarationKind {
     Source,
+    Component,
+    Flow,
+    Extract,
+    Fact,
+    Projection,
+    Query,
+    Compare,
+    Upload,
+    Assert,
+    Subsystem,
+    Lane,
+    Authority,
+    Projector,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FilterOperator {
-    Equal,
-    NotEqual,
-    GreaterThan,
-    GreaterOrEqual,
-    LessThan,
-    LessOrEqual,
-    Contains,
-    In,
+impl DeclarationKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Component => "component",
+            Self::Flow => "flow",
+            Self::Extract => "extract",
+            Self::Fact => "fact",
+            Self::Projection => "projection",
+            Self::Query => "query",
+            Self::Compare => "compare",
+            Self::Upload => "upload",
+            Self::Assert => "assert",
+            Self::Subsystem => "subsystem",
+            Self::Lane => "lane",
+            Self::Authority => "authority",
+            Self::Projector => "projector",
+        }
+    }
+
+    pub(crate) fn from_keyword(value: &str) -> Self {
+        match value {
+            "source" => Self::Source,
+            "component" => Self::Component,
+            "flow" => Self::Flow,
+            "extract" => Self::Extract,
+            "fact" => Self::Fact,
+            "projection" => Self::Projection,
+            "query" => Self::Query,
+            "compare" => Self::Compare,
+            "upload" => Self::Upload,
+            "assert" => Self::Assert,
+            "subsystem" => Self::Subsystem,
+            "lane" => Self::Lane,
+            "authority" => Self::Authority,
+            "projector" => Self::Projector,
+            _ => unreachable!("Pest accepts only known declaration kinds"),
+        }
+    }
+
+    pub(crate) fn capabilities(self) -> &'static [Capability] {
+        match self {
+            Self::Source => &[],
+            Self::Component => &[Capability::ResolveComponent],
+            Self::Flow => &[Capability::AcquireDocument],
+            Self::Extract => &[Capability::ExtractCandidates],
+            Self::Fact => &[Capability::ComposeFacts],
+            Self::Projection | Self::Projector => &[Capability::ManageProjections],
+            Self::Query => &[Capability::QueryEvidence],
+            Self::Compare => &[Capability::CompareEvidence],
+            Self::Upload => &[Capability::AcceptUpload],
+            Self::Assert => &[Capability::RecordAssertion],
+            Self::Subsystem | Self::Lane => {
+                &[Capability::DeploySubsystem, Capability::EmitAuditEvents]
+            }
+            Self::Authority => &[Capability::WriteAuthority],
+        }
+    }
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QueryOrdering {
-    pub field: QueryField,
-    pub direction: SortDirection,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SortDirection {
-    Ascending,
-    Descending,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BoundedLimit(pub u32);
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComparePlan {
-    pub left: QueryId,
-    pub right: QueryId,
-    pub match_on: Vec<QueryField>,
-    pub calculation: ComparisonCalculation,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ComparisonCalculation {
-    Difference,
-    PercentChange,
-    Ratio,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UploadPlan {
-    pub document: UploadBinding,
-    pub extract: ExtractionSelection,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "selection", content = "value", rename_all = "snake_case")]
-pub enum ExtractionSelection {
-    Automatic,
-    Named(ExtractId),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AssertionPlan {
-    pub subject: EntityRef,
-    pub predicate: PredicateRef,
-    pub value: String,
-    pub evidence: Vec<EvidenceRef>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct SourceId(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ComponentId(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ComponentContractId(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ContractId(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct DocumentTypeId(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct DecoderId(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct SegmenterId(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct AnalyzerId(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct CandidateTypeId(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct PredicateId(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct EntityTypeId(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct FieldRef(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct FactSetId(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct QueryId(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ExtractId(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct UploadBinding(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct EntityRef(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct EvidenceRef(pub String);
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ScheduleIntent(pub String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -1,6 +1,6 @@
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
-use virlang::{ManifestDeclaration, VirlangManifest};
+use virlang::VirlangManifest;
 
 use crate::{
     data::pgsql::{
@@ -15,8 +15,6 @@ use crate::{
         error::ControlPlaneError,
     },
 };
-
-type PgTransaction<'a> = Transaction<'a, Postgres>;
 
 #[derive(Clone)]
 pub struct PostgresRepository {

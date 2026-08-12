@@ -2,7 +2,7 @@ use object_store::{
     ObjectStore, PutMode, PutOptions, PutPayload, aws::AmazonS3Builder, path::Path,
 };
 use uuid::Uuid;
-use virlang::{ManifestDeclaration, VirlangManifest};
+use virlang::{DeclarationKind as Kind, VirlangManifest};
 
 use crate::deploy::{
     aux::{components, lane_plan, subsystem},
@@ -43,14 +43,17 @@ impl Deployer {
         let mut retained_roles = Vec::new();
         let mut worker_plan_keys = Vec::new();
         for declaration in &manifest.declarations {
-            match declaration {
-                ManifestDeclaration::Lane(lane) => {
+            match declaration.kind {
+                Kind::Lane => {
+                    let lane = declaration;
                     let input_subject = format!("virgil.systems.{}.{}.jobs", subsystem.id, lane.id);
                     let output_subject =
                         format!("virgil.systems.{}.{}.results", subsystem.id, lane.id);
                     let plan = lane_plan(
                         &subsystem.id,
-                        subsystem.plan.scope,
+                        subsystem
+                            .text("scope")
+                            .ok_or_else(|| anyhow::anyhow!("subsystem has no scope"))?,
                         lane,
                         &components,
                         &input_subject,
@@ -67,9 +70,15 @@ impl Deployer {
                     workers.push(DeployedWorker {
                         worker_id: lane.id.clone(),
                         worker_kind: "lane".into(),
-                        minimum_replicas: lane.plan.minimum_replicas,
-                        maximum_replicas: lane.plan.maximum_replicas,
-                        desired_replicas: lane.plan.minimum_replicas,
+                        minimum_replicas: lane
+                            .number("minimum_replicas")
+                            .ok_or_else(|| anyhow::anyhow!("lane has no minimum_replicas"))?,
+                        maximum_replicas: lane
+                            .number("maximum_replicas")
+                            .ok_or_else(|| anyhow::anyhow!("lane has no maximum_replicas"))?,
+                        desired_replicas: lane
+                            .number("minimum_replicas")
+                            .ok_or_else(|| anyhow::anyhow!("lane has no minimum_replicas"))?,
                         input_subject,
                         output_subject,
                         plan_bucket: self.config.plan_bucket.clone(),
@@ -79,17 +88,21 @@ impl Deployer {
                         instances: Vec::new(),
                     });
                 }
-                ManifestDeclaration::Authority(value) => retained_roles.push(RetainedRole {
-                    id: value.id.clone(),
+                Kind::Authority => retained_roles.push(RetainedRole {
+                    id: declaration.id.clone(),
                     kind: "authority".into(),
                     minimum_replicas: 1,
-                    maximum_replicas: value.plan.partitions,
+                    maximum_replicas: declaration
+                        .number("partitions")
+                        .ok_or_else(|| anyhow::anyhow!("authority has no partitions"))?,
                 }),
-                ManifestDeclaration::Projector(value) => retained_roles.push(RetainedRole {
-                    id: value.id.clone(),
+                Kind::Projector => retained_roles.push(RetainedRole {
+                    id: declaration.id.clone(),
                     kind: "projector".into(),
                     minimum_replicas: 1,
-                    maximum_replicas: value.plan.partitions,
+                    maximum_replicas: declaration
+                        .number("partitions")
+                        .ok_or_else(|| anyhow::anyhow!("projector has no partitions"))?,
                 }),
                 _ => {}
             }
