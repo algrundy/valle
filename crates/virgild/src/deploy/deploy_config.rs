@@ -42,7 +42,7 @@ pub struct DeploymentReceipt {
     pub retained_roles: Vec<RetainedRole>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeployedWorker {
     pub worker_id: String,
     pub worker_kind: String,
@@ -57,7 +57,7 @@ pub struct DeployedWorker {
     pub instances: Vec<DeployedInstance>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeployedInstance {
     pub replica: u32,
     pub container_id: String,
@@ -72,4 +72,6 @@ pub struct DeploymentIntent {
     pub manifest_digest: String,
     /// Exactly one container is emitted for the Virlang subsystem.
     pub container: ContainerSpec,
+    /// Complete inputs for a privileged deployment agent to render workloads.
+    pub workers: Vec<DeployedWorker>,
 }

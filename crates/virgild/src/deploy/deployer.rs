@@ -117,6 +117,7 @@ impl Deployer {
                 &self.config.worker_image,
                 worker_plan_keys,
             ),
+            workers: workers.clone(),
         };
         self.publish_intent(&intent).await?;
         Ok(DeploymentReceipt {
