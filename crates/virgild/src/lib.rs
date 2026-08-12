@@ -1,21 +1,6 @@
 pub mod daemon;
+pub mod data;
 pub mod deploy;
-pub mod dispatch;
-pub mod domain;
-pub mod error;
-pub mod ingress;
-pub mod objects;
-pub mod postgres;
+pub mod proto;
 pub mod service;
-pub mod sql;
-pub mod systems;
-
-pub use daemon::{Daemon, DaemonConfig};
-pub use deploy::{ContainerSpec, Deployer, DeploymentConfig, DeploymentIntent};
-pub use dispatch::OutboxRelay;
-pub use domain::*;
-pub use error::ControlPlaneError;
-pub use ingress::{IngressPolicy, PeerIdentity};
-pub use objects::{ImmutableObjectRef, MinioConfig, ScopedObjectStore};
-pub use postgres::PostgresRepository;
-pub use service::ControlPlane;
+pub mod transport;

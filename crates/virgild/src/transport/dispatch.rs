@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::{ControlPlaneError, PostgresRepository};
+use crate::{data::pgsql::postgres::PostgresRepository, proto::error::ControlPlaneError};
 
 /// Internal-only relay. NATS credentials remain inside virgild; vgate and
 /// public-facing services only write admitted commands to PostgreSQL.

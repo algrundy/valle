@@ -60,3 +60,31 @@ pub struct VirlangSubmission {
     pub tenant_id: Option<String>,
     pub submitted_by: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Topology {
+    pub nodes: Vec<TopologyNode>,
+    pub edges: Vec<TopologyEdge>,
+    pub resources: Vec<ResourceOwner>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TopologyNode {
+    pub id: String,
+    pub kind: String,
+    pub detail: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TopologyEdge {
+    pub contract: String,
+    pub producer: String,
+    pub consumer: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceOwner {
+    pub resource: String,
+    pub owner_id: String,
+    pub owner_kind: String,
+}

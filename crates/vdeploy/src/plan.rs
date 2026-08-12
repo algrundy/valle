@@ -22,7 +22,6 @@ pub struct VactDevPlan {
     pub audit_subject: String,
 }
 
-
 impl VactDevPlan {
     pub fn build(self) -> anyhow::Result<DeploymentPlan> {
         let plan = DeploymentPlan {

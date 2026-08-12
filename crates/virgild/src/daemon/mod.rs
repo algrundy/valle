@@ -1,40 +1,32 @@
-use std::time::Duration;
+mod aux;
+pub mod config;
+mod consts;
 
-use sqlx::postgres::PgListener;
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 use virlang::{CompileOptions, LanguageProfile};
 
-use crate::{Deployer, PostgresRepository, VirlangSubmission};
+use crate::{
+    daemon::{
+        aux::{notification_loop, polling_loop},
+        config::VDaemonConfig,
+    },
+    data::pgsql::postgres::PostgresRepository,
+    deploy::deployer::Deployer,
+    proto::domain::VirlangSubmission,
+};
 
-pub const SUBMISSION_CHANNEL: &str = "virlang_submitted";
-
-#[derive(Debug, Clone)]
-pub struct DaemonConfig {
-    pub poll_interval: Duration,
-    pub claim_batch_size: i64,
-}
-
-impl Default for DaemonConfig {
-    fn default() -> Self {
-        Self {
-            poll_interval: Duration::from_secs(5),
-            claim_batch_size: 32,
-        }
-    }
-}
-
-pub struct Daemon {
+pub struct VDaemon {
     repository: PostgresRepository,
-    config: DaemonConfig,
+    config: VDaemonConfig,
     worker_id: Uuid,
     deployer: Deployer,
 }
 
-impl Daemon {
+impl VDaemon {
     pub fn new(
         repository: PostgresRepository,
-        config: DaemonConfig,
+        config: VDaemonConfig,
         deployer: Deployer,
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(
@@ -162,60 +154,5 @@ impl Daemon {
             }
         }
         Ok(())
-    }
-}
-
-async fn notification_loop(
-    database_url: String,
-    wake: mpsc::Sender<()>,
-    mut shutdown: watch::Receiver<bool>,
-) -> anyhow::Result<()> {
-    loop {
-        let connection = PgListener::connect(&database_url).await;
-        match connection {
-            Ok(mut listener) => {
-                listener.listen(SUBMISSION_CHANNEL).await?;
-                loop {
-                    tokio::select! {
-                        notification = listener.recv() => match notification {
-                            Ok(_) => { wake.try_send(()).ok(); }
-                            Err(error) => {
-                                tracing::warn!(%error, "Postgres notification listener disconnected; reconnecting");
-                                break;
-                            }
-                        },
-                        changed = shutdown.changed() => {
-                            if changed.is_err() || *shutdown.borrow() { return Ok(()); }
-                        }
-                    }
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%error, "could not connect Postgres notification listener; retrying")
-            }
-        }
-        tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(1)) => {},
-            changed = shutdown.changed() => {
-                if changed.is_err() || *shutdown.borrow() { return Ok(()); }
-            }
-        }
-    }
-}
-
-async fn polling_loop(
-    poll_interval: Duration,
-    wake: mpsc::Sender<()>,
-    mut shutdown: watch::Receiver<bool>,
-) -> anyhow::Result<()> {
-    let mut poll = tokio::time::interval(poll_interval);
-    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            _ = poll.tick() => { wake.try_send(()).ok(); }
-            changed = shutdown.changed() => {
-                if changed.is_err() || *shutdown.borrow() { return Ok(()); }
-            }
-        }
     }
 }

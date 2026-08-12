@@ -3,8 +3,10 @@ use std::time::Duration;
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::watch;
 use virgild::{
-    Daemon, DaemonConfig, Deployer, DeploymentConfig, IngressPolicy, OutboxRelay,
-    PostgresRepository,
+    daemon::{VDaemon, config::VDaemonConfig},
+    data::pgsql::postgres::PostgresRepository,
+    deploy::{deploy_config::DeploymentConfig, deployer::Deployer},
+    transport::{dispatch::OutboxRelay, ingress::IngressPolicy},
 };
 
 #[tokio::main]
@@ -31,9 +33,9 @@ async fn main() -> anyhow::Result<()> {
     let poll_interval = Duration::from_millis(environment_u64("VIRGILD_POLL_MS", 5_000)?);
     let batch_size = environment_i64("VIRGILD_CLAIM_BATCH", 32)?;
     let deployer = Deployer::new(DeploymentConfig::from_environment()?)?;
-    let daemon = Daemon::new(
+    let daemon = VDaemon::new(
         repository.clone(),
-        DaemonConfig {
+        VDaemonConfig {
             poll_interval,
             claim_batch_size: batch_size,
         },

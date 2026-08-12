@@ -1,11 +1,22 @@
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 use virlang::{ManifestDeclaration, VirlangManifest};
 
 use crate::{
-    ComponentRelease, ControlPlaneError, DispatchJob, OutboxMessage, VirlangSubmission,
-    deploy::DeploymentReceipt, sql, systems::topology,
+    data::pgsql::{
+        aux::{finish_manifest_activation, insert_system_deployment, subsystem_id},
+        outbox::Outbox,
+        sql,
+    },
+    deploy::deploy_config::DeploymentReceipt,
+    deploy::graph::topology,
+    proto::{
+        domain::{ComponentRelease, DispatchJob, OutboxMessage, VirlangSubmission},
+        error::ControlPlaneError,
+    },
 };
+
+type PgTransaction<'a> = Transaction<'a, Postgres>;
 
 #[derive(Clone)]
 pub struct PostgresRepository {
@@ -16,6 +27,7 @@ impl PostgresRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+
     pub fn pool(&self) -> &PgPool {
         &self.pool
     }
@@ -50,10 +62,9 @@ impl PostgresRepository {
         id: Uuid,
         diagnostic: &str,
     ) -> Result<(), ControlPlaneError> {
-        let diagnostics = serde_json::json!({"message": diagnostic});
         sqlx::query(sql::REJECT_SUBMISSION)
             .bind(id)
-            .bind(diagnostics)
+            .bind(serde_json::json!({"message": diagnostic}))
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -64,14 +75,7 @@ impl PostgresRepository {
         source: &str,
         manifest: &VirlangManifest,
     ) -> Result<String, ControlPlaneError> {
-        let subsystem = manifest
-            .declarations
-            .iter()
-            .find_map(|declaration| match declaration {
-                ManifestDeclaration::Subsystem(value) => Some(value.id.as_str()),
-                _ => None,
-            })
-            .ok_or_else(|| ControlPlaneError::Invalid("source contains no subsystem".into()))?;
+        let subsystem = subsystem_id(manifest)?;
         let bytes = serde_json::to_vec(manifest)?;
         let digest = blake3::hash(&bytes).to_hex().to_string();
         let source_digest = blake3::hash(source.as_bytes()).to_hex().to_string();
@@ -95,19 +99,13 @@ impl PostgresRepository {
         manifest: &VirlangManifest,
         receipt: &DeploymentReceipt,
     ) -> Result<(), ControlPlaneError> {
-        let subsystem = manifest
-            .declarations
-            .iter()
-            .find_map(|declaration| match declaration {
-                ManifestDeclaration::Subsystem(value) => Some(value.id.as_str()),
-                _ => None,
-            })
-            .ok_or_else(|| ControlPlaneError::Invalid("source contains no subsystem".into()))?;
+        let subsystem = subsystem_id(manifest)?;
         let graph = topology(manifest)?;
         let mut transaction = self.pool.begin().await?;
+
         for node in graph.nodes {
             sqlx::query(sql::INSERT_NODE)
-                .bind(&digest)
+                .bind(digest)
                 .bind(node.id)
                 .bind(node.kind)
                 .bind(subsystem)
@@ -117,7 +115,7 @@ impl PostgresRepository {
         }
         for edge in graph.edges {
             sqlx::query(sql::INSERT_EDGE)
-                .bind(&digest)
+                .bind(digest)
                 .bind(edge.contract)
                 .bind(edge.producer)
                 .bind(edge.consumer)
@@ -126,75 +124,16 @@ impl PostgresRepository {
         }
         for owner in graph.resources {
             sqlx::query(sql::INSERT_RESOURCE_OWNER)
-                .bind(&digest)
+                .bind(digest)
                 .bind(owner.resource)
                 .bind(owner.owner_id)
                 .bind(owner.owner_kind)
                 .execute(&mut *transaction)
                 .await?;
         }
-        sqlx::query(sql::INSERT_SYSTEM_DEPLOYMENT)
-            .bind(receipt.deployment_id)
-            .bind(digest)
-            .bind(submission.tenant_id.as_deref().unwrap_or("system"))
-            .execute(&mut *transaction)
-            .await?;
-        for worker in &receipt.workers {
-            sqlx::query(sql::INSERT_DEPLOYMENT_WORKER)
-                .bind(receipt.deployment_id)
-                .bind(digest)
-                .bind(&worker.worker_id)
-                .bind(&worker.worker_kind)
-                .bind(worker.minimum_replicas as i32)
-                .bind(worker.maximum_replicas as i32)
-                .bind(0_i32)
-                .bind(&worker.input_subject)
-                .bind(&worker.output_subject)
-                .bind(&worker.plan_bucket)
-                .bind(&worker.plan_key)
-                .bind(&worker.plan_digest)
-                .bind("planned")
-                .execute(&mut *transaction)
-                .await?;
-            for instance in &worker.instances {
-                sqlx::query(sql::INSERT_DEPLOYMENT_INSTANCE)
-                    .bind(receipt.deployment_id)
-                    .bind(&worker.worker_id)
-                    .bind(instance.replica as i32)
-                    .bind(&instance.container_id)
-                    .bind(&instance.container_name)
-                    .bind(&instance.status)
-                    .execute(&mut *transaction)
-                    .await?;
-            }
-        }
-        for role in &receipt.retained_roles {
-            sqlx::query(sql::INSERT_DEPLOYMENT_WORKER)
-                .bind(receipt.deployment_id)
-                .bind(digest)
-                .bind(&role.id)
-                .bind(&role.kind)
-                .bind(role.minimum_replicas as i32)
-                .bind(role.maximum_replicas as i32)
-                .bind(0_i32)
-                .bind(Option::<String>::None)
-                .bind(Option::<String>::None)
-                .bind(Option::<String>::None)
-                .bind(Option::<String>::None)
-                .bind(Option::<String>::None)
-                .bind("retained")
-                .execute(&mut *transaction)
-                .await?;
-        }
-        sqlx::query(sql::ACTIVATE_MANIFEST)
-            .bind(digest)
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query(sql::COMPLETE_SUBMISSION)
-            .bind(submission.id)
-            .bind(digest)
-            .execute(&mut *transaction)
-            .await?;
+
+        insert_system_deployment(&mut transaction, submission, digest, receipt).await?;
+        finish_manifest_activation(&mut transaction, submission.id, digest).await?;
         transaction.commit().await?;
         Ok(())
     }
@@ -317,15 +256,16 @@ impl PostgresRepository {
         worker_id: Uuid,
         limit: i64,
     ) -> Result<Vec<OutboxMessage>, ControlPlaneError> {
-        let mut messages = sqlx::query_as(sql::CLAIM_DISPATCH_OUTBOX)
-            .bind(worker_id)
-            .bind(limit)
-            .fetch_all(&self.pool)
-            .await?;
-        let remaining = limit.saturating_sub(messages.len() as i64);
-        if remaining > 0 {
+        let mut messages = Vec::new();
+        for (index, outbox) in Outbox::ALL.into_iter().enumerate() {
+            let remaining = limit.saturating_sub(messages.len() as i64);
+            // Preserve the original behavior: dispatch is always queried first,
+            // and control is queried only when dispatch did not fill the limit.
+            if index > 0 && remaining <= 0 {
+                break;
+            }
             messages.extend(
-                sqlx::query_as(sql::CLAIM_CONTROL_OUTBOX)
+                sqlx::query_as(outbox.claim_sql())
                     .bind(worker_id)
                     .bind(remaining)
                     .fetch_all(&self.pool)
@@ -336,28 +276,23 @@ impl PostgresRepository {
     }
 
     pub async fn mark_published(&self, id: Uuid) -> Result<(), ControlPlaneError> {
-        sqlx::query(sql::MARK_DISPATCH_PUBLISHED)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        sqlx::query(sql::MARK_CONTROL_PUBLISHED)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+        for outbox in Outbox::ALL {
+            sqlx::query(outbox.published_sql())
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
         Ok(())
     }
 
     pub async fn release_claim(&self, id: Uuid, error: &str) -> Result<(), ControlPlaneError> {
-        sqlx::query(sql::RELEASE_DISPATCH_CLAIM)
-            .bind(id)
-            .bind(error)
-            .execute(&self.pool)
-            .await?;
-        sqlx::query(sql::RELEASE_CONTROL_CLAIM)
-            .bind(id)
-            .bind(error)
-            .execute(&self.pool)
-            .await?;
+        for outbox in Outbox::ALL {
+            sqlx::query(outbox.release_sql())
+                .bind(id)
+                .bind(error)
+                .execute(&self.pool)
+                .await?;
+        }
         Ok(())
     }
 }
