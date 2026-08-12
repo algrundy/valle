@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use crate::deploy::{aux::safe_name, deploy_config::DeploymentReceipt};
 
 #[derive(Debug, Clone)]
-pub struct K3sConfig {
+pub struct KubernetesConfig {
     pub namespace: String,
     pub minio_secret: String,
     pub minio_endpoint: String,
@@ -15,7 +15,7 @@ pub struct K3sConfig {
 ///
 /// Virgild remains unprivileged: it creates this desired-state artifact. A
 /// separate cluster agent owns credentials and applies it to K3s.
-pub fn render(receipt: &DeploymentReceipt, config: &K3sConfig) -> Value {
+pub fn render(receipt: &DeploymentReceipt, config: &KubernetesConfig) -> Value {
     let deployment_id = receipt.deployment_id.to_string();
     let items = receipt
         .workers
@@ -89,7 +89,7 @@ pub fn render(receipt: &DeploymentReceipt, config: &K3sConfig) -> Value {
 /// Render directly from the immutable object published by `Deployer`.
 pub fn render_intent(
     intent: &crate::deploy::deploy_config::DeploymentIntent,
-    config: &K3sConfig,
+    config: &KubernetesConfig,
 ) -> Value {
     let receipt = DeploymentReceipt {
         deployment_id: intent.deployment_id,

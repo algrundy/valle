@@ -3,7 +3,7 @@ use virgild::deploy::{
     aux::{components, lane_plan, subsystem},
     container::{ContainerSpec, RetainedRole},
     deploy_config::{DeployedWorker, DeploymentIntent, DeploymentReceipt},
-    k3s::{K3sConfig, render_intent},
+    kubernetes::{KubernetesConfig, render_intent},
 };
 use virlang::{CompileOptions, DeclarationKind as Kind, LanguageProfile};
 
@@ -92,7 +92,7 @@ lane extract {
 
     let resources = render_intent(
         &receipt.intent,
-        &K3sConfig {
+        &KubernetesConfig {
             namespace: "virgil-tenant-a".into(),
             minio_secret: "virgil-minio".into(),
             minio_endpoint: "http://minio.storage.svc:9000".into(),
