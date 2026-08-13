@@ -4,13 +4,13 @@ pub mod plan;
 pub mod publish;
 
 use serde::{Deserialize, Serialize};
-use virgil_core::plans::DeploymentPlan;
+use virgil_core::plans::LanePlan;
 
 pub const MAXIMUM_PLAN_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct CompiledPlan {
-    pub plan: DeploymentPlan,
+    pub plan: LanePlan,
     pub bytes: Vec<u8>,
     pub digest: String,
 }
@@ -31,7 +31,7 @@ pub fn compile(bytes: &[u8]) -> anyhow::Result<CompiledPlan> {
         bytes.len() <= MAXIMUM_PLAN_BYTES,
         "deployment plan exceeds the {MAXIMUM_PLAN_BYTES}-byte limit"
     );
-    let plan: DeploymentPlan = serde_json::from_slice(bytes)?;
+    let plan: LanePlan = serde_json::from_slice(bytes)?;
     plan.validate()?;
     let bytes = serde_json::to_vec(&plan)?;
     let digest = blake3::hash(&bytes).to_hex().to_string();
@@ -45,8 +45,8 @@ pub fn compile(bytes: &[u8]) -> anyhow::Result<CompiledPlan> {
 impl CompiledPlan {
     pub fn object_key(&self) -> String {
         format!(
-            "deployments/{}/{}.json",
-            self.plan.subsystem.id, self.digest
+            "deployments/{}/{}/{}.json",
+            self.plan.subsystem_id, self.plan.lane_id, self.digest
         )
     }
 

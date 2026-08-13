@@ -63,10 +63,10 @@ pub enum AuditEventKind {
         attempt: u32,
     },
     AuthorizationGranted {
-        stage_id: Option<String>,
+        component_id: Option<String>,
     },
     AuthorizationDenied {
-        stage_id: Option<String>,
+        component_id: Option<String>,
         reason: String,
     },
     ObjectAccessed {
@@ -77,22 +77,22 @@ pub enum AuditEventKind {
         digest: ContentDigest,
     },
     ComponentCacheHit {
-        stage_id: String,
+        component_id: String,
         digest: ContentDigest,
     },
     ComponentCompiled {
-        stage_id: String,
+        component_id: String,
         digest: ContentDigest,
     },
     ComponentStarted {
-        stage_id: String,
+        component_id: String,
     },
     ComponentCompleted {
-        stage_id: String,
+        component_id: String,
         outputs: Vec<AuditOutput>,
     },
     ComponentFailed {
-        stage_id: String,
+        component_id: String,
         code: String,
         retryable: bool,
     },

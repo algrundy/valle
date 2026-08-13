@@ -31,7 +31,7 @@ impl AuditSink for NatsAuditSink {
     }
 }
 
-/// Transport holder awaiting the canonical `ResolvedJob` delivery envelope.
+/// Transport holder awaiting the canonical `Job` delivery envelope.
 /// Keeping this unimplemented prevents accidental ACK behavior from becoming
 /// protocol merely because it compiled first.
 pub struct NatsWorkSource {

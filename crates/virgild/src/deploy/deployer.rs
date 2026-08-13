@@ -8,7 +8,7 @@ use virlang::VirlangManifest;
 
 use crate::deploy::{
     container::ContainerSpec,
-    deploy_config::{DeploymentConfig, DeploymentIntent, DeploymentReceipt},
+    deploy_config::{ActiveLanePlan, DeploymentConfig, DeploymentIntent, DeploymentReceipt},
     lane::CompiledLane,
     manifest::ManifestIndex,
 };
@@ -78,6 +78,13 @@ impl DeploymentBundle {
             .iter()
             .map(|lane| lane.worker.clone())
             .collect::<Vec<_>>();
+        let lane_plans = lanes
+            .iter()
+            .map(|lane| ActiveLanePlan {
+                plan: lane.plan.clone(),
+                plan_digest: lane.worker.plan_digest.clone(),
+            })
+            .collect::<Vec<_>>();
         let intent = DeploymentIntent {
             schema_version: 1,
             deployment_id,
@@ -91,6 +98,7 @@ impl DeploymentBundle {
             intent,
             workers,
             retained_roles: index.retained_roles().to_vec(),
+            lane_plans,
         };
         let objects = lanes
             .into_iter()

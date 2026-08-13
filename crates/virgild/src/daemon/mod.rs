@@ -132,7 +132,7 @@ impl VDaemon {
             Ok(manifest) => {
                 let digest = self
                     .repository
-                    .stage_manifest(&submission.source, &manifest)
+                    .component_manifest(&submission.source, &manifest)
                     .await?;
                 match self.deployer.deploy(&digest, &manifest).await {
                     Ok(receipt) => {

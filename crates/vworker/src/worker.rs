@@ -13,7 +13,9 @@ use virgil_core::{
         ObjectOperation, WorkerIdentity,
     },
     cache::ComponentCache,
-    jobs::{ResolvedJob, ResolvedStage},
+    components::ComponentDescriptor,
+    jobs::{InvocationLimits, Job},
+    plans::{ComponentBinding, LanePlan},
     policy::ExecutionAuthorizer,
     runtime::{ComponentEngine, ComponentOutput},
     transport::{FailureDisposition, ResultPublisher, WorkSource},
@@ -36,8 +38,15 @@ impl Default for WorkerConfig {
     }
 }
 
+/// The long-running worker. It owns every infrastructure client (NATS,
+/// MinIO, cache, Wasmtime) for its whole lifetime, constructed once during
+/// assembly and reused across jobs — WASM components never pull jobs or
+/// connect to infrastructure directly. It also pins the `LanePlan` it was
+/// deployed with for that same lifetime: every job is authorized against
+/// this exact, unchanging plan.
 pub struct Worker {
     config: WorkerConfig,
+    lane: Arc<LanePlan>,
     source: Arc<dyn WorkSource>,
     artifacts: Arc<dyn ArtifactResolver>,
     components: Arc<dyn ComponentCache>,
@@ -50,8 +59,10 @@ pub struct Worker {
 }
 
 impl Worker {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: WorkerConfig,
+        lane: Arc<LanePlan>,
         source: Arc<dyn WorkSource>,
         artifacts: Arc<dyn ArtifactResolver>,
         components: Arc<dyn ComponentCache>,
@@ -65,8 +76,10 @@ impl Worker {
             config.dead_letter_after_attempt > 0,
             "dead-letter attempt must be positive"
         );
+        lane.validate()?;
         Ok(Self {
             config,
+            lane,
             source,
             artifacts,
             components,
@@ -103,6 +116,7 @@ impl Worker {
                     }
                     self.source.acknowledge(&delivery.token).await?;
                 }
+
                 Err(error) => {
                     let disposition = if !error.retryable()
                         || delivery.job.attempt >= self.config.dead_letter_after_attempt
@@ -129,10 +143,11 @@ impl Worker {
                 }
             }
         }
+
         Ok(())
     }
 
-    pub async fn process(&self, job: &ResolvedJob) -> Result<(), WorkerError> {
+    pub async fn process(&self, job: &Job) -> Result<(), WorkerError> {
         self.record_audit(
             job,
             AuditEventKind::JobReceived {
@@ -140,45 +155,50 @@ impl Worker {
             },
         )
         .await?;
+
         job.validate()
             .map_err(|error| WorkerError::Invalid(error.to_string()))?;
+
         match self.authorizer.authorize_job(job).await {
             Ok(()) => {
-                self.record_audit(job, AuditEventKind::AuthorizationGranted { stage_id: None })
-                    .await?;
+                self.record_audit(
+                    job,
+                    AuditEventKind::AuthorizationGranted { component_id: None },
+                )
+                .await?;
             }
             Err(error) => {
                 self.record_audit(
                     job,
                     AuditEventKind::AuthorizationDenied {
-                        stage_id: None,
+                        component_id: None,
                         reason: error.to_string(),
                     },
                 )
                 .await?;
+
                 return Err(WorkerError::Unauthorized(error.to_string()));
             }
         }
 
-        let [stage] = job.pipeline.stages.as_slice() else {
-            return Err(WorkerError::Invalid(
-                "the first worker milestone requires exactly one resolved stage".into(),
-            ));
-        };
-        self.execute_stage(job, stage).await
+        // Before invoking anything, authorize the job against the plan this
+        // worker was pinned to at assembly. An unknown binding id fails
+        // closed, structurally, before any artifact is touched.
+        let binding = self
+            .lane
+            .binding(&job.binding_id)
+            .map_err(|error| WorkerError::Invalid(error.to_string()))?;
+
+        self.invoke(job, binding).await
     }
 
-    async fn execute_stage(
-        &self,
-        job: &ResolvedJob,
-        stage: &ResolvedStage,
-    ) -> Result<(), WorkerError> {
-        match self.authorizer.authorize_stage(job, stage).await {
+    async fn invoke(&self, job: &Job, binding: &ComponentBinding) -> Result<(), WorkerError> {
+        match self.authorizer.authorize_binding(job, binding).await {
             Ok(()) => {
                 self.record_audit(
                     job,
                     AuditEventKind::AuthorizationGranted {
-                        stage_id: Some(stage.id.clone()),
+                        component_id: Some(binding.id.clone()),
                     },
                 )
                 .await?;
@@ -187,7 +207,7 @@ impl Worker {
                 self.record_audit(
                     job,
                     AuditEventKind::AuthorizationDenied {
-                        stage_id: Some(stage.id.clone()),
+                        component_id: Some(binding.id.clone()),
                         reason: error.to_string(),
                     },
                 )
@@ -196,28 +216,41 @@ impl Worker {
             }
         }
 
-        // Resolving the signed descriptor makes verification an explicit worker
-        // step even though the control plane has already embedded its typed form.
-        self.artifacts
-            .resolve_signed(&stage.descriptor_ref)
+        // Retrieve and verify the signed descriptor, then deserialize it.
+        // The lane binding, not this descriptor, remains the authority: the
+        // descriptor is only ever checked to fit within it.
+        let descriptor_artifact = self
+            .artifacts
+            .resolve_signed(&job.descriptor_ref)
             .await
             .map_err(|error| WorkerError::Artifact(error.to_string()))?;
-        self.record_object_read(job, &stage.descriptor_ref.object)
+        self.record_object_read(job, &job.descriptor_ref.object)
             .await?;
+        let descriptor_bytes = tokio::fs::read(descriptor_artifact.path())
+            .await
+            .map_err(|error| WorkerError::Artifact(error.to_string()))?;
+        let descriptor: ComponentDescriptor = serde_json::from_slice(&descriptor_bytes)
+            .map_err(|error| WorkerError::Invalid(format!("invalid component descriptor: {error}")))?;
+        descriptor
+            .validate()
+            .map_err(|error| WorkerError::Invalid(error.to_string()))?;
+
+        let limits = binding
+            .authorize_descriptor(&descriptor)
+            .map_err(|error| WorkerError::Unauthorized(error.to_string()))?;
 
         let component = self
             .artifacts
-            .resolve(&stage.descriptor.artifact)
+            .resolve(&descriptor.artifact)
             .await
             .map_err(|error| WorkerError::Artifact(error.to_string()))?;
-        self.record_object_read(job, &stage.descriptor.artifact)
-            .await?;
+        self.record_object_read(job, &descriptor.artifact).await?;
 
         let mut inputs = Vec::with_capacity(job.inputs.len());
         for input in &job.inputs {
-            if !stage.descriptor.accepts.contains(&input.contract) {
+            if !descriptor.accepts.contains(&input.contract) {
                 return Err(WorkerError::Invalid(format!(
-                    "stage does not accept input contract {}",
+                    "component does not accept input contract {}",
                     input.contract.as_str()
                 )));
             }
@@ -241,7 +274,7 @@ impl Worker {
                 self.record_audit(
                     job,
                     AuditEventKind::ComponentCacheHit {
-                        stage_id: stage.id.clone(),
+                        component_id: binding.id.clone(),
                         digest: component.digest().clone(),
                     },
                 )
@@ -251,7 +284,7 @@ impl Worker {
             None => {
                 let compiled = self
                     .engine
-                    .compile(&stage.descriptor, &component)
+                    .compile(&descriptor, &component)
                     .await
                     .map_err(|error| WorkerError::Compilation(error.to_string()))?;
                 self.components
@@ -261,7 +294,7 @@ impl Worker {
                 self.record_audit(
                     job,
                     AuditEventKind::ComponentCompiled {
-                        stage_id: stage.id.clone(),
+                        component_id: binding.id.clone(),
                         digest: component.digest().clone(),
                     },
                 )
@@ -273,13 +306,13 @@ impl Worker {
         self.record_audit(
             job,
             AuditEventKind::ComponentStarted {
-                stage_id: stage.id.clone(),
+                component_id: binding.id.clone(),
             },
         )
         .await?;
         let outputs = match self
             .engine
-            .execute(compiled, &inputs, stage, &job.execution)
+            .execute(compiled, &inputs, &descriptor, &limits, &job.execution)
             .await
         {
             Ok(outputs) => outputs,
@@ -287,7 +320,7 @@ impl Worker {
                 self.record_audit(
                     job,
                     AuditEventKind::ComponentFailed {
-                        stage_id: stage.id.clone(),
+                        component_id: binding.id.clone(),
                         code: failure.code.clone(),
                         retryable: failure.retryable,
                     },
@@ -299,12 +332,12 @@ impl Worker {
                 });
             }
         };
-        validate_outputs(stage, &outputs)?;
+        validate_outputs(&descriptor, &limits, &outputs)?;
         let audit_outputs = audit_outputs(&outputs);
         self.record_audit(
             job,
             AuditEventKind::ComponentCompleted {
-                stage_id: stage.id.clone(),
+                component_id: binding.id.clone(),
                 outputs: audit_outputs.clone(),
             },
         )
@@ -324,7 +357,7 @@ impl Worker {
 
     async fn record_object_read(
         &self,
-        job: &ResolvedJob,
+        job: &Job,
         object: &virgil_core::objects::ObjectRef,
     ) -> Result<(), WorkerError> {
         self.record_audit(
@@ -340,11 +373,7 @@ impl Worker {
         .await
     }
 
-    async fn record_audit(
-        &self,
-        job: &ResolvedJob,
-        kind: AuditEventKind,
-    ) -> Result<(), WorkerError> {
+    async fn record_audit(&self, job: &Job, kind: AuditEventKind) -> Result<(), WorkerError> {
         let sequence = self.audit_sequence.fetch_add(1, Ordering::Relaxed);
         let occurred_unix_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -352,6 +381,7 @@ impl Worker {
             .as_millis()
             .try_into()
             .map_err(|error| WorkerError::Audit(format!("audit timestamp overflow: {error}")))?;
+
         let event = AuditEvent {
             schema_version: 1,
             event_id: format!("{}:{sequence}", self.worker_identity.instance_id),
@@ -384,10 +414,14 @@ fn audit_outputs(outputs: &[ComponentOutput]) -> Vec<AuditOutput> {
         .collect()
 }
 
-fn validate_outputs(stage: &ResolvedStage, outputs: &[ComponentOutput]) -> Result<(), WorkerError> {
+fn validate_outputs(
+    descriptor: &ComponentDescriptor,
+    limits: &InvocationLimits,
+    outputs: &[ComponentOutput],
+) -> Result<(), WorkerError> {
     let mut bytes = 0_u64;
     for output in outputs {
-        if !stage.descriptor.emits.contains(&output.contract) {
+        if !descriptor.emits.contains(&output.contract) {
             return Err(WorkerError::Invalid(format!(
                 "component emitted undeclared contract {}",
                 output.contract.as_str()
@@ -399,10 +433,10 @@ fn validate_outputs(stage: &ResolvedStage, outputs: &[ComponentOutput]) -> Resul
             })?)
             .ok_or_else(|| WorkerError::Invalid("output byte count overflow".into()))?;
     }
-    if bytes > stage.limits.maximum_output_bytes {
+    if bytes > limits.maximum_output_bytes {
         return Err(WorkerError::Invalid(format!(
-            "component output is {bytes} bytes, exceeding the {}-byte stage limit",
-            stage.limits.maximum_output_bytes
+            "component output is {bytes} bytes, exceeding the {}-byte invocation limit",
+            limits.maximum_output_bytes
         )));
     }
     Ok(())

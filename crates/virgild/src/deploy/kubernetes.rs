@@ -102,6 +102,9 @@ pub fn render_intent(
         intent: intent.clone(),
         workers: intent.workers.clone(),
         retained_roles: vec![],
+        // Rendering directly from a published `DeploymentIntent` has no
+        // access to the lane plans; not needed for Kubernetes rendering.
+        lane_plans: vec![],
     };
     render(&receipt, config)
 }

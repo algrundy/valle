@@ -1,13 +1,120 @@
+use std::collections::BTreeSet;
+
 use core::{
     audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
-    components::{ComponentId, ComponentVersion, ContractId},
-    objects::{ContentDigest, ObjectRef},
+    components::{AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId, HostCapability},
+    jobs::{InvocationLimits, Job, TypedObjectRef},
+    objects::{ContentDigest, ObjectRef, SignedObjectRef},
     plans::{
-        ComponentSelector, DeploymentPlan, InputTransport, OutputTransport, ScopePolicy,
-        SecurityPlan, StageLimits, TransportPlan, WorkerPlan,
+        ComponentBinding, InputTransport, LanePlan, OutputTransport, ScopePolicy, SecurityPlan,
+        TransportPlan, WorkerPlan,
     },
+    context::ExecutionContext,
 };
-use std::collections::BTreeSet;
+
+fn limits() -> InvocationLimits {
+    InvocationLimits {
+        maximum_memory_bytes: 64 * 1024 * 1024,
+        maximum_fuel: 10_000_000,
+        timeout_ms: 5_000,
+        maximum_output_bytes: 8 * 1024 * 1024,
+    }
+}
+
+fn binding(id: &str) -> anyhow::Result<ComponentBinding> {
+    Ok(ComponentBinding {
+        id: id.into(),
+        component_id: ComponentId::declared("virgil.csv-to-json")?,
+        version: Some(ComponentVersion::declared("0.1.0")?),
+        accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
+        emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
+        capabilities: BTreeSet::new(),
+        limits: limits(),
+    })
+}
+
+fn csv_demo_plan() -> anyhow::Result<LanePlan> {
+    Ok(LanePlan {
+        schema_version: 2,
+        subsystem_id: "csv-transform".into(),
+        lane_id: "extract".into(),
+        bindings: vec![binding("csv-to-json")?],
+        transport: TransportPlan {
+            input: InputTransport::Local,
+            output: OutputTransport::Stdout,
+        },
+        security: SecurityPlan {
+            scope: ScopePolicy::PublicOnly,
+        },
+        audit: AuditPlan {
+            sink: AuditSinkPlan::Snoop {
+                subject: "virgil.audit.csv-transform".into(),
+            },
+            failure_policy: AuditFailurePolicy::Required,
+        },
+        worker: WorkerPlan {
+            artifact_cache_bytes: 256 * 1024 * 1024,
+            compiled_cache_bytes: 256 * 1024 * 1024,
+            maximum_concurrency: 1,
+        },
+    })
+}
+
+fn descriptor() -> anyhow::Result<ComponentDescriptor> {
+    Ok(ComponentDescriptor {
+        component_id: ComponentId::declared("virgil.csv-to-json")?,
+        version: ComponentVersion::declared("0.1.0")?,
+        abi: AbiVersion::declared("virgil:vact-demo@0.1.0")?,
+        artifact: ObjectRef::immutable(
+            "local",
+            "dev",
+            "csv-to-json.wasm",
+            ContentDigest::blake3("a".repeat(64))?,
+            32,
+            "application/wasm+component",
+        )?,
+        accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
+        emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
+        required_capabilities: BTreeSet::new(),
+        default_limits: None,
+    })
+}
+
+fn job() -> anyhow::Result<Job> {
+    Ok(Job {
+        schema_version: 2,
+        id: "job-1".into(),
+        idempotency_key: "csv-test-1".into(),
+        execution: ExecutionContext::public("execution-1", "trace-1"),
+        binding_id: "csv-to-json".into(),
+        descriptor_ref: SignedObjectRef {
+            payload_kind: "component_descriptor".into(),
+            schema_version: 1,
+            object: ObjectRef::immutable(
+                "local",
+                "dev",
+                "descriptors/csv-to-json-0.1.0.json",
+                ContentDigest::blake3("b".repeat(64))?,
+                16,
+                "application/json",
+            )?,
+            signing_key_id: "development".into(),
+            signature: vec![1],
+        },
+        inputs: vec![TypedObjectRef {
+            contract: ContractId::declared("document.csv")?,
+            object: ObjectRef::immutable(
+                "local",
+                "dev",
+                "companies.csv",
+                ContentDigest::blake3("c".repeat(64))?,
+                10,
+                "text/csv",
+            )?,
+        }],
+        attempt: 0,
+    })
+}
 
 #[test]
 fn object_reference_rejects_path_traversal() -> anyhow::Result<()> {
@@ -25,46 +132,88 @@ fn object_reference_rejects_path_traversal() -> anyhow::Result<()> {
 
 #[test]
 fn csv_demo_plan_is_typed_and_validated() -> anyhow::Result<()> {
-    let limits = StageLimits {
-        maximum_memory_bytes: 64 * 1024 * 1024,
-        maximum_fuel: 10_000_000,
-        timeout_ms: 5_000,
-        maximum_output_bytes: 8 * 1024 * 1024,
-    };
-    let plan: DeploymentPlan = core::deployment_plan! {
-        schema_version: 1,
-        subsystem: {
-            id: "csv-transform",
-            audit: AuditPlan {
-                sink: AuditSinkPlan::Snoop { subject: "virgil.audit.csv-transform".into() },
-                failure_policy: AuditFailurePolicy::Required,
-            },
-            security: SecurityPlan {
-                scope: ScopePolicy::PublicOnly,
-            },
-            transport: TransportPlan {
-                input: InputTransport::Local,
-                output: OutputTransport::Stdout,
-            },
-            stages: [
-                {
-                    id: "csv-to-json",
-                    component: ComponentSelector {
-                        id: ComponentId::declared("virgil.csv-to-json")?,
-                        version: Some(ComponentVersion::declared("0.1.0")?),
-                    },
-                    accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
-                    emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
-                    capabilities: BTreeSet::new(),
-                    limits: limits,
-                }
-            ],
-        },
-        worker: WorkerPlan {
-            artifact_cache_bytes: 256 * 1024 * 1024,
-            compiled_cache_bytes: 256 * 1024 * 1024,
-            maximum_concurrency: 1,
-        },
-    };
-    plan.validate()
+    csv_demo_plan()?.validate()
+}
+
+#[test]
+fn duplicate_binding_ids_are_rejected() -> anyhow::Result<()> {
+    let mut plan = csv_demo_plan()?;
+    let mut second = binding("csv-to-json")?;
+    second.accepts = BTreeSet::from([ContractId::declared("document.csv")?]);
+    plan.bindings.push(second);
+    let error = plan.validate().expect_err("duplicate binding id must fail");
+    assert!(error.to_string().contains("duplicate component binding id"));
+    Ok(())
+}
+
+#[test]
+fn a_job_references_exactly_one_binding() -> anyhow::Result<()> {
+    let job = job()?;
+    // `Job.binding_id` is a single field, not a list: structurally a job
+    // cannot reference more than one binding.
+    assert_eq!(job.binding_id, "csv-to-json");
+    job.validate()
+}
+
+#[test]
+fn component_defaults_cannot_increase_lane_invocation_limits() -> anyhow::Result<()> {
+    let plan = csv_demo_plan()?;
+    let binding = plan.binding("csv-to-json")?;
+
+    let mut generous = descriptor()?;
+    generous.default_limits = Some(InvocationLimits {
+        maximum_memory_bytes: u64::MAX,
+        maximum_fuel: u64::MAX,
+        timeout_ms: u64::MAX,
+        maximum_output_bytes: u64::MAX,
+    });
+    let effective = binding.authorize_descriptor(&generous)?;
+    assert_eq!(effective, binding.limits);
+
+    let mut tighter = descriptor()?;
+    tighter.default_limits = Some(InvocationLimits {
+        maximum_memory_bytes: 1,
+        maximum_fuel: 1,
+        timeout_ms: 1,
+        maximum_output_bytes: 1,
+    });
+    let effective = binding.authorize_descriptor(&tighter)?;
+    assert_eq!(effective.maximum_memory_bytes, 1);
+    assert_eq!(effective.maximum_fuel, 1);
+    assert_eq!(effective.timeout_ms, 1);
+    assert_eq!(effective.maximum_output_bytes, 1);
+    Ok(())
+}
+
+#[test]
+fn serialization_round_trips_for_shared_documents() -> anyhow::Result<()> {
+    let plan = csv_demo_plan()?;
+    let plan_bytes = serde_json::to_vec(&plan)?;
+    assert_eq!(serde_json::from_slice::<LanePlan>(&plan_bytes)?, plan);
+
+    let descriptor = descriptor()?;
+    let descriptor_bytes = serde_json::to_vec(&descriptor)?;
+    assert_eq!(
+        serde_json::from_slice::<ComponentDescriptor>(&descriptor_bytes)?,
+        descriptor
+    );
+
+    let job = job()?;
+    let job_bytes = serde_json::to_vec(&job)?;
+    assert_eq!(serde_json::from_slice::<Job>(&job_bytes)?, job);
+    Ok(())
+}
+
+#[test]
+fn required_capability_grant_check_still_works_through_authorize_descriptor() -> anyhow::Result<()> {
+    let plan = csv_demo_plan()?;
+    let binding = plan.binding("csv-to-json")?;
+
+    let mut needs_capability = descriptor()?;
+    needs_capability.required_capabilities = BTreeSet::from([HostCapability::HttpApprovedSource]);
+    let error = binding
+        .authorize_descriptor(&needs_capability)
+        .expect_err("ungranted capability must be rejected");
+    assert!(error.to_string().contains("capability"));
+    Ok(())
 }

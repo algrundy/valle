@@ -1,11 +1,11 @@
 use async_trait::async_trait;
 
-use crate::{jobs::ResolvedJob, runtime::ComponentOutput};
+use crate::{jobs::Job, runtime::ComponentOutput};
 
 #[derive(Debug, Clone)]
 pub struct Delivery {
     pub token: String,
-    pub job: ResolvedJob,
+    pub job: Job,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,5 +28,5 @@ pub trait WorkSource: Send + Sync {
 
 #[async_trait]
 pub trait ResultPublisher: Send + Sync {
-    async fn publish(&self, job: &ResolvedJob, outputs: &[ComponentOutput]) -> anyhow::Result<()>;
+    async fn publish(&self, job: &Job, outputs: &[ComponentOutput]) -> anyhow::Result<()>;
 }

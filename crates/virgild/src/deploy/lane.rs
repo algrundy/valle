@@ -1,12 +1,8 @@
 use std::collections::BTreeSet;
 
 use virgil_core::{
-    audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
-    components::{ComponentId, ComponentVersion, ContractId, HostCapability},
-    plans::{
-        ComponentSelector, DeploymentPlan, InputTransport, OutputTransport, PipelinePlan,
-        ScopePolicy, SecurityPlan, StageLimits, StagePlan, SubsystemPlan, TransportPlan,
-        WorkerPlan,
+    audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan}, components::{ComponentId, ComponentVersion, ContractId, HostCapability}, jobs::InvocationLimits, plans::{
+        ComponentBinding, InputTransport, LanePlan, OutputTransport, ScopePolicy, SecurityPlan, TransportPlan, WorkerPlan,
     },
 };
 use virlang::ManifestDeclaration;
@@ -36,7 +32,7 @@ impl LaneSubjects {
 
 /// Canonical plan bytes plus the worker metadata needed by a deploy agent.
 pub struct CompiledLane {
-    pub plan: DeploymentPlan,
+    pub plan: LanePlan,
     pub bytes: Vec<u8>,
     pub worker: DeployedWorker,
 }
@@ -83,28 +79,32 @@ pub fn build_plan(
     index: &ManifestIndex<'_>,
     lane: &ManifestDeclaration,
     subjects: &LaneSubjects,
-) -> anyhow::Result<DeploymentPlan> {
-    let plan = DeploymentPlan {
-        schema_version: 1,
-        subsystem: SubsystemPlan {
-            id: format!("{}-{}", index.subsystem_id(), lane.id),
-            pipeline: PipelinePlan {
-                stages: stages(index, lane)?,
+) -> anyhow::Result<LanePlan> {
+    let bindings = list(lane, "components")
+        .iter()
+        .enumerate()
+        .map(|(position, declared)| component_binding(index, declared, position))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    anyhow::ensure!(!bindings.is_empty(), "lane `{}` declares no components", lane.id);
+
+    let plan = LanePlan {
+        schema_version: 2,
+        subsystem_id: index.subsystem_id().into(),
+        lane_id: lane.id.clone(),
+        bindings,
+        transport: TransportPlan {
+            input: InputTransport::Nats {
+                subject: subjects.input.clone(),
+                consumer: format!("vworker-{}-{}", index.subsystem_id(), lane.id),
             },
-            security: SecurityPlan {
-                scope: scope(index.scope()?)?,
+            output: OutputTransport::Nats {
+                subject: subjects.output.clone(),
             },
-            transport: TransportPlan {
-                input: InputTransport::Nats {
-                    subject: subjects.input.clone(),
-                    consumer: format!("vworker-{}-{}", index.subsystem_id(), lane.id),
-                },
-                output: OutputTransport::Nats {
-                    subject: subjects.output.clone(),
-                },
-            },
-            audit: audit(lane)?,
         },
+        security: SecurityPlan {
+            scope: scope(index.scope()?)?,
+        },
+        audit: audit(lane)?,
         worker: WorkerPlan {
             artifact_cache_bytes: 256 * MIB,
             compiled_cache_bytes: 256 * MIB,
@@ -115,32 +115,26 @@ pub fn build_plan(
     Ok(plan)
 }
 
-fn stages(index: &ManifestIndex<'_>, lane: &ManifestDeclaration) -> anyhow::Result<Vec<StagePlan>> {
-    list(lane, "components")
-        .iter()
-        .enumerate()
-        .map(|(position, binding)| stage(index, binding, position))
-        .collect()
-}
-
-fn stage(index: &ManifestIndex<'_>, binding: &str, position: usize) -> anyhow::Result<StagePlan> {
+fn component_binding(
+    index: &ManifestIndex<'_>,
+    binding: &str,
+    position: usize,
+) -> anyhow::Result<ComponentBinding> {
     let (component_id, version) = binding
         .rsplit_once('@')
         .ok_or_else(|| anyhow::anyhow!("invalid component binding `{binding}`"))?;
     let component = index.component(component_id)?;
-    Ok(StagePlan {
+    Ok(ComponentBinding {
         id: format!("{component_id}-{position}"),
-        component: ComponentSelector {
-            id: ComponentId::declared(component_id)?,
-            version: Some(ComponentVersion::declared(version)?),
-        },
+        component_id: ComponentId::declared(component_id)?,
+        version: Some(ComponentVersion::declared(version)?),
         accepts: contracts(component, "accepts")?,
         emits: contracts(component, "emits")?,
         capabilities: BTreeSet::from([
             HostCapability::ReadInputObject,
             HostCapability::WriteOutputObject,
         ]),
-        limits: StageLimits {
+        limits: InvocationLimits {
             maximum_memory_bytes: 64 * MIB,
             maximum_fuel: 10_000_000,
             timeout_ms: 30_000,

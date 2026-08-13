@@ -3,8 +3,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    objects::{ObjectRef, validate_token},
-    plans::StageLimits,
+    jobs::InvocationLimits, objects::{ObjectRef, validate_token},
 };
 
 macro_rules! validated_id {
@@ -88,7 +87,7 @@ pub struct ComponentDescriptor {
     pub accepts: BTreeSet<ContractId>,
     pub emits: BTreeSet<ContractId>,
     pub required_capabilities: BTreeSet<HostCapability>,
-    pub default_limits: Option<StageLimits>,
+    pub default_limits: Option<InvocationLimits>,
 }
 
 impl ComponentDescriptor {

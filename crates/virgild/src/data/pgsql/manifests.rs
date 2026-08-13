@@ -3,7 +3,10 @@ use uuid::Uuid;
 use virlang::VirlangManifest;
 
 use crate::{
-    data::pgsql::{deploy::insert_system_deployment, postgres::PostgresRepository, sql},
+    data::pgsql::{
+        deploy::insert_system_deployment, lanes::activate_lane_plans,
+        postgres::PostgresRepository, sql,
+    },
     deploy::{deploy_config::DeploymentReceipt, graph::topology},
     proto::{domain::VirlangSubmission, error::ControlPlaneError},
 };
@@ -30,7 +33,7 @@ impl<'a> ManifestRecord<'a> {
 }
 
 impl PostgresRepository {
-    pub async fn stage_manifest(
+    pub async fn component_manifest(
         &self,
         source: &str,
         manifest: &VirlangManifest,
@@ -61,6 +64,7 @@ impl PostgresRepository {
         let mut transaction = self.pool.begin().await?;
         insert_topology(&mut transaction, digest, subsystem, graph).await?;
         insert_system_deployment(&mut transaction, submission, digest, receipt).await?;
+        activate_lane_plans(&mut transaction, receipt).await?;
         finish_activation(&mut transaction, submission.id, digest).await?;
         transaction.commit().await?;
         Ok(())

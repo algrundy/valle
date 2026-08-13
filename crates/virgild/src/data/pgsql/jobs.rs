@@ -10,17 +10,17 @@ impl PostgresRepository {
         let mut transaction = self.pool.begin().await?;
         sqlx::query(sql::INSERT_JOB)
             .bind(job.dispatch_id)
-            .bind(Uuid::parse_str(&job.resolved.execution.execution_id).unwrap_or(job.dispatch_id))
+            .bind(Uuid::parse_str(&job.job.execution.execution_id).unwrap_or(job.dispatch_id))
             .bind(&job.subsystem)
-            .bind(sqlx::types::Json(&job.resolved.execution.scope))
-            .bind(sqlx::types::Json(&job.resolved))
+            .bind(sqlx::types::Json(&job.job.execution.scope))
+            .bind(sqlx::types::Json(&job.job))
             .execute(&mut *transaction)
             .await?;
         sqlx::query(sql::INSERT_DISPATCH)
             .bind(job.dispatch_id)
             .bind(job.dispatch_id)
             .bind(format!("virgil.jobs.{}", job.subsystem))
-            .bind(sqlx::types::Json(&job.resolved))
+            .bind(sqlx::types::Json(&job.job))
             .execute(&mut *transaction)
             .await?;
         transaction.commit().await?;

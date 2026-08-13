@@ -1,6 +1,6 @@
 use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
-use virgil_core::plans::DeploymentPlan;
+use virgil_core::plans::LanePlan;
 
 use crate::PlanBlobStore;
 
@@ -59,7 +59,7 @@ pub struct PlanObjectRef {
 pub struct PlanSource {
     pub object: PlanObjectRef,
     pub digest: String,
-    pub plan: DeploymentPlan,
+    pub plan: LanePlan,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,7 +70,8 @@ pub struct PlanSummary<'a> {
     pub digest_algorithm: &'static str,
     pub digest: &'a str,
     pub subsystem: &'a str,
-    pub stages: usize,
+    pub lane: &'a str,
+    pub bindings: usize,
     pub maximum_concurrency: u32,
     pub input_transport: &'static str,
     pub output_transport: &'static str,
@@ -105,7 +106,7 @@ impl WorkerBootstrap {
                 "worker plan digest mismatch"
             );
         }
-        let plan: DeploymentPlan = serde_json::from_slice(&bytes)?;
+        let plan: LanePlan = serde_json::from_slice(&bytes)?;
         plan.validate()?;
         Ok(PlanSource {
             object,
@@ -119,11 +120,11 @@ impl PlanSource {
     pub fn summary(&self) -> PlanSummary<'_> {
         use virgil_core::plans::{InputTransport, OutputTransport};
 
-        let input_transport = match &self.plan.subsystem.transport.input {
+        let input_transport = match &self.plan.transport.input {
             InputTransport::Local => "local",
             InputTransport::Nats { .. } => "nats",
         };
-        let output_transport = match &self.plan.subsystem.transport.output {
+        let output_transport = match &self.plan.transport.output {
             OutputTransport::Stdout => "stdout",
             OutputTransport::Nats { .. } => "nats",
         };
@@ -133,11 +134,12 @@ impl PlanSource {
             key: &self.object.key,
             digest_algorithm: "blake3",
             digest: &self.digest,
-            subsystem: &self.plan.subsystem.id,
-            stages: self.plan.subsystem.pipeline.stages.len(),
+            subsystem: &self.plan.subsystem_id,
+            lane: &self.plan.lane_id,
             maximum_concurrency: self.plan.worker.maximum_concurrency,
             input_transport,
             output_transport,
+            bindings: self.plan.bindings.len(),
         }
     }
 }

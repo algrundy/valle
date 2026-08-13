@@ -7,7 +7,7 @@ use crate::{
     artifacts::VerifiedArtifact,
     components::{ComponentDescriptor, ContractId},
     context::ExecutionContext,
-    jobs::ResolvedStage,
+    jobs::InvocationLimits,
 };
 
 pub trait CompiledComponent: Send + Sync {
@@ -37,11 +37,18 @@ pub trait ComponentEngine: Send + Sync {
         component: &VerifiedArtifact,
     ) -> anyhow::Result<Arc<dyn CompiledComponent>>;
 
+    /// `limits` are the effective limits already computed by
+    /// `ComponentBinding::authorize_descriptor` (the binding tightened, or
+    /// left unchanged, by the descriptor's own defaults). The descriptor's
+    /// `required_capabilities` — already validated a subset of the binding's
+    /// grant — is the effective capability set for this invocation, so no
+    /// separate capability parameter is needed here.
     async fn execute(
         &self,
         component: Arc<dyn CompiledComponent>,
         inputs: &[VerifiedArtifact],
-        stage: &ResolvedStage,
+        descriptor: &ComponentDescriptor,
+        limits: &InvocationLimits,
         execution: &ExecutionContext,
     ) -> Result<Vec<ComponentOutput>, ComponentFailure>;
 }

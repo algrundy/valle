@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use virgil_core::plans::LanePlan;
 
 use crate::deploy::container::{ContainerSpec, RetainedRole};
 
@@ -35,6 +36,16 @@ pub struct DeploymentReceipt {
     pub intent: DeploymentIntent,
     pub workers: Vec<DeployedWorker>,
     pub retained_roles: Vec<RetainedRole>,
+    /// One entry per lane, so activation can persist each lane's exact plan
+    /// as the trusted authority `ControlPlane::schedule` resolves against.
+    #[serde(default)]
+    pub lane_plans: Vec<ActiveLanePlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveLanePlan {
+    pub plan: LanePlan,
+    pub plan_digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

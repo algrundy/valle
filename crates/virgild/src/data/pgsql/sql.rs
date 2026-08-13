@@ -165,3 +165,12 @@ pub const INSERT_JOB: &str =
     "INSERT INTO jobs (id,execution_id,subsystem,scope,payload) VALUES ($1,$2,$3,$4,$5)";
 pub const INSERT_DISPATCH: &str =
     "INSERT INTO dispatch_outbox (id,job_id,subject,payload) VALUES ($1,$2,$3,$4)";
+
+pub const UPSERT_ACTIVE_LANE_PLAN: &str = r#"
+INSERT INTO active_lane_plans (subsystem_id, lane_id, plan_digest, plan, activated_at)
+VALUES ($1, $2, $3, $4, now())
+ON CONFLICT (subsystem_id, lane_id) DO UPDATE
+SET plan_digest = EXCLUDED.plan_digest, plan = EXCLUDED.plan, activated_at = now()
+"#;
+pub const SELECT_ACTIVE_LANE_PLAN: &str =
+    "SELECT plan FROM active_lane_plans WHERE subsystem_id = $1 AND lane_id = $2";

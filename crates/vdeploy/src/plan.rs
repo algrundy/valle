@@ -2,17 +2,18 @@ use std::collections::BTreeSet;
 
 use virgil_core::{
     audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
-    components::{ComponentId, ComponentVersion, ContractId, HostCapability},
+    components::{ComponentId, ComponentVersion, ContractId},
+    jobs::InvocationLimits,
     plans::{
-        ComponentSelector, DeploymentPlan, InputTransport, OutputTransport, PipelinePlan,
-        ScopePolicy, SecurityPlan, StageLimits, StagePlan, SubsystemPlan, TransportPlan,
-        WorkerPlan,
+        ComponentBinding, InputTransport, LanePlan, OutputTransport, ScopePolicy, SecurityPlan,
+        TransportPlan, WorkerPlan,
     },
 };
 
 #[derive(Debug, Clone)]
 pub struct VactDevPlan {
     pub subsystem_id: String,
+    pub lane_id: String,
     pub component_id: String,
     pub component_version: String,
     pub input_contract: String,
@@ -23,50 +24,44 @@ pub struct VactDevPlan {
 }
 
 impl VactDevPlan {
-    pub fn build(self) -> anyhow::Result<DeploymentPlan> {
-        let plan = DeploymentPlan {
-            schema_version: 1,
-            subsystem: SubsystemPlan {
-                id: self.subsystem_id,
-                pipeline: PipelinePlan {
-                    stages: vec![StagePlan {
-                        id: "csv-to-json".into(),
-                        component: ComponentSelector {
-                            id: ComponentId::declared(self.component_id)?,
-                            version: Some(ComponentVersion::declared(self.component_version)?),
-                        },
-                        accepts: BTreeSet::from([ContractId::declared(self.input_contract)?]),
-                        emits: BTreeSet::from([ContractId::declared(self.output_contract)?]),
-                        capabilities: BTreeSet::from([
-                            HostCapability::ReadInputObject,
-                            HostCapability::WriteOutputObject,
-                        ]),
-                        limits: StageLimits {
-                            maximum_memory_bytes: 64 * 1024 * 1024,
-                            maximum_fuel: 10_000_000,
-                            timeout_ms: 30_000,
-                            maximum_output_bytes: 16 * 1024 * 1024,
-                        },
-                    }],
+    pub fn build(self) -> anyhow::Result<LanePlan> {
+        let binding = ComponentBinding {
+            id: format!("{}-0", self.component_id),
+            component_id: ComponentId::declared(self.component_id)?,
+            version: Some(ComponentVersion::declared(self.component_version)?),
+            accepts: BTreeSet::from([ContractId::declared(self.input_contract)?]),
+            emits: BTreeSet::from([ContractId::declared(self.output_contract)?]),
+            capabilities: BTreeSet::new(),
+            limits: InvocationLimits {
+                maximum_memory_bytes: 64 * 1024 * 1024,
+                maximum_fuel: 10_000_000,
+                timeout_ms: 5_000,
+                maximum_output_bytes: 8 * 1024 * 1024,
+            },
+        };
+
+        let plan = LanePlan {
+            schema_version: 2,
+            subsystem_id: self.subsystem_id,
+            lane_id: self.lane_id,
+            bindings: vec![binding],
+            transport: TransportPlan {
+                input: InputTransport::Nats {
+                    subject: self.input_subject,
+                    consumer: "vworker-csv-demo".into(),
                 },
-                security: SecurityPlan {
-                    scope: ScopePolicy::PublicOrTenant,
+                output: OutputTransport::Nats {
+                    subject: self.output_subject,
                 },
-                transport: TransportPlan {
-                    input: InputTransport::Nats {
-                        subject: self.input_subject,
-                        consumer: "vworker-csv-demo".into(),
-                    },
-                    output: OutputTransport::Nats {
-                        subject: self.output_subject,
-                    },
+            },
+            security: SecurityPlan {
+                scope: ScopePolicy::PublicOrTenant,
+            },
+            audit: AuditPlan {
+                sink: AuditSinkPlan::Snoop {
+                    subject: self.audit_subject,
                 },
-                audit: AuditPlan {
-                    sink: AuditSinkPlan::Snoop {
-                        subject: self.audit_subject,
-                    },
-                    failure_policy: AuditFailurePolicy::Required,
-                },
+                failure_policy: AuditFailurePolicy::Required,
             },
             worker: WorkerPlan {
                 artifact_cache_bytes: 256 * 1024 * 1024,

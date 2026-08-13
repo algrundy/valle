@@ -31,7 +31,7 @@ impl ExecutionService for ExecutionApi {
                 Ok(ExecutionEvent {
                     execution_id: execution_id.clone(),
                     sequence: index as u64 + 1,
-                    stage: stage.into(),
+                    invocation: stage.into(),
                     message: format!("development execution reached {stage}"),
                     occurred_at: Some(SystemTime::now().into()),
                 })

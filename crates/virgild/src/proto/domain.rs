@@ -2,11 +2,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use virgil_core::{
-    components::{ComponentDescriptor, HostCapability},
-    context::ExecutionContext,
-    jobs::{ResolvedJob, TypedObjectRef},
-    objects::SignedObjectRef,
-    plans::StageLimits,
+    components::ComponentDescriptor, context::ExecutionContext, jobs::{Job, TypedObjectRef}, objects::SignedObjectRef,
+
 };
 
 /// An immutable catalog entry created from a Vact release. The descriptor is
@@ -22,23 +19,25 @@ pub struct ComponentRelease {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DispatchJob {
-    /// Internal database/outbox identity. The worker sees `resolved.id`.
+    /// Internal database/outbox identity. The worker sees `job.id`.
     pub dispatch_id: Uuid,
     pub subsystem: String,
-    pub resolved: ResolvedJob,
+    pub job: Job,
     pub created_at: DateTime<Utc>,
 }
 
+/// The caller names a lane binding; it does not supply capabilities or
+/// resource limits. Virgild resolves the active `LanePlan` for
+/// `(subsystem_id, lane_id)`, looks up `binding_id`, and derives the
+/// component identity, permitted contracts/capabilities, and maximum
+/// invocation limits from that trusted control-plane state alone.
 #[derive(Debug, Clone)]
 pub struct ScheduleRequest {
     pub execution: ExecutionContext,
-    pub subsystem: String,
-    pub stage_id: String,
-    pub component_id: String,
-    pub version: Option<String>,
+    pub subsystem_id: String,
+    pub lane_id: String,
+    pub binding_id: String,
     pub inputs: Vec<TypedObjectRef>,
-    pub capabilities: std::collections::BTreeSet<HostCapability>,
-    pub limits: StageLimits,
     pub idempotency_key: String,
 }
 

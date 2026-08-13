@@ -1,5 +1,7 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
-use virgil_core::plans::{DeploymentPlan, InputTransport, OutputTransport};
+use virgil_core::plans::{InputTransport, LanePlan, OutputTransport};
 
 use crate::{PlanBlobStore, PlanSource, Worker, WorkerBootstrap};
 
@@ -33,14 +35,16 @@ pub enum RuntimeAdapter {
     Vact,
 }
 
+
+
 impl AdapterRequirements {
-    pub fn from_plan(plan: &DeploymentPlan) -> Self {
+    pub fn from_plan(plan: &LanePlan) -> Self {
         Self {
-            input: match &plan.subsystem.transport.input {
+            input: match &plan.transport.input {
                 InputTransport::Local => InputAdapter::Local,
                 InputTransport::Nats { .. } => InputAdapter::Nats,
             },
-            output: match &plan.subsystem.transport.output {
+            output: match &plan.transport.output {
                 OutputTransport::Stdout => OutputAdapter::Stdout,
                 OutputTransport::Nats { .. } => OutputAdapter::Nats,
             },
@@ -70,3 +74,5 @@ pub async fn run(
     let worker = assembler.assemble(bootstrap, &plan, requirements).await?;
     worker.run().await
 }
+
+

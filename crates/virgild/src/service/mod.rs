@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use uuid::Uuid;
-use virgil_core::jobs::{ResolvedJob, ResolvedPipeline, ResolvedStage};
+use virgil_core::{jobs::Job, plans::LanePlan};
 
 use crate::{
     data::pgsql::postgres::PostgresRepository,
@@ -42,59 +42,265 @@ impl ControlPlane {
             .await
     }
 
+    /// Derives all scheduling authority from the active `LanePlan` rather
+    /// than from the request: the caller names a binding, not capabilities
+    /// or limits.
     pub async fn schedule(
         &self,
         request: ScheduleRequest,
     ) -> Result<DispatchJob, ControlPlaneError> {
-        validate_subject_segment("subsystem", &request.subsystem)?;
+        validate_subject_segment("subsystem", &request.subsystem_id)?;
+        validate_subject_segment("lane", &request.lane_id)?;
+
+        let lane_plan = self
+            .repository
+            .resolve_active_lane_plan(&request.subsystem_id, &request.lane_id)
+            .await?;
+
+        let binding = lane_plan
+            .binding(&request.binding_id)
+            .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
+
         let release = self
             .repository
-            .resolve_release(&request.component_id, request.version.as_deref())
+            .resolve_release(
+                binding.component_id.as_str(),
+                binding.version.as_ref().map(|version| version.as_str()),
+            )
             .await?;
-        if release.component_id != release.descriptor.component_id.as_str()
-            || release.version != release.descriptor.version.as_str()
-        {
-            return Err(ControlPlaneError::Invalid(
-                "release identity does not match its component descriptor".to_owned(),
-            ));
-        }
-        if !release
-            .descriptor
-            .required_capabilities
-            .is_subset(&request.capabilities)
-        {
-            return Err(ControlPlaneError::Invalid(
-                "release requires a capability not granted by the subsystem".to_owned(),
-            ));
-        }
+
         let dispatch_id = Uuid::now_v7();
-        let resolved = ResolvedJob {
-            schema_version: 1,
-            id: dispatch_id.to_string(),
-            idempotency_key: request.idempotency_key,
-            execution: request.execution,
-            pipeline: ResolvedPipeline {
-                stages: vec![ResolvedStage {
-                    id: request.stage_id,
-                    descriptor_ref: release.descriptor_ref,
-                    descriptor: release.descriptor,
-                    capabilities: request.capabilities,
-                    limits: request.limits,
-                }],
-            },
-            inputs: request.inputs,
-            attempt: 0,
-        };
-        resolved
-            .validate()
-            .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
-        let job = DispatchJob {
+        let job = build_authorized_job(&lane_plan, &request, dispatch_id, &release)?;
+
+        let dispatch = DispatchJob {
             dispatch_id,
-            subsystem: request.subsystem,
-            resolved,
+            subsystem: request.subsystem_id,
+            job,
             created_at: Utc::now(),
         };
-        self.repository.enqueue_job(&job).await?;
-        Ok(job)
+
+        self.repository.enqueue_job(&dispatch).await?;
+        Ok(dispatch)
+    }
+}
+
+/// The pure scheduling decision, isolated from Postgres I/O so it can be
+/// exercised directly: given the trusted active `LanePlan` and a resolved
+/// release, this is the only place a `Job` gets built. `ScheduleRequest`
+/// carries no capability or limit fields at all, so nothing here can read
+/// authority from the caller — it comes entirely from `lane_plan`.
+fn build_authorized_job(
+    lane_plan: &LanePlan,
+    request: &ScheduleRequest,
+    dispatch_id: Uuid,
+    release: &ComponentRelease,
+) -> Result<Job, ControlPlaneError> {
+    let binding = lane_plan
+        .binding(&request.binding_id)
+        .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
+
+    if release.component_id != release.descriptor.component_id.as_str()
+        || release.version != release.descriptor.version.as_str()
+    {
+        return Err(ControlPlaneError::Invalid(
+            "release identity does not match its component descriptor".to_owned(),
+        ));
+    }
+
+    // Defense in depth: the worker is the authoritative enforcer of this
+    // same check at invoke time, against its own pinned plan.
+    binding
+        .authorize_descriptor(&release.descriptor)
+        .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
+
+    let job = Job {
+        schema_version: 2,
+        id: dispatch_id.to_string(),
+        idempotency_key: request.idempotency_key.clone(),
+        execution: request.execution.clone(),
+        binding_id: binding.id.clone(),
+        descriptor_ref: release.descriptor_ref.clone(),
+        inputs: request.inputs.clone(),
+        attempt: 0,
+    };
+
+    job.validate()
+        .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
+
+    Ok(job)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use virgil_core::{
+        audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
+        components::{AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId, HostCapability},
+        context::ExecutionContext,
+        jobs::InvocationLimits,
+        objects::{ContentDigest, ObjectRef, SignedObjectRef},
+        plans::{ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TransportPlan, WorkerPlan},
+    };
+
+    use super::*;
+
+    fn descriptor_ref() -> anyhow::Result<SignedObjectRef> {
+        Ok(SignedObjectRef {
+            payload_kind: "component_descriptor".into(),
+            schema_version: 1,
+            object: ObjectRef::immutable(
+                "local",
+                "dev",
+                "descriptors/csv-to-json-0.1.0.json",
+                ContentDigest::blake3("a".repeat(64))?,
+                16,
+                "application/json",
+            )?,
+            signing_key_id: "development".into(),
+            signature: vec![1],
+        })
+    }
+
+    fn release(capabilities: BTreeSet<HostCapability>) -> anyhow::Result<ComponentRelease> {
+        Ok(ComponentRelease {
+            component_id: "virgil.csv-to-json".into(),
+            version: "0.1.0".into(),
+            descriptor_ref: descriptor_ref()?,
+            descriptor: ComponentDescriptor {
+                component_id: ComponentId::declared("virgil.csv-to-json")?,
+                version: ComponentVersion::declared("0.1.0")?,
+                abi: AbiVersion::declared("virgil:vact-demo@0.1.0")?,
+                artifact: ObjectRef::immutable(
+                    "local",
+                    "dev",
+                    "csv-to-json.wasm",
+                    ContentDigest::blake3("b".repeat(64))?,
+                    32,
+                    "application/wasm+component",
+                )?,
+                accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
+                emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
+                required_capabilities: capabilities,
+                default_limits: None,
+            },
+        })
+    }
+
+    fn lane_plan() -> anyhow::Result<LanePlan> {
+        Ok(LanePlan {
+            schema_version: 2,
+            subsystem_id: "csv-transform".into(),
+            lane_id: "extract".into(),
+            bindings: vec![ComponentBinding {
+                id: "csv-to-json".into(),
+                component_id: ComponentId::declared("virgil.csv-to-json")?,
+                version: Some(ComponentVersion::declared("0.1.0")?),
+                accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
+                emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
+                capabilities: BTreeSet::new(),
+                limits: InvocationLimits {
+                    maximum_memory_bytes: 64 * 1024 * 1024,
+                    maximum_fuel: 10_000_000,
+                    timeout_ms: 5_000,
+                    maximum_output_bytes: 1024 * 1024,
+                },
+            }],
+            transport: TransportPlan {
+                input: InputTransport::Local,
+                output: OutputTransport::Stdout,
+            },
+            security: SecurityPlan {
+                scope: ScopePolicy::PublicOnly,
+            },
+            audit: AuditPlan {
+                sink: AuditSinkPlan::Snoop {
+                    subject: "virgil.audit.csv-transform".into(),
+                },
+                failure_policy: AuditFailurePolicy::Required,
+            },
+            worker: WorkerPlan {
+                artifact_cache_bytes: 256 * 1024 * 1024,
+                compiled_cache_bytes: 256 * 1024 * 1024,
+                maximum_concurrency: 1,
+            },
+        })
+    }
+
+    fn request() -> anyhow::Result<ScheduleRequest> {
+        Ok(ScheduleRequest {
+            execution: ExecutionContext::public("execution-1", "trace-1"),
+            subsystem_id: "csv-transform".into(),
+            lane_id: "extract".into(),
+            binding_id: "csv-to-json".into(),
+            inputs: vec![],
+            idempotency_key: "csv-test-1".into(),
+        })
+    }
+
+    #[test]
+    fn schedule_request_has_no_capability_or_limit_fields_at_all() {
+        // Structural guarantee, not a runtime check: this simply would not
+        // compile if `ScheduleRequest` grew a `capabilities` or `limits`
+        // field again, since nothing here reads one.
+        let _ = ScheduleRequest {
+            execution: ExecutionContext::public("e", "t"),
+            subsystem_id: "s".into(),
+            lane_id: "l".into(),
+            binding_id: "b".into(),
+            inputs: vec![],
+            idempotency_key: "i".into(),
+        };
+    }
+
+    #[test]
+    fn a_job_is_built_using_only_the_active_lane_binding_authority() -> anyhow::Result<()> {
+        let plan = lane_plan()?;
+        let mut request = request()?;
+        request.inputs = vec![virgil_core::jobs::TypedObjectRef {
+            contract: ContractId::declared("document.csv")?,
+            object: ObjectRef::immutable(
+                "local",
+                "dev",
+                "companies.csv",
+                ContentDigest::blake3("c".repeat(64))?,
+                10,
+                "text/csv",
+            )?,
+        }];
+        let release = release(BTreeSet::new())?;
+
+        let job = build_authorized_job(&plan, &request, Uuid::nil(), &release)?;
+        assert_eq!(job.binding_id, "csv-to-json");
+        assert_eq!(job.descriptor_ref, release.descriptor_ref);
+        Ok(())
+    }
+
+    #[test]
+    fn scheduling_against_an_unknown_binding_is_rejected() -> anyhow::Result<()> {
+        let plan = lane_plan()?;
+        let mut request = request()?;
+        request.binding_id = "does-not-exist".into();
+        let release = release(BTreeSet::new())?;
+
+        let error = build_authorized_job(&plan, &request, Uuid::nil(), &release)
+            .expect_err("unknown binding must be rejected");
+        assert!(error.to_string().contains("unknown component binding id"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_release_requiring_an_ungranted_capability_cannot_be_scheduled() -> anyhow::Result<()> {
+        let plan = lane_plan()?;
+        let request = request()?;
+        // The lane binding grants no capabilities; nothing in the request
+        // could have widened that even if it tried, because `ScheduleRequest`
+        // has no capability field to widen it with.
+        let release = release(BTreeSet::from([HostCapability::HttpApprovedSource]))?;
+
+        let error = build_authorized_job(&plan, &request, Uuid::nil(), &release)
+            .expect_err("ungranted capability must be rejected");
+        assert!(error.to_string().contains("capability"));
+        Ok(())
     }
 }

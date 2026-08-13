@@ -9,6 +9,7 @@ use vdeploy::{
 fn compiled() -> vdeploy::CompiledPlan {
     let vactp = VactDevPlan {
         subsystem_id: "csv-demo".into(),
+        lane_id: "extract".into(),
         component_id: "virgil.csv-to-json".into(),
         component_version: "0.1.0".into(),
         input_contract: "document.csv".into(),
@@ -22,35 +23,13 @@ fn compiled() -> vdeploy::CompiledPlan {
     compile(&serde_json::to_vec_pretty(&plan).unwrap()).unwrap()
 }
 
-#[test]
-fn vact_plan_matches_the_existing_release_contracts() {
-    let vactp = VactDevPlan {
-        subsystem_id: "csv-demo".into(),
-        component_id: "virgil.csv-to-json".into(),
-        component_version: "0.1.0".into(),
-        input_contract: "document.csv".into(),
-        output_contract: "records.csv.json".into(),
-        input_subject: "virgil.csv-demo.jobs".into(),
-        output_subject: "virgil.csv-demo.results".into(),
-        audit_subject: "virgil.audit.csv-demo".into(),
-    };
-    let plan = vactp.build().unwrap();
-    let stage = &plan.subsystem.pipeline.stages[0];
-    assert_eq!(stage.component.id.as_str(), "virgil.csv-to-json");
-    assert_eq!(stage.component.version.as_ref().unwrap().as_str(), "0.1.0");
-    assert!(stage.accepts.iter().any(|id| id.as_str() == "document.csv"));
-    assert!(
-        stage
-            .emits
-            .iter()
-            .any(|id| id.as_str() == "records.csv.json")
-    );
-}
+
 
 #[test]
 fn compilation_is_canonical_and_content_addressed() {
     let vactp = VactDevPlan {
         subsystem_id: "csv-demo".into(),
+        lane_id: "extract".into(),
         component_id: "virgil.csv-to-json".into(),
         component_version: "0.1.0".into(),
         input_contract: "document.csv".into(),

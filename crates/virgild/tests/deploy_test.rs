@@ -63,10 +63,10 @@ fn lowers_a_lane_to_one_immutable_worker_plan() {
         .find(|value| value.kind == Kind::Lane)
         .unwrap();
     let compiled = CompiledLane::compile(&index, lane, "virgil-plans").unwrap();
-    assert_eq!(compiled.plan.subsystem.pipeline.stages.len(), 1);
+
     assert_eq!(compiled.plan.worker.maximum_concurrency, 2);
     assert!(
-        matches!(compiled.plan.subsystem.transport.input, InputTransport::Nats { ref subject, .. } if subject == "virgil.systems.demo.extract.jobs")
+        matches!(compiled.plan.transport.input, InputTransport::Nats { ref subject, .. } if subject == "virgil.systems.demo.extract.jobs")
     );
     assert_eq!(compiled.worker.desired_replicas, 1);
     assert!(

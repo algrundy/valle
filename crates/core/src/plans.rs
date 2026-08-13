@@ -4,112 +4,129 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audit::AuditPlan,
-    components::{ComponentId, ComponentVersion, ContractId, HostCapability},
+    components::{ComponentDescriptor, ComponentId, ComponentVersion, ContractId, HostCapability},
+    jobs::InvocationLimits,
     objects::validate_token,
 };
 
+/// Everything one long-running `vworker` deployment may execute.
+///
+/// A lane is a routing, authorization, scaling, and deployment boundary. It
+/// is not a sequential pipeline: each binding below is independently
+/// addressable by a `Job.binding_id`, and a worker invokes exactly one
+/// binding per job.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeploymentPlan {
+pub struct LanePlan {
     pub schema_version: u32,
-    pub subsystem: SubsystemPlan,
+    pub subsystem_id: String,
+    pub lane_id: String,
+
+    pub bindings: Vec<ComponentBinding>,
+
+    pub transport: TransportPlan,
+    pub security: SecurityPlan,
+    pub audit: AuditPlan,
     pub worker: WorkerPlan,
 }
 
-impl DeploymentPlan {
+impl LanePlan {
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.schema_version > 0,
-            "deployment plan schema version must be positive"
+            "lane plan schema version must be positive"
         );
-        self.subsystem.validate()?;
-        self.worker.validate()
-    }
-}
+        validate_token("subsystem id", &self.subsystem_id)?;
+        validate_token("lane id", &self.lane_id)?;
+        anyhow::ensure!(!self.bindings.is_empty(), "lane plan declares no bindings");
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubsystemPlan {
-    pub id: String,
-    pub audit: AuditPlan,
-    pub pipeline: PipelinePlan,
-    pub security: SecurityPlan,
-    pub transport: TransportPlan,
-}
-
-impl SubsystemPlan {
-    fn validate(&self) -> anyhow::Result<()> {
-        validate_token("subsystem id", &self.id)?;
-        self.audit.validate()?;
-        self.pipeline.validate()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PipelinePlan {
-    pub stages: Vec<StagePlan>,
-}
-
-impl PipelinePlan {
-    fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.stages.is_empty(), "pipeline has no stages");
-        let mut ids = BTreeSet::new();
-        for stage in &self.stages {
-            stage.validate()?;
+        let mut seen = BTreeSet::new();
+        for binding in &self.bindings {
+            binding.validate()?;
             anyhow::ensure!(
-                ids.insert(stage.id.as_str()),
-                "duplicate stage id: {}",
-                stage.id
+                seen.insert(binding.id.as_str()),
+                "duplicate component binding id `{}`",
+                binding.id
             );
         }
-        Ok(())
+
+        self.audit.validate()?;
+        self.worker.validate()
+    }
+
+    /// Looks up a binding by id within this pinned plan. This is the single
+    /// place a worker (or the control plane, defense-in-depth) resolves the
+    /// authority a `Job` is allowed to invoke against.
+    pub fn binding(&self, binding_id: &str) -> anyhow::Result<&ComponentBinding> {
+        self.bindings
+            .iter()
+            .find(|binding| binding.id == binding_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown component binding id `{binding_id}`"))
     }
 }
 
+/// Nested policy within a `LanePlan`: what one component may be invoked as,
+/// what it may exchange, and the resource ceiling it may consume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StagePlan {
+pub struct ComponentBinding {
     pub id: String,
-    pub component: ComponentSelector,
+
+    pub component_id: ComponentId,
+    pub version: Option<ComponentVersion>,
+
     pub accepts: BTreeSet<ContractId>,
     pub emits: BTreeSet<ContractId>,
+
     pub capabilities: BTreeSet<HostCapability>,
-    pub limits: StageLimits,
+    pub limits: InvocationLimits,
 }
 
-impl StagePlan {
+impl ComponentBinding {
     fn validate(&self) -> anyhow::Result<()> {
-        validate_token("stage id", &self.id)?;
-        anyhow::ensure!(!self.accepts.is_empty(), "stage accepts no contracts");
-        anyhow::ensure!(!self.emits.is_empty(), "stage emits no contracts");
+        validate_token("component binding id", &self.id)?;
+        anyhow::ensure!(!self.accepts.is_empty(), "component binding accepts no contracts");
+        anyhow::ensure!(!self.emits.is_empty(), "component binding emits no contracts");
         self.limits.validate()
     }
-}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComponentSelector {
-    pub id: ComponentId,
-    pub version: Option<ComponentVersion>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StageLimits {
-    pub maximum_memory_bytes: u64,
-    pub maximum_fuel: u64,
-    pub timeout_ms: u64,
-    pub maximum_output_bytes: u64,
-}
-
-impl StageLimits {
-    pub fn validate(&self) -> anyhow::Result<()> {
+    /// The lane binding is the sole authority over what a component may do.
+    /// A descriptor's declared needs may only ever be validated against it,
+    /// never expand it: component id/version must match, declared contracts
+    /// and capabilities must be subsets, and any descriptor default limits
+    /// may only tighten (never loosen) the binding's ceiling.
+    ///
+    /// Returns the effective invocation limits on success.
+    pub fn authorize_descriptor(
+        &self,
+        descriptor: &ComponentDescriptor,
+    ) -> anyhow::Result<InvocationLimits> {
         anyhow::ensure!(
-            self.maximum_memory_bytes > 0,
-            "stage memory limit must be positive"
+            descriptor.component_id == self.component_id,
+            "descriptor component id `{}` does not match lane binding `{}`",
+            descriptor.component_id.as_str(),
+            self.component_id.as_str()
         );
-        anyhow::ensure!(self.maximum_fuel > 0, "stage fuel limit must be positive");
-        anyhow::ensure!(self.timeout_ms > 0, "stage timeout must be positive");
+        if let Some(version) = &self.version {
+            anyhow::ensure!(
+                &descriptor.version == version,
+                "descriptor version `{}` does not match lane binding version `{}`",
+                descriptor.version.as_str(),
+                version.as_str()
+            );
+        }
         anyhow::ensure!(
-            self.maximum_output_bytes > 0,
-            "stage output limit must be positive"
+            descriptor.accepts.is_subset(&self.accepts),
+            "descriptor accepts a contract not permitted by its lane binding"
         );
-        Ok(())
+        anyhow::ensure!(
+            descriptor.emits.is_subset(&self.emits),
+            "descriptor emits a contract not permitted by its lane binding"
+        );
+        anyhow::ensure!(
+            descriptor.required_capabilities.is_subset(&self.capabilities),
+            "descriptor requires a capability not granted by its lane binding"
+        );
+
+        Ok(self.limits.effective(descriptor.default_limits.as_ref()))
     }
 }
 

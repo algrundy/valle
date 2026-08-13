@@ -4792,6 +4792,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vnet"
+version = "0.1.0"
+
+[[package]]
 name = "vworker"
 version = "0.1.0"
 dependencies = [
