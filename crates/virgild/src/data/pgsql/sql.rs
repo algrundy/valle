@@ -82,12 +82,6 @@ INSERT INTO deployment_workers
      input_subject, output_subject, plan_bucket, plan_key, plan_digest, status)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 "#;
-pub const INSERT_DEPLOYMENT_INSTANCE: &str = r#"
-INSERT INTO deployment_instances
-    (deployment_id, worker_id, replica, container_id, container_name, status)
-VALUES ($1,$2,$3,$4,$5,$6)
-"#;
-
 pub const CLAIM_DISPATCH_OUTBOX: &str = r#"
 WITH candidates AS (
     SELECT id FROM dispatch_outbox
@@ -103,7 +97,7 @@ SET claimed_by = $1, claimed_until = now() + interval '30 seconds',
     attempts = attempts + 1
 FROM candidates
 WHERE outbox.id = candidates.id
-RETURNING outbox.id, outbox.subject, outbox.payload, outbox.attempts
+RETURNING 'dispatch'::text AS source, outbox.id, outbox.subject, outbox.payload, outbox.attempts
 "#;
 
 pub const CLAIM_CONTROL_OUTBOX: &str = r#"
@@ -121,7 +115,7 @@ SET claimed_by = $1, claimed_until = now() + interval '30 seconds',
     attempts = attempts + 1
 FROM candidates
 WHERE outbox.id = candidates.id
-RETURNING outbox.id, outbox.subject, outbox.payload, outbox.attempts
+RETURNING 'control'::text AS source, outbox.id, outbox.subject, outbox.payload, outbox.attempts
 "#;
 
 pub const MARK_DISPATCH_PUBLISHED: &str = r#"

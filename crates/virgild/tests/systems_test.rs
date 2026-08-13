@@ -62,4 +62,22 @@ lane compile {
                 && edge.producer == "extract"
                 && edge.consumer == "compile")
     );
+    assert!(graph.edges.iter().any(|edge| {
+        edge.contract == "document.raw"
+            && edge.producer == "input:document.raw"
+            && edge.consumer == "extract"
+    }));
+    assert!(graph.edges.iter().any(|edge| {
+        edge.contract == "fact.stable"
+            && edge.producer == "compile"
+            && edge.consumer == "output:fact.stable"
+    }));
+    assert_eq!(
+        graph
+            .nodes
+            .iter()
+            .filter(|node| node.kind == "lane")
+            .count(),
+        2
+    );
 }

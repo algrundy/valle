@@ -1,11 +1,20 @@
+use sqlx::PgTransaction;
+use uuid::Uuid;
+
+use crate::{
+    data::pgsql::sql,
+    deploy::deploy_config::DeploymentReceipt,
+    proto::{domain::VirlangSubmission, error::ControlPlaneError},
+};
+
 #[derive(Clone, Copy)]
-pub enum DeploymentWorkerStatus {
+enum DeploymentWorkerStatus {
     Planned,
     Retained,
 }
 
 impl DeploymentWorkerStatus {
-    pub const fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Planned => "planned",
             Self::Retained => "retained",
@@ -13,15 +22,97 @@ impl DeploymentWorkerStatus {
     }
 }
 
-pub struct DeploymentWorkerRow<'a> {
-    pub id: &'a str,
-    pub kind: &'a str,
-    pub minimum_replicas: i32,
-    pub maximum_replicas: i32,
-    pub input_subject: Option<&'a str>,
-    pub output_subject: Option<&'a str>,
-    pub plan_bucket: Option<&'a str>,
-    pub plan_key: Option<&'a str>,
-    pub plan_digest: Option<&'a str>,
-    pub status: DeploymentWorkerStatus,
+struct DeploymentWorkerRow<'a> {
+    id: &'a str,
+    kind: &'a str,
+    minimum_replicas: i32,
+    maximum_replicas: i32,
+    input_subject: Option<&'a str>,
+    output_subject: Option<&'a str>,
+    plan_bucket: Option<&'a str>,
+    plan_key: Option<&'a str>,
+    plan_digest: Option<&'a str>,
+    status: DeploymentWorkerStatus,
+}
+
+pub async fn insert_system_deployment(
+    transaction: &mut PgTransaction<'_>,
+    submission: &VirlangSubmission,
+    digest: &str,
+    receipt: &DeploymentReceipt,
+) -> Result<(), ControlPlaneError> {
+    sqlx::query(sql::INSERT_SYSTEM_DEPLOYMENT)
+        .bind(receipt.deployment_id)
+        .bind(digest)
+        .bind(submission.tenant_id.as_deref().unwrap_or("system"))
+        .execute(&mut **transaction)
+        .await?;
+
+    for worker in &receipt.workers {
+        insert_worker(
+            transaction,
+            receipt.deployment_id,
+            digest,
+            DeploymentWorkerRow {
+                id: &worker.worker_id,
+                kind: &worker.worker_kind,
+                minimum_replicas: worker.minimum_replicas as i32,
+                maximum_replicas: worker.maximum_replicas as i32,
+                input_subject: Some(&worker.input_subject),
+                output_subject: Some(&worker.output_subject),
+                plan_bucket: Some(&worker.plan_bucket),
+                plan_key: Some(&worker.plan_key),
+                plan_digest: Some(&worker.plan_digest),
+                status: DeploymentWorkerStatus::Planned,
+            },
+        )
+        .await?;
+    }
+
+    for role in &receipt.retained_roles {
+        insert_worker(
+            transaction,
+            receipt.deployment_id,
+            digest,
+            DeploymentWorkerRow {
+                id: &role.id,
+                kind: &role.kind,
+                minimum_replicas: role.minimum_replicas as i32,
+                maximum_replicas: role.maximum_replicas as i32,
+                input_subject: None,
+                output_subject: None,
+                plan_bucket: None,
+                plan_key: None,
+                plan_digest: None,
+                status: DeploymentWorkerStatus::Retained,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn insert_worker(
+    transaction: &mut PgTransaction<'_>,
+    deployment_id: Uuid,
+    digest: &str,
+    worker: DeploymentWorkerRow<'_>,
+) -> Result<(), ControlPlaneError> {
+    sqlx::query(sql::INSERT_DEPLOYMENT_WORKER)
+        .bind(deployment_id)
+        .bind(digest)
+        .bind(worker.id)
+        .bind(worker.kind)
+        .bind(worker.minimum_replicas)
+        .bind(worker.maximum_replicas)
+        .bind(0_i32)
+        .bind(worker.input_subject)
+        .bind(worker.output_subject)
+        .bind(worker.plan_bucket)
+        .bind(worker.plan_key)
+        .bind(worker.plan_digest)
+        .bind(worker.status.as_str())
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
 }

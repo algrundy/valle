@@ -1,19 +1,23 @@
+use std::sync::Arc;
+
 use object_store::{
     ObjectStore, PutMode, PutOptions, PutPayload, aws::AmazonS3Builder, path::Path,
 };
 use uuid::Uuid;
-use virlang::{DeclarationKind as Kind, VirlangManifest};
+use virlang::VirlangManifest;
 
 use crate::deploy::{
-    aux::{components, lane_plan, subsystem},
-    container::{ContainerSpec, RetainedRole},
-    deploy_config::{DeployedWorker, DeploymentConfig, DeploymentIntent, DeploymentReceipt},
+    container::ContainerSpec,
+    deploy_config::{DeploymentConfig, DeploymentIntent, DeploymentReceipt},
+    lane::CompiledLane,
+    manifest::ManifestIndex,
 };
 
 pub struct Deployer {
     config: DeploymentConfig,
-    plans: Box<dyn ObjectStore>,
+    plans: Arc<dyn ObjectStore>,
 }
+
 impl Deployer {
     pub fn new(config: DeploymentConfig) -> anyhow::Result<Self> {
         let plans = AmazonS3Builder::new()
@@ -25,10 +29,12 @@ impl Deployer {
             .with_allow_http(config.minio_allow_http)
             .with_virtual_hosted_style_request(false)
             .build()?;
-        Ok(Self {
-            config,
-            plans: Box::new(plans),
-        })
+        Ok(Self::with_store(config, Arc::new(plans)))
+    }
+
+    /// Dependency-injection seam for deterministic tests and alternate stores.
+    pub fn with_store(config: DeploymentConfig, plans: Arc<dyn ObjectStore>) -> Self {
+        Self { config, plans }
     }
 
     pub async fn deploy(
@@ -36,126 +42,100 @@ impl Deployer {
         manifest_digest: &str,
         manifest: &VirlangManifest,
     ) -> anyhow::Result<DeploymentReceipt> {
-        let deployment_id = Uuid::now_v7();
-        let subsystem = subsystem(manifest)?;
-        let components = components(manifest);
-        let mut workers = Vec::new();
-        let mut retained_roles = Vec::new();
-        let mut worker_plan_keys = Vec::new();
-        for declaration in &manifest.declarations {
-            match declaration.kind {
-                Kind::Lane => {
-                    let lane = declaration;
-                    let input_subject = format!("virgil.systems.{}.{}.jobs", subsystem.id, lane.id);
-                    let output_subject =
-                        format!("virgil.systems.{}.{}.results", subsystem.id, lane.id);
-                    let plan = lane_plan(
-                        &subsystem.id,
-                        subsystem
-                            .text("scope")
-                            .ok_or_else(|| anyhow::anyhow!("subsystem has no scope"))?,
-                        lane,
-                        &components,
-                        &input_subject,
-                        &output_subject,
-                    )?;
-                    let bytes = serde_json::to_vec(&plan)?;
-                    let plan_digest = blake3::hash(&bytes).to_hex().to_string();
-                    let plan_key = format!(
-                        "deployments/{}/{}/{}.json",
-                        subsystem.id, lane.id, plan_digest
-                    );
-                    self.publish_plan(&plan_key, &bytes).await?;
-                    worker_plan_keys.push(plan_key.clone());
-                    workers.push(DeployedWorker {
-                        worker_id: lane.id.clone(),
-                        worker_kind: "lane".into(),
-                        minimum_replicas: lane
-                            .number("minimum_replicas")
-                            .ok_or_else(|| anyhow::anyhow!("lane has no minimum_replicas"))?,
-                        maximum_replicas: lane
-                            .number("maximum_replicas")
-                            .ok_or_else(|| anyhow::anyhow!("lane has no maximum_replicas"))?,
-                        desired_replicas: lane
-                            .number("minimum_replicas")
-                            .ok_or_else(|| anyhow::anyhow!("lane has no minimum_replicas"))?,
-                        input_subject,
-                        output_subject,
-                        plan_bucket: self.config.plan_bucket.clone(),
-                        plan_key,
-                        plan_digest,
-                        // Runtime instances are observed and reported by the external agent.
-                        instances: Vec::new(),
-                    });
-                }
-                Kind::Authority => retained_roles.push(RetainedRole {
-                    id: declaration.id.clone(),
-                    kind: "authority".into(),
-                    minimum_replicas: 1,
-                    maximum_replicas: declaration
-                        .number("partitions")
-                        .ok_or_else(|| anyhow::anyhow!("authority has no partitions"))?,
-                }),
-                Kind::Projector => retained_roles.push(RetainedRole {
-                    id: declaration.id.clone(),
-                    kind: "projector".into(),
-                    minimum_replicas: 1,
-                    maximum_replicas: declaration
-                        .number("partitions")
-                        .ok_or_else(|| anyhow::anyhow!("projector has no partitions"))?,
-                }),
-                _ => {}
-            }
+        let bundle =
+            DeploymentBundle::compile(Uuid::now_v7(), manifest_digest, manifest, &self.config)?;
+
+        for object in &bundle.objects {
+            publish_immutable(self.plans.as_ref(), object).await?;
         }
-        anyhow::ensure!(!workers.is_empty(), "manifest contains no deployable lanes");
+        let intent = StoredObject::intent(&bundle.receipt.intent)?;
+        publish_immutable(self.plans.as_ref(), &intent).await?;
+        Ok(bundle.receipt)
+    }
+}
+
+/// Pure result of lowering one manifest. Side effects happen only after this
+/// value has been constructed successfully.
+pub struct DeploymentBundle {
+    pub receipt: DeploymentReceipt,
+    objects: Vec<StoredObject>,
+}
+
+impl DeploymentBundle {
+    pub fn compile(
+        deployment_id: Uuid,
+        manifest_digest: &str,
+        manifest: &VirlangManifest,
+        config: &DeploymentConfig,
+    ) -> anyhow::Result<Self> {
+        let index = ManifestIndex::new(manifest)?;
+        let lanes = index
+            .lanes()
+            .map(|lane| CompiledLane::compile(&index, lane, &config.plan_bucket))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+
+        let workers = lanes
+            .iter()
+            .map(|lane| lane.worker.clone())
+            .collect::<Vec<_>>();
         let intent = DeploymentIntent {
             schema_version: 1,
             deployment_id,
-            manifest_digest: manifest_digest.to_owned(),
-            container: ContainerSpec::dummy(
-                &subsystem.id,
-                &self.config.worker_image,
-                worker_plan_keys,
-            ),
+            subsystem_id: index.subsystem_id().into(),
+            manifest_digest: manifest_digest.into(),
+            container: ContainerSpec::vworker(&config.worker_image),
             workers: workers.clone(),
         };
-        self.publish_intent(&intent).await?;
-        Ok(DeploymentReceipt {
+        let receipt = DeploymentReceipt {
             deployment_id,
             intent,
             workers,
-            retained_roles,
-        })
+            retained_roles: index.retained_roles().to_vec(),
+        };
+        let objects = lanes
+            .into_iter()
+            .map(|lane| StoredObject {
+                key: lane.worker.plan_key,
+                bytes: lane.bytes,
+            })
+            .collect();
+        Ok(Self { receipt, objects })
     }
 
-    async fn publish_plan(&self, key: &str, bytes: &[u8]) -> anyhow::Result<()> {
-        let result = self
-            .plans
-            .put_opts(
-                &Path::parse(key)?,
-                PutPayload::from(bytes.to_vec()),
-                PutOptions {
-                    mode: PutMode::Create,
-                    ..Default::default()
-                },
-            )
-            .await;
-        match result {
-            Ok(_) | Err(object_store::Error::AlreadyExists { .. }) => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+    pub fn plan_count(&self) -> usize {
+        self.objects.len()
     }
+}
 
-    async fn publish_intent(&self, intent: &DeploymentIntent) -> anyhow::Result<()> {
+struct StoredObject {
+    key: String,
+    bytes: Vec<u8>,
+}
+
+impl StoredObject {
+    fn intent(intent: &DeploymentIntent) -> anyhow::Result<Self> {
         let bytes = serde_json::to_vec(intent)?;
         let digest = blake3::hash(&bytes).to_hex().to_string();
-        self.publish_plan(
-            &format!(
-                "deployment-intents/{}/{}.json",
-                intent.deployment_id, digest
-            ),
-            &bytes,
+        Ok(Self {
+            key: format!("deployment-intents/{}/{digest}.json", intent.deployment_id),
+            bytes,
+        })
+    }
+}
+
+async fn publish_immutable(store: &dyn ObjectStore, object: &StoredObject) -> anyhow::Result<()> {
+    let result = store
+        .put_opts(
+            &Path::parse(&object.key)?,
+            PutPayload::from(object.bytes.clone()),
+            PutOptions {
+                mode: PutMode::Create,
+                ..Default::default()
+            },
         )
-        .await
+        .await;
+    match result {
+        Ok(_) | Err(object_store::Error::AlreadyExists { .. }) => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }

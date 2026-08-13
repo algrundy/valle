@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::deploy::{aux::safe_name, deploy_config::DeploymentReceipt};
+use crate::deploy::{deploy_config::DeploymentReceipt, names::resource_name};
 
 #[derive(Debug, Clone)]
 pub struct KubernetesConfig {
@@ -9,6 +9,7 @@ pub struct KubernetesConfig {
     pub minio_endpoint: String,
     pub minio_region: String,
     pub minio_allow_http: bool,
+    pub nats_url: String,
 }
 
 /// Produces a Kubernetes `List` accepted by `kubectl apply -f -` and K3s.
@@ -21,11 +22,15 @@ pub fn render(receipt: &DeploymentReceipt, config: &KubernetesConfig) -> Value {
         .workers
         .iter()
         .map(|worker| {
-            let name = safe_name(&format!("virgil-{}", worker.worker_id));
+            let name = resource_name(&format!(
+                "virgil-{}-{}",
+                receipt.intent.subsystem_id, worker.worker_id
+            ));
             let labels = json!({
                 "app.kubernetes.io/name": "vworker",
                 "app.kubernetes.io/instance": name,
                 "virgil.dev/deployment-id": deployment_id,
+                "virgil.dev/subsystem-id": receipt.intent.subsystem_id,
                 "virgil.dev/worker-id": worker.worker_id,
             });
             json!({
@@ -51,7 +56,7 @@ pub fn render(receipt: &DeploymentReceipt, config: &KubernetesConfig) -> Value {
                                 "name": "vworker",
                                 "image": receipt.intent.container.image,
                                 "imagePullPolicy": "IfNotPresent",
-                                "args": ["run"],
+                                "args": receipt.intent.container.args,
                                 "env": [
                                     env("VWORKER_PLAN_BUCKET", &worker.plan_bucket),
                                     env("VWORKER_PLAN_KEY", &worker.plan_key),
@@ -59,6 +64,7 @@ pub fn render(receipt: &DeploymentReceipt, config: &KubernetesConfig) -> Value {
                                     env("MINIO_ENDPOINT", &config.minio_endpoint),
                                     env("MINIO_REGION", &config.minio_region),
                                     env("MINIO_ALLOW_HTTP", &config.minio_allow_http.to_string()),
+                                    env("NATS_URL", &config.nats_url),
                                     secret_env("MINIO_ACCESS_KEY", &config.minio_secret, "access-key"),
                                     secret_env("MINIO_SECRET_KEY", &config.minio_secret, "secret-key"),
                                 ],

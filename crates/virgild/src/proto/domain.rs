@@ -44,10 +44,30 @@ pub struct ScheduleRequest {
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct OutboxMessage {
+    #[sqlx(try_from = "String")]
+    pub source: OutboxSource,
     pub id: Uuid,
     pub subject: String,
     pub payload: serde_json::Value,
     pub attempts: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutboxSource {
+    Dispatch,
+    Control,
+}
+
+impl TryFrom<String> for OutboxSource {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "dispatch" => Ok(Self::Dispatch),
+            "control" => Ok(Self::Control),
+            _ => Err(format!("unknown outbox source `{value}`")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]

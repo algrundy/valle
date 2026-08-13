@@ -53,10 +53,10 @@ impl OutboxRelay {
             }
             .await;
             match result {
-                Ok(()) => self.repository.mark_published(message.id).await?,
+                Ok(()) => self.repository.mark_published(&message).await?,
                 Err(error) => {
                     self.repository
-                        .release_claim(message.id, &error.to_string())
+                        .release_claim(&message, &error.to_string())
                         .await?
                 }
             }

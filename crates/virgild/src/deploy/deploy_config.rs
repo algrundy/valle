@@ -1,10 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::deploy::{
-    aux::{boolean, optional, required},
-    container::{ContainerSpec, RetainedRole},
-};
+use crate::deploy::container::{ContainerSpec, RetainedRole};
 
 #[derive(Debug, Clone)]
 pub struct DeploymentConfig {
@@ -15,7 +12,6 @@ pub struct DeploymentConfig {
     pub minio_access_key: String,
     pub minio_secret_key: String,
     pub minio_allow_http: bool,
-    pub nats_url: String,
 }
 
 impl DeploymentConfig {
@@ -28,7 +24,6 @@ impl DeploymentConfig {
             minio_access_key: required("MINIO_ACCESS_KEY")?,
             minio_secret_key: required("MINIO_SECRET_KEY")?,
             minio_allow_http: boolean("MINIO_ALLOW_HTTP", false)?,
-            nats_url: optional("NATS_URL", "nats://127.0.0.1:4222"),
         })
     }
 }
@@ -54,24 +49,34 @@ pub struct DeployedWorker {
     pub plan_bucket: String,
     pub plan_key: String,
     pub plan_digest: String,
-    pub instances: Vec<DeployedInstance>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeployedInstance {
-    pub replica: u32,
-    pub container_id: String,
-    pub container_name: String,
-    pub status: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeploymentIntent {
     pub schema_version: u32,
     pub deployment_id: Uuid,
+    pub subsystem_id: String,
     pub manifest_digest: String,
-    /// Exactly one container is emitted for the Virlang subsystem.
+    /// Generic runtime template applied to each lane workload.
     pub container: ContainerSpec,
     /// Complete inputs for a privileged deployment agent to render workloads.
     pub workers: Vec<DeployedWorker>,
+}
+
+fn required(name: &str) -> anyhow::Result<String> {
+    let value = std::env::var(name).map_err(|_| anyhow::anyhow!("{name} is required"))?;
+    anyhow::ensure!(!value.trim().is_empty(), "{name} cannot be empty");
+    Ok(value)
+}
+
+fn optional(name: &str, default: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| default.into())
+}
+
+fn boolean(name: &str, default: bool) -> anyhow::Result<bool> {
+    match std::env::var(name) {
+        Ok(value) => Ok(value.parse()?),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(error.into()),
+    }
 }

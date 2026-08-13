@@ -1,11 +1,10 @@
 use uuid::Uuid;
 use virgild::deploy::{
-    aux::{components, lane_plan, subsystem},
-    container::{ContainerSpec, RetainedRole},
-    deploy_config::{DeployedWorker, DeploymentIntent, DeploymentReceipt},
+    deploy_config::DeploymentConfig,
+    deployer::DeploymentBundle,
     kubernetes::{KubernetesConfig, render_intent},
 };
-use virlang::{CompileOptions, DeclarationKind as Kind, LanguageProfile};
+use virlang::{CompileOptions, LanguageProfile};
 
 #[test]
 fn virlang_lowers_to_actionable_k3s_deployments() -> anyhow::Result<()> {
@@ -41,54 +40,22 @@ lane extract {
 }
 "#;
     let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
-    let subsystem = subsystem(&manifest)?;
-    let lane = manifest
-        .declarations_of(Kind::Lane)
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("missing lane"))?;
-
-    // This is the pure portion of Deployer::deploy: prove the worker plan that
-    // will be stored in MinIO is valid before producing cluster desired state.
-    let plan = lane_plan(
-        &subsystem.id,
-        subsystem.text("scope").unwrap(),
-        lane,
-        &components(&manifest),
-        "virgil.systems.demo.extract.jobs",
-        "virgil.systems.demo.extract.results",
-    )?;
-    plan.validate()?;
-
     let deployment_id = Uuid::nil();
-    let worker = DeployedWorker {
-        worker_id: lane.id.clone(),
-        worker_kind: "lane".into(),
-        minimum_replicas: 2,
-        maximum_replicas: 6,
-        desired_replicas: 2,
-        input_subject: "virgil.systems.demo.extract.jobs".into(),
-        output_subject: "virgil.systems.demo.extract.results".into(),
-        plan_bucket: "virgil-plans".into(),
-        plan_key: "deployments/demo/extract/abc123.json".into(),
-        plan_digest: "a".repeat(64),
-        instances: vec![],
-    };
-    let receipt = DeploymentReceipt {
+    let bundle = DeploymentBundle::compile(
         deployment_id,
-        intent: DeploymentIntent {
-            schema_version: 1,
-            deployment_id,
-            manifest_digest: manifest.manifest_digest.clone(),
-            container: ContainerSpec::dummy(
-                "demo",
-                "registry.local/vworker:dev",
-                vec![worker.plan_key.clone()],
-            ),
-            workers: vec![worker.clone()],
+        &manifest.manifest_digest,
+        &manifest,
+        &DeploymentConfig {
+            worker_image: "registry.local/vworker:dev".into(),
+            plan_bucket: "virgil-plans".into(),
+            minio_endpoint: "http://unused".into(),
+            minio_region: "us-east-1".into(),
+            minio_access_key: "development".into(),
+            minio_secret_key: "development".into(),
+            minio_allow_http: true,
         },
-        workers: vec![worker],
-        retained_roles: Vec::<RetainedRole>::new(),
-    };
+    )?;
+    let receipt = bundle.receipt;
 
     let resources = render_intent(
         &receipt.intent,
@@ -98,6 +65,7 @@ lane extract {
             minio_endpoint: "http://minio.storage.svc:9000".into(),
             minio_region: "us-east-1".into(),
             minio_allow_http: true,
+            nats_url: "nats://nats.messaging.svc:4222".into(),
         },
     );
 
@@ -106,6 +74,7 @@ lane extract {
     assert_eq!(deployment["apiVersion"], "apps/v1");
     assert_eq!(deployment["kind"], "Deployment");
     assert_eq!(deployment["metadata"]["namespace"], "virgil-tenant-a");
+    assert_eq!(deployment["metadata"]["name"], "virgil-demo-extract");
     assert_eq!(deployment["spec"]["replicas"], 2);
     assert_eq!(
         deployment["spec"]["template"]["spec"]["containers"][0]["image"],
@@ -116,11 +85,17 @@ lane extract {
         .unwrap();
     assert!(env.iter().any(|entry| {
         entry["name"] == "VWORKER_PLAN_KEY"
-            && entry["value"] == "deployments/demo/extract/abc123.json"
+            && entry["value"]
+                .as_str()
+                .unwrap()
+                .starts_with("deployments/demo/extract/")
     }));
     assert!(env.iter().any(|entry| {
         entry["name"] == "MINIO_SECRET_KEY"
             && entry["valueFrom"]["secretKeyRef"]["name"] == "virgil-minio"
+    }));
+    assert!(env.iter().any(|entry| {
+        entry["name"] == "NATS_URL" && entry["value"] == "nats://nats.messaging.svc:4222"
     }));
     Ok(())
 }

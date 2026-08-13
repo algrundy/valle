@@ -1,32 +1,104 @@
-use crate::data::pgsql::sql;
+use uuid::Uuid;
 
-#[derive(Clone, Copy)]
-pub enum Outbox {
-    Dispatch,
-    Control,
-}
+use crate::{
+    data::pgsql::{postgres::PostgresRepository, sql},
+    proto::{
+        domain::{OutboxMessage, OutboxSource},
+        error::ControlPlaneError,
+    },
+};
 
-impl Outbox {
-    pub const ALL: [Self; 2] = [Self::Dispatch, Self::Control];
+impl OutboxSource {
+    const ALL: [Self; 2] = [Self::Dispatch, Self::Control];
 
-    pub const fn claim_sql(self) -> &'static str {
+    const fn claim_sql(self) -> &'static str {
         match self {
             Self::Dispatch => sql::CLAIM_DISPATCH_OUTBOX,
             Self::Control => sql::CLAIM_CONTROL_OUTBOX,
         }
     }
 
-    pub const fn published_sql(self) -> &'static str {
+    const fn published_sql(self) -> &'static str {
         match self {
             Self::Dispatch => sql::MARK_DISPATCH_PUBLISHED,
             Self::Control => sql::MARK_CONTROL_PUBLISHED,
         }
     }
 
-    pub const fn release_sql(self) -> &'static str {
+    const fn release_sql(self) -> &'static str {
         match self {
             Self::Dispatch => sql::RELEASE_DISPATCH_CLAIM,
             Self::Control => sql::RELEASE_CONTROL_CLAIM,
         }
+    }
+}
+
+impl PostgresRepository {
+    pub async fn claim_outbox(
+        &self,
+        worker_id: Uuid,
+        limit: i64,
+    ) -> Result<Vec<OutboxMessage>, ControlPlaneError> {
+        let mut messages = Vec::new();
+        for source in OutboxSource::ALL {
+            let remaining = limit.saturating_sub(messages.len() as i64);
+            if remaining <= 0 {
+                break;
+            }
+            messages.extend(
+                sqlx::query_as(source.claim_sql())
+                    .bind(worker_id)
+                    .bind(remaining)
+                    .fetch_all(&self.pool)
+                    .await?,
+            );
+        }
+        Ok(messages)
+    }
+
+    pub async fn mark_published(&self, message: &OutboxMessage) -> Result<(), ControlPlaneError> {
+        sqlx::query(message.source.published_sql())
+            .bind(message.id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn release_claim(
+        &self,
+        message: &OutboxMessage,
+        error: &str,
+    ) -> Result<(), ControlPlaneError> {
+        sqlx::query(message.source.release_sql())
+            .bind(message.id)
+            .bind(error)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_source_selects_only_its_own_acknowledgement_queries() {
+        assert_eq!(
+            OutboxSource::Dispatch.published_sql(),
+            sql::MARK_DISPATCH_PUBLISHED
+        );
+        assert_eq!(
+            OutboxSource::Control.published_sql(),
+            sql::MARK_CONTROL_PUBLISHED
+        );
+        assert_eq!(
+            OutboxSource::Dispatch.release_sql(),
+            sql::RELEASE_DISPATCH_CLAIM
+        );
+        assert_eq!(
+            OutboxSource::Control.release_sql(),
+            sql::RELEASE_CONTROL_CLAIM
+        );
     }
 }
