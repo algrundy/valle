@@ -3,11 +3,12 @@ use std::sync::Arc;
 use object_store::{
     ObjectStore, PutMode, PutOptions, PutPayload, aws::AmazonS3Builder, path::Path,
 };
-use uuid::Uuid;
-use virgil_core::objects::ObjectRef;
 use virlang::VirlangManifest;
 
-use crate::deploy::deploy_config::{ContainerSpec, DeployedTram, DeploymentConfig, DeploymentPlan};
+use crate::deploy::{
+    deploy_config::{DeploymentConfig, DeploymentPlan},
+    planner,
+};
 
 pub struct Deployer {
     config: DeploymentConfig,
@@ -37,42 +38,16 @@ impl Deployer {
         manifest_digest: &str,
         manifest: &VirlangManifest,
     ) -> anyhow::Result<DeploymentPlan> {
-        let sys = vdeploy::compile(manifest)?;
-        let mut prepared = Vec::with_capacity(sys.trams.len());
-        for tram in sys.trams {
-            let (bytes, digest) = vdeploy::encode_tram(&tram)?;
-            let key = vdeploy::tram_object_key(&tram, &digest);
-            let object = ObjectRef::immutable(
-                "primary",
-                &self.config.plan_bucket,
-                &key,
-                digest,
-                bytes.len() as u64,
-                "application/json",
-            )?;
-            prepared.push((
-                DeployedTram {
-                    desired_replicas: tram.worker.minimum_replicas,
-                    plan: tram,
-                    object,
-                },
-                bytes,
-            ));
+        let deployment = planner::compile(manifest_digest, manifest, &self.config)?;
+        for tram in &deployment.trams {
+            let bytes = serde_json::to_vec(&tram.plan)?;
+            anyhow::ensure!(
+                bytes.len() as u64 == tram.object.size_bytes()
+                    && blake3::hash(&bytes).to_hex().as_str() == tram.object.digest().hex(),
+                "compiled tram object reference does not match its plan"
+            );
+            publish_immutable(self.plans.as_ref(), tram.object.object_key(), &bytes).await?;
         }
-
-        for (tram, bytes) in &prepared {
-            publish_immutable(self.plans.as_ref(), tram.object.object_key(), bytes).await?;
-        }
-
-        let deployment = DeploymentPlan {
-            schema_version: 1,
-            deployment_id: Uuid::now_v7(),
-            subsystem_id: sys.subsystem_id,
-            manifest_digest: manifest_digest.into(),
-            container: ContainerSpec::vworker(&self.config.worker_image),
-            trams: prepared.into_iter().map(|(tram, _)| tram).collect(),
-            services: sys.services,
-        };
         let bytes = serde_json::to_vec(&deployment)?;
         let digest = blake3::hash(&bytes).to_hex().to_string();
         let key = format!(

@@ -21,7 +21,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["serde", "v7"] }
 virgil_core = { package = "core", path = "../core" }
 virlang = { path = "../virlang" }
-vdeploy = { path = "../vdeploy" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["sync"] }

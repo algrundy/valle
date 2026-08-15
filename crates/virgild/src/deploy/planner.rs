@@ -1,13 +1,11 @@
-//! Pure lowering from authored Virlang manifests to deployable subsystem plans.
-
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 use virgil_core::{
     audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
     components::{ComponentId, ComponentVersion, ContractId, HostCapability},
     jobs::InvocationLimits,
-    objects::ContentDigest,
+    objects::{ContentDigest, ObjectRef},
     plans::{
         ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TramPlan,
         TransportPlan, WorkerPlan,
@@ -15,30 +13,23 @@ use virgil_core::{
 };
 use virlang::{ComponentManifest, ComponentType, Scope, VirlangManifest};
 
+use crate::deploy::deploy_config::{
+    ContainerSpec, DeployedTram, DeploymentConfig, DeploymentPlan, ServicePlan,
+};
+
 const MIB: u64 = 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SysPlan {
-    pub schema_version: u32,
-    pub subsystem_id: String,
-    pub subsystem_version: String,
-    pub manifest_digest: String,
-    pub trams: Vec<TramPlan>,
-    pub services: Vec<ServicePlan>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServicePlan {
-    pub id: String,
-    pub component_type: ComponentType,
-    pub minimum_replicas: u32,
-    pub maximum_replicas: u32,
-}
-
-pub fn compile(manifest: &VirlangManifest) -> anyhow::Result<SysPlan> {
+/// Lowers one authored subsystem directly into its final deployment document.
+/// Object references are content-addressed here; publishing them is the
+/// deployer's only remaining responsibility.
+pub fn compile(
+    manifest_digest: &str,
+    manifest: &VirlangManifest,
+    config: &DeploymentConfig,
+) -> anyhow::Result<DeploymentPlan> {
     anyhow::ensure!(
         manifest.subsystems.len() == 1,
-        "a SysPlan requires exactly one subsystem"
+        "a deployment requires exactly one subsystem"
     );
     let subsystem = &manifest.subsystems[0];
     let mut trams = Vec::<TramPlan>::new();
@@ -59,7 +50,7 @@ pub fn compile(manifest: &VirlangManifest) -> anyhow::Result<SysPlan> {
         match component.component_type {
             ComponentType::Worker | ComponentType::Fact => {
                 let tram_id = configured_text(component, "tram").unwrap_or(&component.id);
-                let candidate = tram(subsystem.id.as_str(), subsystem.scope, tram_id, component)?;
+                let candidate = tram(&subsystem.id, subsystem.scope, tram_id, component)?;
                 if let Some(existing) = trams.iter_mut().find(|tram| tram.tram_id == tram_id) {
                     anyhow::ensure!(
                         existing.transport == candidate.transport
@@ -93,30 +84,45 @@ pub fn compile(manifest: &VirlangManifest) -> anyhow::Result<SysPlan> {
     }
     anyhow::ensure!(!trams.is_empty(), "subsystem contains no executable trams");
 
-    Ok(SysPlan {
+    let trams = trams
+        .into_iter()
+        .map(|plan| deployed_tram(plan, &config.plan_bucket))
+        .collect::<Result<_, _>>()?;
+
+    Ok(DeploymentPlan {
         schema_version: 1,
+        deployment_id: Uuid::now_v7(),
         subsystem_id: subsystem.id.clone(),
-        subsystem_version: subsystem.version.clone(),
-        manifest_digest: manifest.manifest_digest.clone(),
+        manifest_digest: manifest_digest.into(),
+        container: ContainerSpec::vworker(&config.worker_image),
         trams,
         services,
     })
 }
 
-pub fn encode_tram(plan: &TramPlan) -> anyhow::Result<(Vec<u8>, ContentDigest)> {
+fn deployed_tram(plan: TramPlan, bucket: &str) -> anyhow::Result<DeployedTram> {
     plan.validate()?;
-    let bytes = serde_json::to_vec(plan)?;
+    let bytes = serde_json::to_vec(&plan)?;
     let digest = ContentDigest::blake3(blake3::hash(&bytes).to_hex().to_string())?;
-    Ok((bytes, digest))
-}
-
-pub fn tram_object_key(plan: &TramPlan, digest: &ContentDigest) -> String {
-    format!(
+    let key = format!(
         "deployments/{}/trams/{}/{}.json",
         plan.subsystem_id,
         plan.tram_id,
         digest.hex()
-    )
+    );
+    let object = ObjectRef::immutable(
+        "primary",
+        bucket,
+        key,
+        digest,
+        bytes.len() as u64,
+        "application/json",
+    )?;
+    Ok(DeployedTram {
+        desired_replicas: plan.worker.minimum_replicas,
+        plan,
+        object,
+    })
 }
 
 fn tram(
