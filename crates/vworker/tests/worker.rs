@@ -1,6 +1,5 @@
 use std::{
-    any::Any,
-    collections::{BTreeSet, HashMap},
+    collections::BTreeSet,
     path::PathBuf,
     sync::{
         Arc,
@@ -14,14 +13,16 @@ use tokio::sync::Mutex;
 use virgil_core::{
     artifacts::{ArtifactResolver, VerifiedArtifact},
     audit::{AuditEvent, AuditEventKind, AuditFailurePolicy, AuditSink, WorkerIdentity},
-    cache::ComponentCache,
-    components::{AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId, HostCapability},
+    components::{
+        AbiVersion, ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId,
+        HostCapability,
+    },
     context::ExecutionContext,
     jobs::{InvocationLimits, Job, TypedObjectRef},
     objects::{ContentDigest, ObjectRef, SignedObjectRef},
-    plans::{ComponentBinding, LanePlan},
+    plans::{ComponentBinding, TramPlan},
     policy::ExecutionAuthorizer,
-    runtime::{CompiledComponent, ComponentEngine, ComponentFailure, ComponentOutput},
+    runtime::{ComponentEngine, ComponentFailure, ComponentOutput, RuntimeComponent},
     transport::{Delivery, FailureDisposition, ResultPublisher, WorkSource},
 };
 use vworker::{Worker, WorkerConfig};
@@ -64,8 +65,11 @@ impl Artifacts {
             "vworker-test-descriptor-{}-{id}.json",
             std::process::id()
         ));
-        std::fs::write(&path, serde_json::to_vec(descriptor).expect("serializable descriptor"))
-            .expect("write descriptor fixture");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(descriptor).expect("serializable descriptor"),
+        )
+        .expect("write descriptor fixture");
         Self {
             descriptor_object,
             descriptor_path: path,
@@ -98,34 +102,6 @@ impl ArtifactResolver for Artifacts {
 
 struct Compiled;
 
-impl CompiledComponent for Compiled {
-    fn estimated_bytes(&self) -> usize {
-        1
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-#[derive(Default)]
-struct Components(Mutex<HashMap<String, Arc<dyn CompiledComponent>>>);
-
-#[async_trait]
-impl ComponentCache for Components {
-    async fn get(&self, digest: &str) -> anyhow::Result<Option<Arc<dyn CompiledComponent>>> {
-        Ok(self.0.lock().await.get(digest).cloned())
-    }
-
-    async fn insert(
-        &self,
-        digest: String,
-        component: Arc<dyn CompiledComponent>,
-    ) -> anyhow::Result<()> {
-        self.0.lock().await.insert(digest, component);
-        Ok(())
-    }
-}
-
 struct Engine;
 
 #[async_trait]
@@ -134,13 +110,13 @@ impl ComponentEngine for Engine {
         &self,
         _descriptor: &ComponentDescriptor,
         _component: &VerifiedArtifact,
-    ) -> anyhow::Result<Arc<dyn CompiledComponent>> {
+    ) -> anyhow::Result<Arc<RuntimeComponent>> {
         Ok(Arc::new(Compiled))
     }
 
     async fn execute(
         &self,
-        _component: Arc<dyn CompiledComponent>,
+        _component: Arc<RuntimeComponent>,
         _inputs: &[VerifiedArtifact],
         _descriptor: &ComponentDescriptor,
         _limits: &InvocationLimits,
@@ -223,6 +199,7 @@ const BINDING_ID: &str = "csv-to-json";
 fn binding() -> anyhow::Result<ComponentBinding> {
     Ok(ComponentBinding {
         id: BINDING_ID.into(),
+        component_type: ComponentType::Worker,
         component_id: ComponentId::declared("virgil.csv-to-json")?,
         version: Some(ComponentVersion::declared("0.1.0")?),
         accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
@@ -237,15 +214,17 @@ fn binding() -> anyhow::Result<ComponentBinding> {
     })
 }
 
-fn lane(bindings: Vec<ComponentBinding>) -> anyhow::Result<Arc<LanePlan>> {
+fn tram(bindings: Vec<ComponentBinding>) -> anyhow::Result<Arc<TramPlan>> {
     use virgil_core::{
         audit::{AuditFailurePolicy as Policy, AuditPlan, AuditSinkPlan},
-        plans::{InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TransportPlan, WorkerPlan},
+        plans::{
+            InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TransportPlan, WorkerPlan,
+        },
     };
-    Ok(Arc::new(LanePlan {
+    Ok(Arc::new(TramPlan {
         schema_version: 2,
         subsystem_id: "csv-transform".into(),
-        lane_id: "extract".into(),
+        tram_id: "extract".into(),
         bindings,
         transport: TransportPlan {
             input: InputTransport::Local,
@@ -309,18 +288,16 @@ fn job(binding_id: &str, descriptor_object: ObjectRef) -> anyhow::Result<Job> {
 
 #[allow(clippy::too_many_arguments)]
 fn worker(
-    lane_plan: Arc<LanePlan>,
+    tram_plan: Arc<TramPlan>,
     artifacts: Arc<Artifacts>,
-    components: Arc<Components>,
     publisher: Arc<Publisher>,
     audit: Arc<AuditRecorder>,
 ) -> anyhow::Result<Worker> {
     Worker::new(
         WorkerConfig::default(),
-        lane_plan,
+        tram_plan,
         Arc::new(NoWork),
         artifacts,
-        components,
         Arc::new(Engine),
         Arc::new(Allow),
         publisher,
@@ -331,18 +308,14 @@ fn worker(
 
 #[tokio::test]
 async fn executes_one_job_and_publishes_typed_output() -> anyhow::Result<()> {
-    let descriptor_object = object(
-        "descriptors/csv-to-json-0.1.0.json",
-        "application/json",
-    )?;
+    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
     let descriptor = descriptor()?;
     let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &descriptor));
     let publisher = Arc::new(Publisher::default());
     let audit = Arc::new(AuditRecorder::default());
     let worker = worker(
-        lane(vec![binding()?])?,
+        tram(vec![binding()?])?,
         artifacts,
-        Arc::new(Components::default()),
         publisher.clone(),
         audit.clone(),
     )?;
@@ -367,22 +340,21 @@ async fn executes_one_job_and_publishes_typed_output() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn second_execution_of_the_same_artifact_reports_a_component_cache_hit() -> anyhow::Result<()> {
-    let descriptor_object = object(
-        "descriptors/csv-to-json-0.1.0.json",
-        "application/json",
-    )?;
+async fn second_execution_of_the_same_artifact_reports_a_component_cache_hit() -> anyhow::Result<()>
+{
+    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
     let descriptor = descriptor()?;
     let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &descriptor));
     let audit = Arc::new(AuditRecorder::default());
     let worker = worker(
-        lane(vec![binding()?])?,
+        tram(vec![binding()?])?,
         artifacts,
-        Arc::new(Components::default()),
         Arc::new(Publisher::default()),
         audit.clone(),
     )?;
-    worker.process(&job(BINDING_ID, descriptor_object.clone())?).await?;
+    worker
+        .process(&job(BINDING_ID, descriptor_object.clone())?)
+        .await?;
     worker.process(&job(BINDING_ID, descriptor_object)?).await?;
     let events = audit.events.lock().await;
     assert!(
@@ -395,16 +367,12 @@ async fn second_execution_of_the_same_artifact_reports_a_component_cache_hit() -
 
 #[tokio::test]
 async fn required_audit_failure_stops_processing() -> anyhow::Result<()> {
-    let descriptor_object = object(
-        "descriptors/csv-to-json-0.1.0.json",
-        "application/json",
-    )?;
+    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
     let descriptor = descriptor()?;
     let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &descriptor));
     let worker = worker(
-        lane(vec![binding()?])?,
+        tram(vec![binding()?])?,
         artifacts,
-        Arc::new(Components::default()),
         Arc::new(Publisher::default()),
         Arc::new(AuditRecorder {
             events: Mutex::new(Vec::new()),
@@ -422,10 +390,7 @@ async fn required_audit_failure_stops_processing() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn best_effort_audit_failure_does_not_stop_processing() -> anyhow::Result<()> {
-    let descriptor_object = object(
-        "descriptors/csv-to-json-0.1.0.json",
-        "application/json",
-    )?;
+    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
     let descriptor = descriptor()?;
     let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &descriptor));
     let publisher = Arc::new(Publisher::default());
@@ -434,10 +399,9 @@ async fn best_effort_audit_failure_does_not_stop_processing() -> anyhow::Result<
             dead_letter_after_attempt: 3,
             audit_failure_policy: AuditFailurePolicy::BestEffort,
         },
-        lane(vec![binding()?])?,
+        tram(vec![binding()?])?,
         Arc::new(NoWork),
         artifacts,
-        Arc::new(Components::default()),
         Arc::new(Engine),
         Arc::new(Allow),
         publisher.clone(),
@@ -454,16 +418,12 @@ async fn best_effort_audit_failure_does_not_stop_processing() -> anyhow::Result<
 
 #[tokio::test]
 async fn unknown_binding_id_is_rejected() -> anyhow::Result<()> {
-    let descriptor_object = object(
-        "descriptors/csv-to-json-0.1.0.json",
-        "application/json",
-    )?;
+    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
     let descriptor = descriptor()?;
     let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &descriptor));
     let worker = worker(
-        lane(vec![binding()?])?,
+        tram(vec![binding()?])?,
         artifacts,
-        Arc::new(Components::default()),
         Arc::new(Publisher::default()),
         Arc::new(AuditRecorder::default()),
     )?;
@@ -477,17 +437,13 @@ async fn unknown_binding_id_is_rejected() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn descriptor_with_wrong_component_id_is_rejected() -> anyhow::Result<()> {
-    let descriptor_object = object(
-        "descriptors/csv-to-json-0.1.0.json",
-        "application/json",
-    )?;
+    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
     let mut descriptor = descriptor()?;
     descriptor.component_id = ComponentId::declared("virgil.something-else")?;
     let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &descriptor));
     let worker = worker(
-        lane(vec![binding()?])?,
+        tram(vec![binding()?])?,
         artifacts,
-        Arc::new(Components::default()),
         Arc::new(Publisher::default()),
         Arc::new(AuditRecorder::default()),
     )?;
@@ -495,23 +451,19 @@ async fn descriptor_with_wrong_component_id_is_rejected() -> anyhow::Result<()> 
         .process(&job(BINDING_ID, descriptor_object)?)
         .await
         .expect_err("mismatched component id must be rejected");
-    assert!(error.to_string().contains("does not match lane binding"));
+    assert!(error.to_string().contains("does not match tram binding"));
     Ok(())
 }
 
 #[tokio::test]
 async fn descriptor_with_wrong_version_is_rejected() -> anyhow::Result<()> {
-    let descriptor_object = object(
-        "descriptors/csv-to-json-0.1.0.json",
-        "application/json",
-    )?;
+    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
     let mut descriptor = descriptor()?;
     descriptor.version = ComponentVersion::declared("9.9.9")?;
     let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &descriptor));
     let worker = worker(
-        lane(vec![binding()?])?,
+        tram(vec![binding()?])?,
         artifacts,
-        Arc::new(Components::default()),
         Arc::new(Publisher::default()),
         Arc::new(AuditRecorder::default()),
     )?;
@@ -519,24 +471,20 @@ async fn descriptor_with_wrong_version_is_rejected() -> anyhow::Result<()> {
         .process(&job(BINDING_ID, descriptor_object)?)
         .await
         .expect_err("mismatched component version must be rejected");
-    assert!(error.to_string().contains("does not match lane binding"));
+    assert!(error.to_string().contains("does not match tram binding"));
     Ok(())
 }
 
 #[tokio::test]
 async fn descriptor_capabilities_exceeding_the_binding_grant_are_rejected() -> anyhow::Result<()> {
-    let descriptor_object = object(
-        "descriptors/csv-to-json-0.1.0.json",
-        "application/json",
-    )?;
+    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
     let mut descriptor = descriptor()?;
     descriptor.required_capabilities = BTreeSet::from([HostCapability::HttpApprovedSource]);
     let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &descriptor));
     // The binding grants no capabilities at all.
     let worker = worker(
-        lane(vec![binding()?])?,
+        tram(vec![binding()?])?,
         artifacts,
-        Arc::new(Components::default()),
         Arc::new(Publisher::default()),
         Arc::new(AuditRecorder::default()),
     )?;
@@ -550,19 +498,15 @@ async fn descriptor_capabilities_exceeding_the_binding_grant_are_rejected() -> a
 
 #[tokio::test]
 async fn descriptor_contracts_exceeding_the_binding_contracts_are_rejected() -> anyhow::Result<()> {
-    let descriptor_object = object(
-        "descriptors/csv-to-json-0.1.0.json",
-        "application/json",
-    )?;
+    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
     let mut descriptor = descriptor()?;
     descriptor
         .emits
         .insert(ContractId::declared("records.csv.extra")?);
     let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &descriptor));
     let worker = worker(
-        lane(vec![binding()?])?,
+        tram(vec![binding()?])?,
         artifacts,
-        Arc::new(Components::default()),
         Arc::new(Publisher::default()),
         Arc::new(AuditRecorder::default()),
     )?;
@@ -576,10 +520,7 @@ async fn descriptor_contracts_exceeding_the_binding_contracts_are_rejected() -> 
 
 #[tokio::test]
 async fn input_contract_not_accepted_by_the_descriptor_is_rejected() -> anyhow::Result<()> {
-    let descriptor_object = object(
-        "descriptors/csv-to-json-0.1.0.json",
-        "application/json",
-    )?;
+    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
     let mut binding = binding()?;
     // Widen the binding so only the descriptor is the limiting factor.
     binding
@@ -588,9 +529,8 @@ async fn input_contract_not_accepted_by_the_descriptor_is_rejected() -> anyhow::
     let descriptor = descriptor()?;
     let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &descriptor));
     let worker = worker(
-        lane(vec![binding])?,
+        tram(vec![binding])?,
         artifacts,
-        Arc::new(Components::default()),
         Arc::new(Publisher::default()),
         Arc::new(AuditRecorder::default()),
     )?;

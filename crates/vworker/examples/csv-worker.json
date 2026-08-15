@@ -1,10 +1,11 @@
 {
   "schema_version": 2,
   "subsystem_id": "csv-transform",
-  "lane_id": "extract",
+  "tram_id": "extract",
   "bindings": [
     {
       "id": "csv-to-json",
+      "component_type": "worker",
       "component_id": "virgil.csv-to-json",
       "version": "0.1.0",
       "accepts": ["document.csv"],

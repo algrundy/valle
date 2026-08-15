@@ -33,12 +33,6 @@ impl CompileError {
     }
 }
 
-impl SourceLocation {
-    pub(crate) fn at(source: &str, offset: usize) -> Self {
-        CompileError::new("", source, offset).location
-    }
-}
-
 impl fmt::Display for CompileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(

@@ -40,10 +40,16 @@ WHERE id = $1 AND status = 'compiling'
 
 pub const INSERT_MANIFEST: &str = r#"
 INSERT INTO system_manifests
-    (digest, subsystem_id, source_digest, source_size,
+    (digest, source_digest, source_size,
      manifest_size, manifest, manifest_bytes)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (digest) DO NOTHING
+"#;
+
+pub const INSERT_MANIFEST_SUBSYSTEM: &str = r#"
+INSERT INTO system_manifest_subsystems (manifest_digest, subsystem_id, ordinal)
+VALUES ($1, $2, $3)
+ON CONFLICT (manifest_digest, subsystem_id) DO NOTHING
 "#;
 
 pub const INSERT_NODE: &str = r#"
@@ -54,15 +60,15 @@ ON CONFLICT DO NOTHING
 "#;
 
 pub const INSERT_EDGE: &str = r#"
-INSERT INTO system_edges (manifest_digest, contract, producer, consumer)
-VALUES ($1, $2, $3, $4)
+INSERT INTO system_edges (manifest_digest, subsystem_id, contract, producer, consumer)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT DO NOTHING
 "#;
 
 pub const INSERT_RESOURCE_OWNER: &str = r#"
 INSERT INTO system_resource_owners
-    (manifest_digest, resource, owner_id, owner_kind)
-VALUES ($1, $2, $3, $4)
+    (manifest_digest, subsystem_id, resource, owner_id, owner_kind)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT DO NOTHING
 "#;
 
@@ -71,9 +77,10 @@ pub const ACTIVATE_MANIFEST: &str =
 pub const FAIL_MANIFEST_DEPLOYMENT: &str =
     "UPDATE system_manifests SET status='deployment_failed' WHERE digest=$1 AND status='staged'";
 pub const INSERT_SYSTEM_DEPLOYMENT: &str = r#"
-INSERT INTO system_deployments (id, manifest_digest, tenant_id, target_cohort, status)
+INSERT INTO system_deployments
+    (id, manifest_digest, subsystem_id, tenant_id, target_cohort, status)
 -- Virgild emits an intent; only an external runtime agent may make it active.
-VALUES ($1, $2, $3, 'default', 'planned')
+VALUES ($1, $2, $3, $4, 'default', 'planned')
 "#;
 pub const INSERT_DEPLOYMENT_WORKER: &str = r#"
 INSERT INTO deployment_workers
@@ -166,11 +173,11 @@ pub const INSERT_JOB: &str =
 pub const INSERT_DISPATCH: &str =
     "INSERT INTO dispatch_outbox (id,job_id,subject,payload) VALUES ($1,$2,$3,$4)";
 
-pub const UPSERT_ACTIVE_LANE_PLAN: &str = r#"
-INSERT INTO active_lane_plans (subsystem_id, lane_id, plan_digest, plan, activated_at)
+pub const UPSERT_ACTIVE_COMPONENT_PLAN: &str = r#"
+INSERT INTO active_component_plans (subsystem_id, component_id, plan_digest, plan, activated_at)
 VALUES ($1, $2, $3, $4, now())
-ON CONFLICT (subsystem_id, lane_id) DO UPDATE
+ON CONFLICT (subsystem_id, component_id) DO UPDATE
 SET plan_digest = EXCLUDED.plan_digest, plan = EXCLUDED.plan, activated_at = now()
 "#;
-pub const SELECT_ACTIVE_LANE_PLAN: &str =
-    "SELECT plan FROM active_lane_plans WHERE subsystem_id = $1 AND lane_id = $2";
+pub const SELECT_ACTIVE_COMPONENT_PLAN: &str =
+    "SELECT plan FROM active_component_plans WHERE subsystem_id = $1 AND component_id = $2";

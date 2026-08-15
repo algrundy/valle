@@ -3,14 +3,11 @@ use std::sync::Arc;
 use object_store::{
     ObjectStore, PutMode, PutOptions, PutPayload, aws::AmazonS3Builder, path::Path,
 };
-use uuid::Uuid;
 use virlang::VirlangManifest;
 
 use crate::deploy::{
-    container::ContainerSpec,
-    deploy_config::{ActiveLanePlan, DeploymentConfig, DeploymentIntent, DeploymentReceipt},
-    lane::CompiledLane,
-    manifest::ManifestIndex,
+    deploy_config::{DeploymentConfig, DeploymentPlan},
+    planner,
 };
 
 pub struct Deployer {
@@ -32,7 +29,6 @@ impl Deployer {
         Ok(Self::with_store(config, Arc::new(plans)))
     }
 
-    /// Dependency-injection seam for deterministic tests and alternate stores.
     pub fn with_store(config: DeploymentConfig, plans: Arc<dyn ObjectStore>) -> Self {
         Self { config, plans }
     }
@@ -41,101 +37,36 @@ impl Deployer {
         &self,
         manifest_digest: &str,
         manifest: &VirlangManifest,
-    ) -> anyhow::Result<DeploymentReceipt> {
-        let bundle =
-            DeploymentBundle::compile(Uuid::now_v7(), manifest_digest, manifest, &self.config)?;
+    ) -> anyhow::Result<Vec<DeploymentPlan>> {
+        let deployments = planner::compile(manifest_digest, manifest, &self.config)?;
 
-        for object in &bundle.objects {
-            publish_immutable(self.plans.as_ref(), object).await?;
+        for deployment in &deployments {
+            for tram in &deployment.trams {
+                let bytes = serde_json::to_vec(&tram.plan)?;
+                anyhow::ensure!(
+                    bytes.len() as u64 == tram.object.size_bytes()
+                        && blake3::hash(&bytes).to_hex().as_str() == tram.object.digest().hex(),
+                    "compiled tram object reference does not match its plan"
+                );
+                publish_immutable(self.plans.as_ref(), tram.object.object_key(), &bytes).await?;
+            }
+            let bytes = serde_json::to_vec(&deployment)?;
+            let digest = blake3::hash(&bytes).to_hex().to_string();
+            let key = format!(
+                "deployment-plans/{}/{digest}.json",
+                deployment.deployment_id
+            );
+            publish_immutable(self.plans.as_ref(), &key, &bytes).await?;
         }
-        let intent = StoredObject::intent(&bundle.receipt.intent)?;
-        publish_immutable(self.plans.as_ref(), &intent).await?;
-        Ok(bundle.receipt)
+        Ok(deployments)
     }
 }
 
-/// Pure result of lowering one manifest. Side effects happen only after this
-/// value has been constructed successfully.
-pub struct DeploymentBundle {
-    pub receipt: DeploymentReceipt,
-    objects: Vec<StoredObject>,
-}
-
-impl DeploymentBundle {
-    pub fn compile(
-        deployment_id: Uuid,
-        manifest_digest: &str,
-        manifest: &VirlangManifest,
-        config: &DeploymentConfig,
-    ) -> anyhow::Result<Self> {
-        let index = ManifestIndex::new(manifest)?;
-        let lanes = index
-            .lanes()
-            .map(|lane| CompiledLane::compile(&index, lane, &config.plan_bucket))
-            .collect::<anyhow::Result<Vec<_>>>()?;
-
-        let workers = lanes
-            .iter()
-            .map(|lane| lane.worker.clone())
-            .collect::<Vec<_>>();
-        let lane_plans = lanes
-            .iter()
-            .map(|lane| ActiveLanePlan {
-                plan: lane.plan.clone(),
-                plan_digest: lane.worker.plan_digest.clone(),
-            })
-            .collect::<Vec<_>>();
-        let intent = DeploymentIntent {
-            schema_version: 1,
-            deployment_id,
-            subsystem_id: index.subsystem_id().into(),
-            manifest_digest: manifest_digest.into(),
-            container: ContainerSpec::vworker(&config.worker_image),
-            workers: workers.clone(),
-        };
-        let receipt = DeploymentReceipt {
-            deployment_id,
-            intent,
-            workers,
-            retained_roles: index.retained_roles().to_vec(),
-            lane_plans,
-        };
-        let objects = lanes
-            .into_iter()
-            .map(|lane| StoredObject {
-                key: lane.worker.plan_key,
-                bytes: lane.bytes,
-            })
-            .collect();
-        Ok(Self { receipt, objects })
-    }
-
-    pub fn plan_count(&self) -> usize {
-        self.objects.len()
-    }
-}
-
-struct StoredObject {
-    key: String,
-    bytes: Vec<u8>,
-}
-
-impl StoredObject {
-    fn intent(intent: &DeploymentIntent) -> anyhow::Result<Self> {
-        let bytes = serde_json::to_vec(intent)?;
-        let digest = blake3::hash(&bytes).to_hex().to_string();
-        Ok(Self {
-            key: format!("deployment-intents/{}/{digest}.json", intent.deployment_id),
-            bytes,
-        })
-    }
-}
-
-async fn publish_immutable(store: &dyn ObjectStore, object: &StoredObject) -> anyhow::Result<()> {
+async fn publish_immutable(store: &dyn ObjectStore, key: &str, bytes: &[u8]) -> anyhow::Result<()> {
     let result = store
         .put_opts(
-            &Path::parse(&object.key)?,
-            PutPayload::from(object.bytes.clone()),
+            &Path::parse(key)?,
+            PutPayload::from(bytes.to_vec()),
             PutOptions {
                 mode: PutMode::Create,
                 ..Default::default()

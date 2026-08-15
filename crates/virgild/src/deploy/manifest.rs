@@ -1,46 +1,73 @@
 use std::collections::BTreeMap;
 
-use virlang::{DeclarationKind as Kind, ManifestDeclaration, VirlangManifest};
+use virlang::{
+    ComponentBinding, ComponentManifest, ComponentType, Scope, SubsystemManifest, VirlangManifest,
+};
 
 use crate::deploy::container::RetainedRole;
 
-/// Validated deployment-facing view over a compiled Virlang manifest.
-///
-/// Keeping lookup and field extraction here prevents every deployment stage
-/// from independently interpreting the generic manifest representation.
+/// Deployment-facing view over Virlang's component/subsystem manifest.
+/// Only components bound by the subsystem are visible to lowering.
 pub struct ManifestIndex<'a> {
-    subsystem: &'a ManifestDeclaration,
-    components: BTreeMap<&'a str, &'a ManifestDeclaration>,
-    lanes: Vec<&'a ManifestDeclaration>,
+    subsystem: &'a SubsystemManifest,
+    components: BTreeMap<&'a str, &'a ComponentManifest>,
+    runnable: Vec<(&'a ComponentBinding, &'a ComponentManifest)>,
     retained_roles: Vec<RetainedRole>,
 }
 
 impl<'a> ManifestIndex<'a> {
     pub fn new(manifest: &'a VirlangManifest) -> anyhow::Result<Self> {
-        let subsystem = manifest
-            .subsystem()
-            .ok_or_else(|| anyhow::anyhow!("manifest contains no subsystem"))?;
+        anyhow::ensure!(
+            manifest.subsystems.len() == 1,
+            "deployment manifests must contain exactly one subsystem"
+        );
+        let subsystem = &manifest.subsystems[0];
         let components = manifest
-            .declarations_of(Kind::Component)
-            .map(|component| (component.id.as_str(), component))
-            .collect();
-        let lanes = manifest.declarations_of(Kind::Lane).collect::<Vec<_>>();
-        anyhow::ensure!(!lanes.is_empty(), "manifest contains no deployable lanes");
-
-        let retained_roles = manifest
-            .declarations
+            .components
             .iter()
-            .filter_map(|declaration| match declaration.kind {
-                Kind::Authority => Some(retained_role(declaration, "authority")),
-                Kind::Projector => Some(retained_role(declaration, "projector")),
-                _ => None,
-            })
-            .collect::<anyhow::Result<Vec<_>>>()?;
-
+            .map(|c| (c.id.as_str(), c))
+            .collect::<BTreeMap<_, _>>();
+        let mut runnable = Vec::new();
+        let mut retained_roles = Vec::new();
+        for binding in &subsystem.components {
+            let component = components
+                .get(binding.component.as_str())
+                .copied()
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "component `{}` is not declared in the manifest",
+                        binding.component
+                    )
+                })?;
+            anyhow::ensure!(
+                component.version == binding.version,
+                "component `{}` binding version does not match its manifest",
+                component.id
+            );
+            match component.component_type {
+                ComponentType::Worker | ComponentType::Fact => runnable.push((binding, component)),
+                ComponentType::Authority | ComponentType::Projection => {
+                    retained_roles.push(RetainedRole {
+                        id: component.id.clone(),
+                        kind: component
+                            .component_type
+                            .folder()
+                            .trim_end_matches('s')
+                            .into(),
+                        minimum_replicas: configured_number(component, "minimum_replicas", 1)?,
+                        maximum_replicas: configured_number(component, "maximum_replicas", 1)?,
+                    })
+                }
+            }
+        }
+        anyhow::ensure!(
+            !runnable.is_empty(),
+            "subsystem contains no worker or fact components"
+        );
         Ok(Self {
             subsystem,
             components,
-            lanes,
+            runnable,
             retained_roles,
         })
     }
@@ -48,51 +75,41 @@ impl<'a> ManifestIndex<'a> {
     pub fn subsystem_id(&self) -> &str {
         &self.subsystem.id
     }
-
-    pub fn scope(&self) -> anyhow::Result<&str> {
-        required_text(self.subsystem, "scope")
+    pub fn scope(&self) -> Scope {
+        self.subsystem.scope
     }
-
-    pub fn lanes(&self) -> impl Iterator<Item = &'a ManifestDeclaration> + '_ {
-        self.lanes.iter().copied()
+    pub fn runnable_components(
+        &self,
+    ) -> impl Iterator<Item = (&'a ComponentBinding, &'a ComponentManifest)> + '_ {
+        self.runnable.iter().copied()
     }
-
-    pub fn component(&self, id: &str) -> anyhow::Result<&'a ManifestDeclaration> {
+    pub fn component(&self, id: &str) -> anyhow::Result<&'a ComponentManifest> {
         self.components
             .get(id)
             .copied()
             .ok_or_else(|| anyhow::anyhow!("component `{id}` is not declared in the manifest"))
     }
-
     pub fn retained_roles(&self) -> &[RetainedRole] {
         &self.retained_roles
     }
 }
 
-fn retained_role(declaration: &ManifestDeclaration, kind: &str) -> anyhow::Result<RetainedRole> {
-    Ok(RetainedRole {
-        id: declaration.id.clone(),
-        kind: kind.into(),
-        minimum_replicas: 1,
-        maximum_replicas: required_number(declaration, "partitions")?,
-    })
-}
-
-pub fn required_text<'a>(
-    declaration: &'a ManifestDeclaration,
+pub fn configured_number(
+    component: &ComponentManifest,
     field: &str,
-) -> anyhow::Result<&'a str> {
-    declaration
-        .text(field)
-        .ok_or_else(|| anyhow::anyhow!("{} has no text field `{field}`", declaration.id))
+    default: u32,
+) -> anyhow::Result<u32> {
+    let Some(value) = component.configuration.get(field) else {
+        return Ok(default);
+    };
+    let parsed = value.trim().trim_matches('"').parse::<u32>()?;
+    anyhow::ensure!(parsed > 0, "{} has a non-positive `{field}`", component.id);
+    Ok(parsed)
 }
 
-pub fn required_number(declaration: &ManifestDeclaration, field: &str) -> anyhow::Result<u32> {
-    declaration
-        .number(field)
-        .ok_or_else(|| anyhow::anyhow!("{} has no integer field `{field}`", declaration.id))
-}
-
-pub fn list<'a>(declaration: &'a ManifestDeclaration, field: &str) -> &'a [String] {
-    declaration.list(field).unwrap_or_default()
+pub fn configured_text<'a>(component: &'a ComponentManifest, field: &str) -> Option<&'a str> {
+    component
+        .configuration
+        .get(field)
+        .map(|v| v.trim().trim_matches('"'))
 }

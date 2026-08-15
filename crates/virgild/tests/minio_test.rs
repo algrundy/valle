@@ -33,6 +33,7 @@ async fn publishes_then_fetches_a_verified_virlang_manifest() -> anyhow::Result<
     use virlang::{CompileOptions, LanguageProfile};
     let source = r#"
 component demo.component {
+ type: worker
  implements: virgil:vact@1.0.0
  version: 1.0.0
  abi: virgil:vact@1.0.0
@@ -44,22 +45,8 @@ subsystem demo {
  document_types: [budget]
  external_inputs: [document.raw]
  external_outputs: [fact.candidate]
- lanes: [extract]
+ components: [workers/demo.component@1.0.0]
  scope: tenant
-}
-lane extract {
- subsystem: demo
- class: target
- engine: vact
- components: [demo.component@1.0.0]
- accepts: [document.raw]
- emits: [fact.candidate]
- minimum_replicas: 1
- maximum_replicas: 1
- concurrency: 1
- ordering: unordered
- audit_subject: virgil.audit.demo.extract
- audit_failure: required
 }
 "#;
     let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;

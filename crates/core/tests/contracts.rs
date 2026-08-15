@@ -2,14 +2,17 @@ use std::collections::BTreeSet;
 
 use core::{
     audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
-    components::{AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId, HostCapability},
+    components::{
+        AbiVersion, ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId,
+        HostCapability,
+    },
+    context::ExecutionContext,
     jobs::{InvocationLimits, Job, TypedObjectRef},
     objects::{ContentDigest, ObjectRef, SignedObjectRef},
     plans::{
-        ComponentBinding, InputTransport, LanePlan, OutputTransport, ScopePolicy, SecurityPlan,
+        ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TramPlan,
         TransportPlan, WorkerPlan,
     },
-    context::ExecutionContext,
 };
 
 fn limits() -> InvocationLimits {
@@ -24,6 +27,7 @@ fn limits() -> InvocationLimits {
 fn binding(id: &str) -> anyhow::Result<ComponentBinding> {
     Ok(ComponentBinding {
         id: id.into(),
+        component_type: ComponentType::Worker,
         component_id: ComponentId::declared("virgil.csv-to-json")?,
         version: Some(ComponentVersion::declared("0.1.0")?),
         accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
@@ -33,11 +37,11 @@ fn binding(id: &str) -> anyhow::Result<ComponentBinding> {
     })
 }
 
-fn csv_demo_plan() -> anyhow::Result<LanePlan> {
-    Ok(LanePlan {
+fn csv_demo_plan() -> anyhow::Result<TramPlan> {
+    Ok(TramPlan {
         schema_version: 2,
         subsystem_id: "csv-transform".into(),
-        lane_id: "extract".into(),
+        tram_id: "extract".into(),
         bindings: vec![binding("csv-to-json")?],
         transport: TransportPlan {
             input: InputTransport::Local,
@@ -156,7 +160,7 @@ fn a_job_references_exactly_one_binding() -> anyhow::Result<()> {
 }
 
 #[test]
-fn component_defaults_cannot_increase_lane_invocation_limits() -> anyhow::Result<()> {
+fn component_defaults_cannot_increase_tram_invocation_limits() -> anyhow::Result<()> {
     let plan = csv_demo_plan()?;
     let binding = plan.binding("csv-to-json")?;
 
@@ -189,7 +193,7 @@ fn component_defaults_cannot_increase_lane_invocation_limits() -> anyhow::Result
 fn serialization_round_trips_for_shared_documents() -> anyhow::Result<()> {
     let plan = csv_demo_plan()?;
     let plan_bytes = serde_json::to_vec(&plan)?;
-    assert_eq!(serde_json::from_slice::<LanePlan>(&plan_bytes)?, plan);
+    assert_eq!(serde_json::from_slice::<TramPlan>(&plan_bytes)?, plan);
 
     let descriptor = descriptor()?;
     let descriptor_bytes = serde_json::to_vec(&descriptor)?;
@@ -205,7 +209,8 @@ fn serialization_round_trips_for_shared_documents() -> anyhow::Result<()> {
 }
 
 #[test]
-fn required_capability_grant_check_still_works_through_authorize_descriptor() -> anyhow::Result<()> {
+fn required_capability_grant_check_still_works_through_authorize_descriptor() -> anyhow::Result<()>
+{
     let plan = csv_demo_plan()?;
     let binding = plan.binding("csv-to-json")?;
 

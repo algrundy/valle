@@ -6,7 +6,6 @@
 
 pub mod artifacts;
 pub mod audit;
-pub mod cache;
 pub mod components;
 pub mod context;
 pub mod jobs;

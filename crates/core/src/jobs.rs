@@ -14,7 +14,7 @@ pub struct TypedObjectRef {
 
 /// One component invocation against one unit of work. A job is not a
 /// pipeline and does not contain a list of stages: it names exactly one
-/// `ComponentBinding` (by id) within the worker's pinned `LanePlan`, and the
+/// `ComponentBinding` (by id) within the worker's pinned `TramPlan`, and the
 /// exact signed `ComponentDescriptor` reference to invoke against it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
@@ -32,7 +32,10 @@ pub struct Job {
 
 impl Job {
     pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(self.schema_version > 0, "job schema version must be positive");
+        anyhow::ensure!(
+            self.schema_version > 0,
+            "job schema version must be positive"
+        );
 
         validate_token("job id", &self.id)?;
         validate_token("idempotency key", &self.idempotency_key)?;
@@ -67,7 +70,10 @@ impl InvocationLimits {
             self.maximum_memory_bytes > 0,
             "invocation memory limit must be positive"
         );
-        anyhow::ensure!(self.maximum_fuel > 0, "invocation fuel limit must be positive");
+        anyhow::ensure!(
+            self.maximum_fuel > 0,
+            "invocation fuel limit must be positive"
+        );
         anyhow::ensure!(self.timeout_ms > 0, "invocation timeout must be positive");
         anyhow::ensure!(
             self.maximum_output_bytes > 0,
@@ -76,7 +82,7 @@ impl InvocationLimits {
         Ok(())
     }
 
-    /// The lane binding's limits are authoritative. A component descriptor's
+    /// The tram binding's limits are authoritative. A component descriptor's
     /// defaults, if present, may only tighten them further — never raise
     /// them. `self` is treated as the binding (authoritative) limit.
     pub fn effective(&self, descriptor_default: Option<&InvocationLimits>) -> InvocationLimits {
@@ -86,9 +92,7 @@ impl InvocationLimits {
                 maximum_memory_bytes: self.maximum_memory_bytes.min(default.maximum_memory_bytes),
                 maximum_fuel: self.maximum_fuel.min(default.maximum_fuel),
                 timeout_ms: self.timeout_ms.min(default.timeout_ms),
-                maximum_output_bytes: self
-                    .maximum_output_bytes
-                    .min(default.maximum_output_bytes),
+                maximum_output_bytes: self.maximum_output_bytes.min(default.maximum_output_bytes),
             },
         }
     }

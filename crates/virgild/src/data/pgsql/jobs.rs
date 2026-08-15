@@ -19,7 +19,7 @@ impl PostgresRepository {
         sqlx::query(sql::INSERT_DISPATCH)
             .bind(job.dispatch_id)
             .bind(job.dispatch_id)
-            .bind(format!("virgil.jobs.{}", job.subsystem))
+            .bind(&job.subject)
             .bind(sqlx::types::Json(&job.job))
             .execute(&mut *transaction)
             .await?;

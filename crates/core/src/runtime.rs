@@ -10,10 +10,9 @@ use crate::{
     jobs::InvocationLimits,
 };
 
-pub trait CompiledComponent: Send + Sync {
-    fn estimated_bytes(&self) -> usize;
-    fn as_any(&self) -> &dyn Any;
-}
+/// Engine-owned executable state. Core treats it as opaque; the engine that
+/// creates it is also responsible for interpreting it during execution.
+pub type RuntimeComponent = dyn Any + Send + Sync;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentOutput {
@@ -35,7 +34,7 @@ pub trait ComponentEngine: Send + Sync {
         &self,
         descriptor: &ComponentDescriptor,
         component: &VerifiedArtifact,
-    ) -> anyhow::Result<Arc<dyn CompiledComponent>>;
+    ) -> anyhow::Result<Arc<RuntimeComponent>>;
 
     /// `limits` are the effective limits already computed by
     /// `ComponentBinding::authorize_descriptor` (the binding tightened, or
@@ -45,7 +44,7 @@ pub trait ComponentEngine: Send + Sync {
     /// separate capability parameter is needed here.
     async fn execute(
         &self,
-        component: Arc<dyn CompiledComponent>,
+        component: Arc<RuntimeComponent>,
         inputs: &[VerifiedArtifact],
         descriptor: &ComponentDescriptor,
         limits: &InvocationLimits,

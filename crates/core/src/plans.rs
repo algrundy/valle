@@ -4,22 +4,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audit::AuditPlan,
-    components::{ComponentDescriptor, ComponentId, ComponentVersion, ContractId, HostCapability},
+    components::{
+        ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId,
+        HostCapability,
+    },
     jobs::InvocationLimits,
     objects::validate_token,
 };
 
-/// Everything one long-running `vworker` deployment may execute.
-///
-/// A lane is a routing, authorization, scaling, and deployment boundary. It
-/// is not a sequential pipeline: each binding below is independently
-/// addressable by a `Job.binding_id`, and a worker invokes exactly one
-/// binding per job.
+/// One independently deployed subscription and its complete runtime authority.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LanePlan {
+pub struct TramPlan {
     pub schema_version: u32,
     pub subsystem_id: String,
-    pub lane_id: String,
+    pub tram_id: String,
 
     pub bindings: Vec<ComponentBinding>,
 
@@ -29,15 +27,15 @@ pub struct LanePlan {
     pub worker: WorkerPlan,
 }
 
-impl LanePlan {
+impl TramPlan {
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.schema_version > 0,
-            "lane plan schema version must be positive"
+            "tram plan schema version must be positive"
         );
         validate_token("subsystem id", &self.subsystem_id)?;
-        validate_token("lane id", &self.lane_id)?;
-        anyhow::ensure!(!self.bindings.is_empty(), "lane plan declares no bindings");
+        validate_token("tram id", &self.tram_id)?;
+        anyhow::ensure!(!self.bindings.is_empty(), "tram plan declares no bindings");
 
         let mut seen = BTreeSet::new();
         for binding in &self.bindings {
@@ -64,11 +62,12 @@ impl LanePlan {
     }
 }
 
-/// Nested policy within a `LanePlan`: what one component may be invoked as,
+/// What one component may be invoked as within a `TramPlan`,
 /// what it may exchange, and the resource ceiling it may consume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentBinding {
     pub id: String,
+    pub component_type: ComponentType,
 
     pub component_id: ComponentId,
     pub version: Option<ComponentVersion>,
@@ -83,12 +82,18 @@ pub struct ComponentBinding {
 impl ComponentBinding {
     fn validate(&self) -> anyhow::Result<()> {
         validate_token("component binding id", &self.id)?;
-        anyhow::ensure!(!self.accepts.is_empty(), "component binding accepts no contracts");
-        anyhow::ensure!(!self.emits.is_empty(), "component binding emits no contracts");
+        anyhow::ensure!(
+            !self.accepts.is_empty(),
+            "component binding accepts no contracts"
+        );
+        anyhow::ensure!(
+            !self.emits.is_empty(),
+            "component binding emits no contracts"
+        );
         self.limits.validate()
     }
 
-    /// The lane binding is the sole authority over what a component may do.
+    /// The tram binding is the sole authority over what a component may do.
     /// A descriptor's declared needs may only ever be validated against it,
     /// never expand it: component id/version must match, declared contracts
     /// and capabilities must be subsets, and any descriptor default limits
@@ -101,29 +106,31 @@ impl ComponentBinding {
     ) -> anyhow::Result<InvocationLimits> {
         anyhow::ensure!(
             descriptor.component_id == self.component_id,
-            "descriptor component id `{}` does not match lane binding `{}`",
+            "descriptor component id `{}` does not match tram binding `{}`",
             descriptor.component_id.as_str(),
             self.component_id.as_str()
         );
         if let Some(version) = &self.version {
             anyhow::ensure!(
                 &descriptor.version == version,
-                "descriptor version `{}` does not match lane binding version `{}`",
+                "descriptor version `{}` does not match tram binding version `{}`",
                 descriptor.version.as_str(),
                 version.as_str()
             );
         }
         anyhow::ensure!(
             descriptor.accepts.is_subset(&self.accepts),
-            "descriptor accepts a contract not permitted by its lane binding"
+            "descriptor accepts a contract not permitted by its tram binding"
         );
         anyhow::ensure!(
             descriptor.emits.is_subset(&self.emits),
-            "descriptor emits a contract not permitted by its lane binding"
+            "descriptor emits a contract not permitted by its tram binding"
         );
         anyhow::ensure!(
-            descriptor.required_capabilities.is_subset(&self.capabilities),
-            "descriptor requires a capability not granted by its lane binding"
+            descriptor
+                .required_capabilities
+                .is_subset(&self.capabilities),
+            "descriptor requires a capability not granted by its tram binding"
         );
 
         Ok(self.limits.effective(descriptor.default_limits.as_ref()))

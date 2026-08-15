@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -12,16 +13,16 @@ use virgil_core::{
         AuditEvent, AuditEventKind, AuditFailurePolicy, AuditOutput, AuditSink, JobDisposition,
         ObjectOperation, WorkerIdentity,
     },
-    cache::ComponentCache,
     components::ComponentDescriptor,
     jobs::{InvocationLimits, Job},
-    plans::{ComponentBinding, LanePlan},
+    plans::{ComponentBinding, TramPlan},
     policy::ExecutionAuthorizer,
-    runtime::{ComponentEngine, ComponentOutput},
+    runtime::{ComponentEngine, ComponentOutput, RuntimeComponent},
     transport::{FailureDisposition, ResultPublisher, WorkSource},
 };
 
 use crate::WorkerError;
+use tokio::sync::RwLock;
 
 #[derive(Debug, Clone)]
 pub struct WorkerConfig {
@@ -41,15 +42,15 @@ impl Default for WorkerConfig {
 /// The long-running worker. It owns every infrastructure client (NATS,
 /// MinIO, cache, Wasmtime) for its whole lifetime, constructed once during
 /// assembly and reused across jobs — WASM components never pull jobs or
-/// connect to infrastructure directly. It also pins the `LanePlan` it was
+/// connect to infrastructure directly. It also pins the `TramPlan` it was
 /// deployed with for that same lifetime: every job is authorized against
-/// this exact, unchanging plan.
+/// this exact, unchanging tram plan.
 pub struct Worker {
     config: WorkerConfig,
-    lane: Arc<LanePlan>,
+    tram: Arc<TramPlan>,
     source: Arc<dyn WorkSource>,
     artifacts: Arc<dyn ArtifactResolver>,
-    components: Arc<dyn ComponentCache>,
+    components: RwLock<HashMap<String, Arc<RuntimeComponent>>>,
     engine: Arc<dyn ComponentEngine>,
     authorizer: Arc<dyn ExecutionAuthorizer>,
     publisher: Arc<dyn ResultPublisher>,
@@ -62,10 +63,9 @@ impl Worker {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: WorkerConfig,
-        lane: Arc<LanePlan>,
+        tram: Arc<TramPlan>,
         source: Arc<dyn WorkSource>,
         artifacts: Arc<dyn ArtifactResolver>,
-        components: Arc<dyn ComponentCache>,
         engine: Arc<dyn ComponentEngine>,
         authorizer: Arc<dyn ExecutionAuthorizer>,
         publisher: Arc<dyn ResultPublisher>,
@@ -76,13 +76,13 @@ impl Worker {
             config.dead_letter_after_attempt > 0,
             "dead-letter attempt must be positive"
         );
-        lane.validate()?;
+        tram.validate()?;
         Ok(Self {
             config,
-            lane,
+            tram,
             source,
             artifacts,
-            components,
+            components: RwLock::new(HashMap::new()),
             engine,
             authorizer,
             publisher,
@@ -185,7 +185,7 @@ impl Worker {
         // worker was pinned to at assembly. An unknown binding id fails
         // closed, structurally, before any artifact is touched.
         let binding = self
-            .lane
+            .tram
             .binding(&job.binding_id)
             .map_err(|error| WorkerError::Invalid(error.to_string()))?;
 
@@ -217,7 +217,7 @@ impl Worker {
         }
 
         // Retrieve and verify the signed descriptor, then deserialize it.
-        // The lane binding, not this descriptor, remains the authority: the
+        // The tram binding, not this descriptor, remains the authority: the
         // descriptor is only ever checked to fit within it.
         let descriptor_artifact = self
             .artifacts
@@ -229,8 +229,10 @@ impl Worker {
         let descriptor_bytes = tokio::fs::read(descriptor_artifact.path())
             .await
             .map_err(|error| WorkerError::Artifact(error.to_string()))?;
-        let descriptor: ComponentDescriptor = serde_json::from_slice(&descriptor_bytes)
-            .map_err(|error| WorkerError::Invalid(format!("invalid component descriptor: {error}")))?;
+        let descriptor: ComponentDescriptor =
+            serde_json::from_slice(&descriptor_bytes).map_err(|error| {
+                WorkerError::Invalid(format!("invalid component descriptor: {error}"))
+            })?;
         descriptor
             .validate()
             .map_err(|error| WorkerError::Invalid(error.to_string()))?;
@@ -264,12 +266,11 @@ impl Worker {
         }
 
         let digest = component.digest().hex();
-        let compiled = match self
-            .components
-            .get(digest)
-            .await
-            .map_err(|error| WorkerError::Compilation(error.to_string()))?
-        {
+        let cached = {
+            let components = self.components.read().await;
+            components.get(digest).cloned()
+        };
+        let compiled = match cached {
             Some(compiled) => {
                 self.record_audit(
                     job,
@@ -288,9 +289,9 @@ impl Worker {
                     .await
                     .map_err(|error| WorkerError::Compilation(error.to_string()))?;
                 self.components
-                    .insert(digest.to_owned(), Arc::clone(&compiled))
+                    .write()
                     .await
-                    .map_err(|error| WorkerError::Compilation(error.to_string()))?;
+                    .insert(digest.to_owned(), Arc::clone(&compiled));
                 self.record_audit(
                     job,
                     AuditEventKind::ComponentCompiled {

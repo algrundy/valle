@@ -1,8 +1,6 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use virgil_core::plans::LanePlan;
-
-use crate::deploy::container::{ContainerSpec, RetainedRole};
+use virgil_core::{objects::ObjectRef, plans::TramPlan};
 
 #[derive(Debug, Clone)]
 pub struct DeploymentConfig {
@@ -29,49 +27,38 @@ impl DeploymentConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeploymentReceipt {
-    pub deployment_id: Uuid,
-    /// Declarative hand-off for an external, privileged deployment agent.
-    pub intent: DeploymentIntent,
-    pub workers: Vec<DeployedWorker>,
-    pub retained_roles: Vec<RetainedRole>,
-    /// One entry per lane, so activation can persist each lane's exact plan
-    /// as the trusted authority `ControlPlane::schedule` resolves against.
-    #[serde(default)]
-    pub lane_plans: Vec<ActiveLanePlan>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActiveLanePlan {
-    pub plan: LanePlan,
-    pub plan_digest: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeployedWorker {
-    pub worker_id: String,
-    pub worker_kind: String,
-    pub minimum_replicas: u32,
-    pub maximum_replicas: u32,
-    pub desired_replicas: u32,
-    pub input_subject: String,
-    pub output_subject: String,
-    pub plan_bucket: String,
-    pub plan_key: String,
-    pub plan_digest: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeploymentIntent {
+pub struct DeploymentPlan {
     pub schema_version: u32,
     pub deployment_id: Uuid,
     pub subsystem_id: String,
     pub manifest_digest: String,
-    /// Generic runtime template applied to each lane workload.
     pub container: ContainerSpec,
-    /// Complete inputs for a privileged deployment agent to render workloads.
-    pub workers: Vec<DeployedWorker>,
+    pub trams: Vec<DeployedTram>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeployedTram {
+    pub plan: TramPlan,
+    pub object: ObjectRef,
+    pub minimum_replicas: u32,
+    pub maximum_replicas: u32,
+    pub desired_replicas: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerSpec {
+    pub image: String,
+    pub args: Vec<String>,
+}
+
+impl ContainerSpec {
+    pub fn vworker(image: impl Into<String>) -> Self {
+        Self {
+            image: image.into(),
+            args: vec!["run".into()],
+        }
+    }
 }
 
 fn required(name: &str) -> anyhow::Result<String> {
@@ -79,11 +66,9 @@ fn required(name: &str) -> anyhow::Result<String> {
     anyhow::ensure!(!value.trim().is_empty(), "{name} cannot be empty");
     Ok(value)
 }
-
 fn optional(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.into())
 }
-
 fn boolean(name: &str, default: bool) -> anyhow::Result<bool> {
     match std::env::var(name) {
         Ok(value) => Ok(value.parse()?),

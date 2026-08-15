@@ -1,51 +1,38 @@
-use uuid::Uuid;
+use object_store::memory::InMemory;
+use std::sync::Arc;
 use virgild::deploy::{
     deploy_config::DeploymentConfig,
-    deployer::DeploymentBundle,
-    kubernetes::{KubernetesConfig, render_intent},
+    deployer::Deployer,
+    kubernetes::{KubernetesConfig, render},
 };
 use virlang::{CompileOptions, LanguageProfile};
 
-#[test]
-fn virlang_lowers_to_actionable_k3s_deployments() -> anyhow::Result<()> {
+#[tokio::test]
+async fn virlang_lowers_to_actionable_k3s_deployments() -> anyhow::Result<()> {
     let source = r#"
-component demo.extractor {
+component extract {
+    type: worker
     implements: virgil:vact@1.0.0
     version: 1.0.0
     abi: virgil:vact@1.0.0
     accepts: [document.raw]
     emits: [fact.candidate]
+    minimum_replicas: 2
+    maximum_replicas: 6
+    concurrency: 2
 }
 subsystem demo {
     version: 1.0.0
     document_types: [budget]
     external_inputs: [document.raw]
     external_outputs: [fact.candidate]
-    lanes: [extract]
+    components: [workers/extract@1.0.0]
     scope: tenant
-}
-lane extract {
-    subsystem: demo
-    class: target
-    engine: vact
-    components: [demo.extractor@1.0.0]
-    accepts: [document.raw]
-    emits: [fact.candidate]
-    minimum_replicas: 2
-    maximum_replicas: 6
-    concurrency: 2
-    ordering: unordered
-    audit_subject: virgil.audit.demo.extract
-    audit_failure: required
 }
 "#;
     let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
-    let deployment_id = Uuid::nil();
-    let bundle = DeploymentBundle::compile(
-        deployment_id,
-        &manifest.manifest_digest,
-        &manifest,
-        &DeploymentConfig {
+    let deployments = Deployer::with_store(
+        DeploymentConfig {
             worker_image: "registry.local/vworker:dev".into(),
             plan_bucket: "virgil-plans".into(),
             minio_endpoint: "http://unused".into(),
@@ -54,11 +41,13 @@ lane extract {
             minio_secret_key: "development".into(),
             minio_allow_http: true,
         },
-    )?;
-    let receipt = bundle.receipt;
+        Arc::new(InMemory::new()),
+    )
+    .deploy(&manifest.manifest_digest, &manifest)
+    .await?;
 
-    let resources = render_intent(
-        &receipt.intent,
+    let resources = render(
+        &deployments[0],
         &KubernetesConfig {
             namespace: "virgil-tenant-a".into(),
             minio_secret: "virgil-minio".into(),
@@ -88,7 +77,7 @@ lane extract {
             && entry["value"]
                 .as_str()
                 .unwrap()
-                .starts_with("deployments/demo/extract/")
+                .starts_with("deployments/demo/trams/extract/")
     }));
     assert!(env.iter().any(|entry| {
         entry["name"] == "MINIO_SECRET_KEY"
