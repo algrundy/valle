@@ -4,7 +4,7 @@ use virlang::VirlangManifest;
 
 use crate::{
     data::pgsql::{
-        deploy::insert_system_deployment, lanes::activate_lane_plans,
+        component_plans::activate_component_plans, deploy::insert_system_deployment,
         postgres::PostgresRepository, sql,
     },
     deploy::{deploy_config::DeploymentReceipt, graph::topology},
@@ -64,7 +64,7 @@ impl PostgresRepository {
         let mut transaction = self.pool.begin().await?;
         insert_topology(&mut transaction, digest, subsystem, graph).await?;
         insert_system_deployment(&mut transaction, submission, digest, receipt).await?;
-        activate_lane_plans(&mut transaction, receipt).await?;
+        activate_component_plans(&mut transaction, receipt).await?;
         finish_activation(&mut transaction, submission.id, digest).await?;
         transaction.commit().await?;
         Ok(())
@@ -147,7 +147,8 @@ async fn finish_activation(
 
 pub fn subsystem_id(manifest: &VirlangManifest) -> Result<&str, ControlPlaneError> {
     manifest
-        .subsystem()
-        .map(|declaration| declaration.id.as_str())
+        .subsystems
+        .first()
+        .map(|subsystem| subsystem.id.as_str())
         .ok_or_else(|| ControlPlaneError::Invalid("source contains no subsystem".into()))
 }

@@ -6,7 +6,7 @@ use core::{
     jobs::{InvocationLimits, Job, TypedObjectRef},
     objects::{ContentDigest, ObjectRef, SignedObjectRef},
     plans::{
-        ComponentBinding, InputTransport, LanePlan, OutputTransport, ScopePolicy, SecurityPlan,
+        ComponentBinding, InputTransport, SubscriptionPlan, OutputTransport, ScopePolicy, SecurityPlan,
         TransportPlan, WorkerPlan,
     },
     context::ExecutionContext,
@@ -33,11 +33,11 @@ fn binding(id: &str) -> anyhow::Result<ComponentBinding> {
     })
 }
 
-fn csv_demo_plan() -> anyhow::Result<LanePlan> {
-    Ok(LanePlan {
+fn csv_demo_plan() -> anyhow::Result<SubscriptionPlan> {
+    Ok(SubscriptionPlan {
         schema_version: 2,
         subsystem_id: "csv-transform".into(),
-        lane_id: "extract".into(),
+        subscription_id: "extract".into(),
         bindings: vec![binding("csv-to-json")?],
         transport: TransportPlan {
             input: InputTransport::Local,
@@ -189,7 +189,7 @@ fn component_defaults_cannot_increase_lane_invocation_limits() -> anyhow::Result
 fn serialization_round_trips_for_shared_documents() -> anyhow::Result<()> {
     let plan = csv_demo_plan()?;
     let plan_bytes = serde_json::to_vec(&plan)?;
-    assert_eq!(serde_json::from_slice::<LanePlan>(&plan_bytes)?, plan);
+    assert_eq!(serde_json::from_slice::<SubscriptionPlan>(&plan_bytes)?, plan);
 
     let descriptor = descriptor()?;
     let descriptor_bytes = serde_json::to_vec(&descriptor)?;

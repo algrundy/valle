@@ -4,13 +4,17 @@ pub mod plan;
 pub mod publish;
 
 use serde::{Deserialize, Serialize};
-use virgil_core::plans::LanePlan;
+use virgil_core::plans::SubscriptionPlan;
+
+/// Current vworker wire representation of one isolated component plan.
+/// The alias keeps the runtime protocol separate from Virlang's vocabulary.
+pub type ComponentRuntimePlan = SubscriptionPlan;
 
 pub const MAXIMUM_PLAN_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct CompiledPlan {
-    pub plan: LanePlan,
+    pub plan: ComponentRuntimePlan,
     pub bytes: Vec<u8>,
     pub digest: String,
 }
@@ -31,7 +35,7 @@ pub fn compile(bytes: &[u8]) -> anyhow::Result<CompiledPlan> {
         bytes.len() <= MAXIMUM_PLAN_BYTES,
         "deployment plan exceeds the {MAXIMUM_PLAN_BYTES}-byte limit"
     );
-    let plan: LanePlan = serde_json::from_slice(bytes)?;
+    let plan: ComponentRuntimePlan = serde_json::from_slice(bytes)?;
     plan.validate()?;
     let bytes = serde_json::to_vec(&plan)?;
     let digest = blake3::hash(&bytes).to_hex().to_string();
@@ -45,8 +49,8 @@ pub fn compile(bytes: &[u8]) -> anyhow::Result<CompiledPlan> {
 impl CompiledPlan {
     pub fn object_key(&self) -> String {
         format!(
-            "deployments/{}/{}/{}.json",
-            self.plan.subsystem_id, self.plan.lane_id, self.digest
+            "deployments/{}/components/{}/{}.json",
+            self.plan.subsystem_id, self.plan.subscription_id, self.digest
         )
     }
 

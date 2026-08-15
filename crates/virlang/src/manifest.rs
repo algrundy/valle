@@ -1,13 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
-
-use serde::{Deserialize, Serialize};
-
 use crate::{
     compiler::{AuthorPlane, LanguageProfile},
     error::SourceLocation,
 };
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
-pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
+pub const MANIFEST_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VirlangManifest {
@@ -16,180 +14,108 @@ pub struct VirlangManifest {
     pub author_plane: AuthorPlane,
     pub source_digest: String,
     pub manifest_digest: String,
-    pub declarations: Vec<ManifestDeclaration>,
-    pub required_capabilities: BTreeSet<Capability>,
-}
-
-impl VirlangManifest {
-    pub fn find(&self, id: &str) -> Option<&ManifestDeclaration> {
-        self.declarations
-            .iter()
-            .find(|declaration| declaration.id == id)
-    }
-
-    pub fn subsystem(&self) -> Option<&ManifestDeclaration> {
-        self.declarations
-            .iter()
-            .find(|declaration| declaration.kind == DeclarationKind::Subsystem)
-    }
-
-    pub fn declarations_of(
-        &self,
-        kind: DeclarationKind,
-    ) -> impl Iterator<Item = &ManifestDeclaration> {
-        self.declarations
-            .iter()
-            .filter(move |declaration| declaration.kind == kind)
-    }
+    pub components: Vec<ComponentManifest>,
+    pub subsystems: Vec<SubsystemManifest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManifestDeclaration {
+pub struct ComponentManifest {
     pub id: String,
-    pub kind: DeclarationKind,
-    pub revision: u32,
+    pub component_type: ComponentType,
+    pub version: String,
+    pub implementation: String,
+    pub abi: Option<String>,
+    pub accepts: Vec<String>,
+    pub emits: Vec<String>,
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
+    pub configuration: BTreeMap<String, String>,
     pub digest: String,
-    pub dependencies: BTreeSet<String>,
-    pub capabilities: BTreeSet<Capability>,
-    pub fields: BTreeMap<String, FieldValue>,
     pub source_location: SourceLocation,
 }
 
-impl ManifestDeclaration {
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
-    pub fn text(&self, name: &str) -> Option<&str> {
-        match self.fields.get(name) {
-            Some(FieldValue::Text(value)) => Some(value),
-            _ => None,
-        }
-    }
-
-    pub fn list(&self, name: &str) -> Option<&[String]> {
-        match self.fields.get(name) {
-            Some(FieldValue::List(value)) => Some(value),
-            _ => None,
-        }
-    }
-
-    pub fn number(&self, name: &str) -> Option<u32> {
-        match self.fields.get(name) {
-            Some(FieldValue::Number(value)) => Some(*value),
-            _ => None,
-        }
-    }
-
-    pub fn boolean(&self, name: &str) -> Option<bool> {
-        match self.fields.get(name) {
-            Some(FieldValue::Boolean(value)) => Some(*value),
-            _ => None,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ComponentType {
+    Worker,
+    Fact,
+    Authority,
+    Projection,
+}
+impl ComponentType {
+    pub fn folder(self) -> &'static str {
+        match self {
+            Self::Worker => "workers",
+            Self::Fact => "facts",
+            Self::Authority => "authorities",
+            Self::Projection => "projections",
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum FieldValue {
-    Text(String),
-    Number(u32),
-    Boolean(bool),
-    List(Vec<String>),
+pub struct SubsystemManifest {
+    pub id: String,
+    pub subsystem_type: SubsystemType,
+    pub version: String,
+    pub components: Vec<ComponentBinding>,
+    pub document_types: Vec<String>,
+    pub external_inputs: Vec<String>,
+    pub external_outputs: Vec<String>,
+    pub scope: Scope,
+    pub configuration: BTreeMap<String, String>,
+    pub digest: String,
+    pub source_location: SourceLocation,
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeclarationKind {
-    Source,
-    Component,
-    Flow,
-    Extract,
-    Fact,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubsystemType {
+    Processing,
+    Enrichment,
     Projection,
-    Query,
-    Compare,
-    Upload,
-    Assert,
-    Subsystem,
-    Lane,
-    Authority,
-    Projector,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Scope {
+    Public,
+    Tenant,
+    PublicOrTenant,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentBinding {
+    pub folder: String,
+    pub component: String,
+    pub version: String,
 }
 
-impl DeclarationKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Source => "source",
-            Self::Component => "component",
-            Self::Flow => "flow",
-            Self::Extract => "extract",
-            Self::Fact => "fact",
-            Self::Projection => "projection",
-            Self::Query => "query",
-            Self::Compare => "compare",
-            Self::Upload => "upload",
-            Self::Assert => "assert",
-            Self::Subsystem => "subsystem",
-            Self::Lane => "lane",
-            Self::Authority => "authority",
-            Self::Projector => "projector",
-        }
-    }
-
-    pub(crate) fn from_keyword(value: &str) -> Self {
-        match value {
-            "source" => Self::Source,
-            "component" => Self::Component,
-            "flow" => Self::Flow,
-            "extract" => Self::Extract,
-            "fact" => Self::Fact,
-            "projection" => Self::Projection,
-            "query" => Self::Query,
-            "compare" => Self::Compare,
-            "upload" => Self::Upload,
-            "assert" => Self::Assert,
-            "subsystem" => Self::Subsystem,
-            "lane" => Self::Lane,
-            "authority" => Self::Authority,
-            "projector" => Self::Projector,
-            _ => unreachable!("Pest accepts only known declaration kinds"),
-        }
-    }
-
-    pub(crate) fn capabilities(self) -> &'static [Capability] {
-        match self {
-            Self::Source => &[],
-            Self::Component => &[Capability::ResolveComponent],
-            Self::Flow => &[Capability::AcquireDocument],
-            Self::Extract => &[Capability::ExtractCandidates],
-            Self::Fact => &[Capability::ComposeFacts],
-            Self::Projection | Self::Projector => &[Capability::ManageProjections],
-            Self::Query => &[Capability::QueryEvidence],
-            Self::Compare => &[Capability::CompareEvidence],
-            Self::Upload => &[Capability::AcceptUpload],
-            Self::Assert => &[Capability::RecordAssertion],
-            Self::Subsystem | Self::Lane => {
-                &[Capability::DeploySubsystem, Capability::EmitAuditEvents]
-            }
-            Self::Authority => &[Capability::WriteAuthority],
-        }
-    }
+pub(crate) fn digest(bytes: &[u8]) -> String {
+    format!("blake3:{}", blake3::hash(bytes).to_hex())
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Capability {
-    AcquireDocument,
-    ExtractCandidates,
-    ComposeFacts,
-    ManageProjections,
-    QueryEvidence,
-    CompareEvidence,
-    AcceptUpload,
-    RecordAssertion,
-    ResolveComponent,
-    DeploySubsystem,
-    EmitAuditEvents,
-    WriteAuthority,
+pub(crate) fn known_fields(kind: &str) -> BTreeSet<&'static str> {
+    if kind == "component" {
+        [
+            "type",
+            "version",
+            "implements",
+            "abi",
+            "accepts",
+            "emits",
+            "reads",
+            "writes",
+        ]
+        .into_iter()
+        .collect()
+    } else {
+        [
+            "type",
+            "version",
+            "components",
+            "document_types",
+            "external_inputs",
+            "external_outputs",
+            "scope",
+        ]
+        .into_iter()
+        .collect()
+    }
 }

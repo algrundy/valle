@@ -4,51 +4,29 @@ use virlang::{CompileOptions, LanguageProfile};
 #[test]
 fn topology_connects_contract_producers_to_consumers() {
     let source = r#"
-component demo.component {
+component extract {
+    type: worker
     implements: virgil:vact@1.0.0
     version: 1.0.0
-    abi: virgil:vact@1.0.0
-    accepts: [document.raw, fact.candidate]
-    emits: [fact.candidate, fact.stable]
+    accepts: [document.raw]
+    emits: [fact.candidate]
 }
-
+component compile {
+    type: fact
+    implements: virgil:vact@1.0.0
+    version: 1.0.0
+    accepts: [fact.candidate]
+    emits: [fact.stable]
+    reads: [candidates, facts]
+    writes: [facts]
+}
 subsystem demo {
     version: 1.0.0
     document_types: [budget]
     external_inputs: [document.raw]
     external_outputs: [fact.stable]
-    lanes: [extract, compile]
+    components: [workers/extract@1.0.0, facts/compile@1.0.0]
     scope: tenant
-}
-
-lane extract {
-    subsystem: demo
-    class: target
-    engine: vact
-    components: [demo.component@1.0.0]
-    accepts: [document.raw]
-    emits: [fact.candidate]
-    minimum_replicas: 1
-    maximum_replicas: 2
-    concurrency: 1
-    ordering: unordered
-    audit_subject: virgil.audit.demo.extract
-    audit_failure: required
-}
-
-lane compile {
-    subsystem: demo
-    class: enrichment
-    engine: vact
-    components: [demo.component@1.0.0]
-    accepts: [fact.candidate]
-    emits: [fact.stable]
-    minimum_replicas: 1
-    maximum_replicas: 1
-    concurrency: 1
-    ordering: unordered
-    audit_subject: virgil.audit.demo.compile
-    audit_failure: required
 }
                             "#;
     let manifest =
@@ -76,7 +54,7 @@ lane compile {
         graph
             .nodes
             .iter()
-            .filter(|node| node.kind == "lane")
+            .filter(|node| node.kind == "worker" || node.kind == "fact")
             .count(),
         2
     );

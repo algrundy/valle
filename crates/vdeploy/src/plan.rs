@@ -5,7 +5,7 @@ use virgil_core::{
     components::{ComponentId, ComponentVersion, ContractId},
     jobs::InvocationLimits,
     plans::{
-        ComponentBinding, InputTransport, LanePlan, OutputTransport, ScopePolicy, SecurityPlan,
+        ComponentBinding, InputTransport, SubscriptionPlan, OutputTransport, ScopePolicy, SecurityPlan,
         TransportPlan, WorkerPlan,
     },
 };
@@ -13,7 +13,6 @@ use virgil_core::{
 #[derive(Debug, Clone)]
 pub struct VactDevPlan {
     pub subsystem_id: String,
-    pub lane_id: String,
     pub component_id: String,
     pub component_version: String,
     pub input_contract: String,
@@ -24,7 +23,8 @@ pub struct VactDevPlan {
 }
 
 impl VactDevPlan {
-    pub fn build(self) -> anyhow::Result<LanePlan> {
+    pub fn build(self) -> anyhow::Result<SubscriptionPlan> {
+        let component_id = self.component_id.clone();
         let binding = ComponentBinding {
             id: format!("{}-0", self.component_id),
             component_id: ComponentId::declared(self.component_id)?,
@@ -40,10 +40,12 @@ impl VactDevPlan {
             },
         };
 
-        let plan = LanePlan {
+        let plan = SubscriptionPlan {
             schema_version: 2,
             subsystem_id: self.subsystem_id,
-            lane_id: self.lane_id,
+            // `LanePlan` is the current vworker wire type. In Virlang v2 each
+            // such isolation boundary contains exactly one component.
+            subscription_id: component_id,
             bindings: vec![binding],
             transport: TransportPlan {
                 input: InputTransport::Nats {

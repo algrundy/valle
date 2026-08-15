@@ -1,152 +1,107 @@
-use std::collections::BTreeMap;
-
-use virlang::{DeclarationKind as Kind, ManifestDeclaration, VirlangManifest};
-
 use crate::proto::domain::{ResourceOwner, Topology, TopologyEdge, TopologyNode};
+use std::collections::BTreeMap;
+use virlang::{ComponentManifest, VirlangManifest};
 
 pub fn topology(manifest: &VirlangManifest) -> anyhow::Result<Topology> {
-    GraphBuilder::from_manifest(manifest)?.finish()
+    anyhow::ensure!(
+        manifest.subsystems.len() == 1,
+        "topology requires exactly one subsystem"
+    );
+    let subsystem = &manifest.subsystems[0];
+    let components = manifest
+        .components
+        .iter()
+        .map(|c| (c.id.as_str(), c))
+        .collect::<BTreeMap<_, _>>();
+    let mut builder = GraphBuilder::default();
+    builder.nodes.push(TopologyNode {
+        id: subsystem.id.clone(),
+        kind: "subsystem".into(),
+        detail: serde_json::to_value(subsystem)?,
+    });
+    for contract in &subsystem.external_inputs {
+        let id = format!("input:{contract}");
+        builder
+            .nodes
+            .push(boundary(&id, "external_input", contract));
+        add(&mut builder.producers, contract, &id);
+    }
+    for contract in &subsystem.external_outputs {
+        let id = format!("output:{contract}");
+        builder
+            .nodes
+            .push(boundary(&id, "external_output", contract));
+        add(&mut builder.consumers, contract, &id);
+    }
+    for binding in &subsystem.components {
+        let component = components
+            .get(binding.component.as_str())
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("missing bound component `{}`", binding.component))?;
+        builder.component(component)?;
+    }
+    Ok(builder.finish())
 }
 
+#[derive(Default)]
 struct GraphBuilder {
     nodes: Vec<TopologyNode>,
     producers: BTreeMap<String, Vec<String>>,
     consumers: BTreeMap<String, Vec<String>>,
     resources: Vec<ResourceOwner>,
 }
-
 impl GraphBuilder {
-    fn from_manifest(manifest: &VirlangManifest) -> anyhow::Result<Self> {
-        let mut builder = Self {
-            nodes: Vec::new(),
-            producers: BTreeMap::new(),
-            consumers: BTreeMap::new(),
-            resources: Vec::new(),
-        };
-        for declaration in &manifest.declarations {
-            builder.add(declaration)?;
+    fn component(&mut self, c: &ComponentManifest) -> anyhow::Result<()> {
+        let kind = c.component_type.folder().trim_end_matches('s');
+        self.nodes.push(TopologyNode {
+            id: c.id.clone(),
+            kind: kind.into(),
+            detail: serde_json::to_value(c)?,
+        });
+        for contract in &c.emits {
+            add(&mut self.producers, contract, &c.id)
         }
-        Ok(builder)
-    }
-
-    fn add(&mut self, declaration: &ManifestDeclaration) -> anyhow::Result<()> {
-        match declaration.kind {
-            Kind::Subsystem => self.add_subsystem(declaration)?,
-            Kind::Lane => self.add_processing_node(declaration, false)?,
-            Kind::Authority => self.add_processing_node(declaration, true)?,
-            Kind::Projector => self.add_projector(declaration)?,
-            _ => {}
+        for contract in &c.accepts {
+            add(&mut self.consumers, contract, &c.id)
         }
-        Ok(())
-    }
-
-    fn add_subsystem(&mut self, declaration: &ManifestDeclaration) -> anyhow::Result<()> {
-        self.nodes.push(node(declaration)?);
-        for contract in contracts(declaration, "external_inputs") {
-            let id = format!("input:{contract}");
-            self.nodes
-                .push(boundary_node(&id, "external_input", contract));
-            add_contract(&mut self.producers, contract, &id);
-        }
-        for contract in contracts(declaration, "external_outputs") {
-            let id = format!("output:{contract}");
-            self.nodes
-                .push(boundary_node(&id, "external_output", contract));
-            add_contract(&mut self.consumers, contract, &id);
+        for resource in &c.writes {
+            self.resources.push(ResourceOwner {
+                resource: resource.clone(),
+                owner_id: c.id.clone(),
+                owner_kind: kind.into(),
+            });
         }
         Ok(())
     }
-
-    fn add_processing_node(
-        &mut self,
-        declaration: &ManifestDeclaration,
-        owns_resource: bool,
-    ) -> anyhow::Result<()> {
-        self.nodes.push(node(declaration)?);
-        self.add_contracts(declaration, "emits", true);
-        self.add_contracts(declaration, "accepts", false);
-        if owns_resource {
-            self.resources.push(owner(declaration)?);
-        }
-        Ok(())
-    }
-
-    fn add_projector(&mut self, declaration: &ManifestDeclaration) -> anyhow::Result<()> {
-        self.nodes.push(node(declaration)?);
-        self.add_contracts(declaration, "accepts", false);
-        self.resources.push(owner(declaration)?);
-        Ok(())
-    }
-
-    fn add_contracts(&mut self, declaration: &ManifestDeclaration, field: &str, produces: bool) {
-        let registry = if produces {
-            &mut self.producers
-        } else {
-            &mut self.consumers
-        };
-        for contract in contracts(declaration, field) {
-            add_contract(registry, contract, &declaration.id);
-        }
-    }
-
-    fn finish(self) -> anyhow::Result<Topology> {
+    fn finish(self) -> Topology {
         let mut edges = Vec::new();
         for (contract, producers) in self.producers {
-            let Some(consumers) = self.consumers.get(&contract) else {
-                continue;
-            };
-            for producer in producers {
-                for consumer in consumers {
-                    edges.push(TopologyEdge {
-                        contract: contract.clone(),
-                        producer: producer.clone(),
-                        consumer: consumer.clone(),
-                    });
+            if let Some(consumers) = self.consumers.get(&contract) {
+                for producer in producers {
+                    for consumer in consumers {
+                        edges.push(TopologyEdge {
+                            contract: contract.clone(),
+                            producer: producer.clone(),
+                            consumer: consumer.clone(),
+                        });
+                    }
                 }
             }
         }
-        Ok(Topology {
+        Topology {
             nodes: self.nodes,
             edges,
             resources: self.resources,
-        })
+        }
     }
 }
-
-fn add_contract(registry: &mut BTreeMap<String, Vec<String>>, contract: &str, node: &str) {
-    registry
-        .entry(contract.into())
-        .or_default()
-        .push(node.into());
+fn add(map: &mut BTreeMap<String, Vec<String>>, contract: &str, node: &str) {
+    map.entry(contract.into()).or_default().push(node.into())
 }
-
-fn node(declaration: &ManifestDeclaration) -> anyhow::Result<TopologyNode> {
-    Ok(TopologyNode {
-        id: declaration.id.clone(),
-        kind: declaration.kind.as_str().into(),
-        detail: serde_json::to_value(&declaration.fields)?,
-    })
-}
-
-fn boundary_node(id: &str, kind: &str, contract: &str) -> TopologyNode {
+fn boundary(id: &str, kind: &str, contract: &str) -> TopologyNode {
     TopologyNode {
         id: id.into(),
         kind: kind.into(),
-        detail: serde_json::json!({"contract": contract}),
+        detail: serde_json::json!({"contract":contract}),
     }
-}
-
-fn owner(declaration: &ManifestDeclaration) -> anyhow::Result<ResourceOwner> {
-    Ok(ResourceOwner {
-        resource: declaration
-            .text("owns")
-            .ok_or_else(|| anyhow::anyhow!("{} has no text field `owns`", declaration.id))?
-            .into(),
-        owner_id: declaration.id.clone(),
-        owner_kind: declaration.kind.as_str().into(),
-    })
-}
-
-fn contracts<'a>(declaration: &'a ManifestDeclaration, field: &str) -> &'a [String] {
-    declaration.list(field).unwrap_or_default()
 }

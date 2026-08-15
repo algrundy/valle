@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use virgil_core::plans::LanePlan;
+use virgil_core::plans::SubscriptionPlan;
 
 use crate::deploy::container::{ContainerSpec, RetainedRole};
 
@@ -36,15 +36,14 @@ pub struct DeploymentReceipt {
     pub intent: DeploymentIntent,
     pub workers: Vec<DeployedWorker>,
     pub retained_roles: Vec<RetainedRole>,
-    /// One entry per lane, so activation can persist each lane's exact plan
-    /// as the trusted authority `ControlPlane::schedule` resolves against.
+    /// One immutable runtime plan per executable component binding.
     #[serde(default)]
-    pub lane_plans: Vec<ActiveLanePlan>,
+    pub component_plans: Vec<ActiveComponentPlan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActiveLanePlan {
-    pub plan: LanePlan,
+pub struct ActiveComponentPlan {
+    pub plan: SubscriptionPlan,
     pub plan_digest: String,
 }
 
@@ -68,7 +67,7 @@ pub struct DeploymentIntent {
     pub deployment_id: Uuid,
     pub subsystem_id: String,
     pub manifest_digest: String,
-    /// Generic runtime template applied to each lane workload.
+    /// Generic runtime template applied to each component workload.
     pub container: ContainerSpec,
     /// Complete inputs for a privileged deployment agent to render workloads.
     pub workers: Vec<DeployedWorker>,

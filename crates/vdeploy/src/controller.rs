@@ -4,7 +4,7 @@ use futures_util::StreamExt;
 use object_store::{ObjectStore, ObjectStoreExt, path::Path};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use virlang::{DeclarationKind as Kind, VirlangManifest};
+use virlang::{ComponentManifest, ComponentType, VirlangManifest};
 
 pub const REQUEST_SUBJECT: &str = "virgil.control.deployments.requested";
 pub const PLANNED_SUBJECT: &str = "virgil.control.deployments.planned";
@@ -34,6 +34,7 @@ pub struct SubsystemDeployment {
     pub tenant_id: String,
     pub target_cohort: String,
     pub workers: Vec<WorkerDescription>,
+    pub retained_roles: Vec<RetainedRoleDescription>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,12 +47,21 @@ pub struct WorkerDescription {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetainedRoleDescription {
+    pub id: String,
+    pub kind: String,
+    pub minimum_replicas: u32,
+    pub maximum_replicas: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeploymentIntent {
     pub schema_version: u32,
     pub deployment_id: Uuid,
     pub manifest_digest: String,
-    /// The deployment unit is the subsystem, not each lane/service.
+    /// The deployment unit is the subsystem, not each component process.
     pub container: ContainerSpec,
+    pub retained_roles: Vec<RetainedRoleDescription>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +113,7 @@ pub fn lower_to_intent(
         schema_version: 1,
         deployment_id: deployment.deployment_id,
         manifest_digest: deployment.manifest_digest,
+        retained_roles: deployment.retained_roles,
         container: ContainerSpec {
             name: safe_name(&format!("virgil-{subsystem_id}")),
             image: image.into(),
@@ -131,27 +142,60 @@ pub fn describe(
     request: &DeploymentRequested,
     manifest: &VirlangManifest,
 ) -> anyhow::Result<SubsystemDeployment> {
-    let mut workers = Vec::new();
-    for declaration in &manifest.declarations {
-        let worker = match declaration.kind {
-            Kind::Lane => Some(WorkerDescription {
-                id: declaration.id.clone(),
-                kind: "lane".into(),
-                minimum_replicas: required_number(declaration, "minimum_replicas")?,
-                maximum_replicas: required_number(declaration, "maximum_replicas")?,
-                plan: serde_json::to_value(&declaration.fields)?,
+    let subsystem = manifest
+        .subsystems
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("manifest contains no subsystem"))?;
+    anyhow::ensure!(
+        manifest.subsystems.len() == 1,
+        "deployment manifests must contain exactly one subsystem"
+    );
+    let mut workers = Vec::with_capacity(subsystem.components.len());
+    let mut retained_roles = Vec::new();
+    for binding in &subsystem.components {
+        let component = manifest
+            .components
+            .iter()
+            .find(|component| component.id == binding.component)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "subsystem references missing component `{}`",
+                    binding.component
+                )
+            })?;
+        anyhow::ensure!(
+            component.version == binding.version,
+            "bound version for `{}` changed after compilation",
+            component.id
+        );
+        let minimum_replicas = configured_number(component, "minimum_replicas", 1)?;
+        let maximum_replicas = configured_number(component, "maximum_replicas", minimum_replicas)?;
+        anyhow::ensure!(
+            maximum_replicas >= minimum_replicas,
+            "{} maximum replicas is below its minimum",
+            component.id
+        );
+        let kind = component
+            .component_type
+            .folder()
+            .trim_end_matches('s')
+            .to_owned();
+        match component.component_type {
+            ComponentType::Worker | ComponentType::Fact => workers.push(WorkerDescription {
+                id: component.id.clone(),
+                kind,
+                minimum_replicas,
+                maximum_replicas,
+                plan: serde_json::to_value(component)?,
             }),
-            Kind::Authority | Kind::Projector => Some(WorkerDescription {
-                id: declaration.id.clone(),
-                kind: declaration.kind.as_str().into(),
-                minimum_replicas: 1,
-                maximum_replicas: required_number(declaration, "partitions")?,
-                plan: serde_json::to_value(&declaration.fields)?,
-            }),
-            _ => None,
-        };
-        if let Some(worker) = worker {
-            workers.push(worker);
+            ComponentType::Authority | ComponentType::Projection => {
+                retained_roles.push(RetainedRoleDescription {
+                    id: component.id.clone(),
+                    kind,
+                    minimum_replicas,
+                    maximum_replicas,
+                })
+            }
         }
     }
     anyhow::ensure!(
@@ -164,13 +208,21 @@ pub fn describe(
         tenant_id: request.tenant_id.clone(),
         target_cohort: request.target_cohort.clone(),
         workers,
+        retained_roles,
     })
 }
 
-fn required_number(declaration: &virlang::ManifestDeclaration, field: &str) -> anyhow::Result<u32> {
-    declaration
-        .number(field)
-        .ok_or_else(|| anyhow::anyhow!("{} has no integer field `{field}`", declaration.id))
+fn configured_number(
+    component: &ComponentManifest,
+    field: &str,
+    default: u32,
+) -> anyhow::Result<u32> {
+    let Some(value) = component.configuration.get(field) else {
+        return Ok(default);
+    };
+    let value = value.trim().trim_matches('"').parse::<u32>()?;
+    anyhow::ensure!(value > 0, "{} has a non-positive `{field}`", component.id);
+    Ok(value)
 }
 
 pub async fn run(
@@ -204,7 +256,8 @@ pub async fn run(
         let manifest = read_manifest(store.as_ref(), &request, &bucket).await?;
         let deployment = describe(&request, &manifest)?;
         let subsystem_id = manifest
-            .subsystem()
+            .subsystems
+            .first()
             .map(|subsystem| subsystem.id.as_str())
             .ok_or_else(|| anyhow::anyhow!("manifest contains no subsystem"))?;
         let intent = lower_to_intent(deployment, subsystem_id, &worker_image);
@@ -228,7 +281,7 @@ mod tests {
 
     #[tokio::test]
     async fn reads_verified_manifest_and_describes_worker_pool() -> anyhow::Result<()> {
-        let source = "component demo.component {\n implements: virgil:vact@1.0.0\n version: 1.0.0\n abi: virgil:vact@1.0.0\n accepts: [document.raw]\n emits: [fact.candidate]\n}\nsubsystem demo {\n version: 1.0.0\n document_types: [budget]\n external_inputs: [document.raw]\n external_outputs: [fact.candidate]\n lanes: [extract]\n scope: tenant\n}\nlane extract {\n subsystem: demo\n class: target\n engine: vact\n components: [demo.component@1.0.0]\n accepts: [document.raw]\n emits: [fact.candidate]\n minimum_replicas: 2\n maximum_replicas: 4\n concurrency: 1\n ordering: unordered\n audit_subject: virgil.audit.demo.extract\n audit_failure: required\n}";
+        let source = "component demo.component {\n type: worker\n implements: virgil:vact@1.0.0\n version: 1.0.0\n accepts: [document.raw]\n emits: [fact.candidate]\n minimum_replicas: 2\n maximum_replicas: 4\n}\nsubsystem demo {\n type: processing\n version: 1.0.0\n document_types: [budget]\n external_inputs: [document.raw]\n external_outputs: [fact.candidate]\n components: [workers/demo.component@1.0.0]\n scope: tenant\n}";
         let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
         let bytes = serde_json::to_vec(&manifest)?;
         let digest = blake3::hash(&bytes).to_hex().to_string();
@@ -253,8 +306,40 @@ mod tests {
         };
         let loaded = read_manifest(&store, &request, "systems").await?;
         let deployment = describe(&request, &loaded)?;
-        assert_eq!(deployment.workers[0].id, "extract");
+        assert_eq!(deployment.workers[0].id, "demo.component");
         assert_eq!(deployment.workers[0].minimum_replicas, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn separates_executable_and_retained_component_types() -> anyhow::Result<()> {
+        let source = include_str!("../../virlang/examples/municipal-finance.vir");
+        let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
+        let request = DeploymentRequested {
+            deployment_id: Uuid::nil(),
+            manifest: BlobRef {
+                bucket: "systems".into(),
+                key: "unused".into(),
+                blake3: "digest".into(),
+                size_bytes: 0,
+                scope: "t1".into(),
+            },
+            tenant_id: "t1".into(),
+            target_cohort: "default".into(),
+        };
+        let deployment = describe(&request, &manifest)?;
+        assert!(
+            deployment
+                .workers
+                .iter()
+                .any(|worker| worker.kind == "fact")
+        );
+        assert!(
+            deployment
+                .retained_roles
+                .iter()
+                .any(|role| role.kind == "projection")
+        );
         Ok(())
     }
 
@@ -302,6 +387,7 @@ mod tests {
             tenant_id: "t1".into(),
             target_cohort: "default".into(),
             workers: vec![],
+            retained_roles: vec![],
         };
         let intent = lower_to_intent(deployment, "demo", "virgil/vworker:dev");
         assert_eq!(intent.container.name, "virgil-demo");

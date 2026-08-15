@@ -7,7 +7,7 @@ pub struct ContainerSpec {
 }
 
 impl ContainerSpec {
-    /// Generic runtime template configured per lane by its immutable plan.
+    /// Generic runtime template configured per component by its immutable plan.
     pub fn vworker(image: impl Into<String>) -> Self {
         Self {
             image: image.into(),

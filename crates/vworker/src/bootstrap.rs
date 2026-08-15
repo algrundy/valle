@@ -1,6 +1,6 @@
 use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
-use virgil_core::plans::LanePlan;
+use virgil_core::plans::SubscriptionPlan;
 
 use crate::PlanBlobStore;
 
@@ -59,7 +59,7 @@ pub struct PlanObjectRef {
 pub struct PlanSource {
     pub object: PlanObjectRef,
     pub digest: String,
-    pub plan: LanePlan,
+    pub plan: SubscriptionPlan,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,7 +106,7 @@ impl WorkerBootstrap {
                 "worker plan digest mismatch"
             );
         }
-        let plan: LanePlan = serde_json::from_slice(&bytes)?;
+        let plan: SubscriptionPlan = serde_json::from_slice(&bytes)?;
         plan.validate()?;
         Ok(PlanSource {
             object,
@@ -135,7 +135,7 @@ impl PlanSource {
             digest_algorithm: "blake3",
             digest: &self.digest,
             subsystem: &self.plan.subsystem_id,
-            lane: &self.plan.lane_id,
+            lane: &self.plan.subscription_id,
             maximum_concurrency: self.plan.worker.maximum_concurrency,
             input_transport,
             output_transport,

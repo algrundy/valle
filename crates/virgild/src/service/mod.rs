@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use uuid::Uuid;
-use virgil_core::{jobs::Job, plans::LanePlan};
+use virgil_core::{jobs::Job, plans::SubscriptionPlan};
 
 use crate::{
     data::pgsql::postgres::PostgresRepository,
@@ -42,23 +42,21 @@ impl ControlPlane {
             .await
     }
 
-    /// Derives all scheduling authority from the active `LanePlan` rather
-    /// than from the request: the caller names a binding, not capabilities
-    /// or limits.
+    /// Derives all scheduling authority from the active component plan.
     pub async fn schedule(
         &self,
         request: ScheduleRequest,
     ) -> Result<DispatchJob, ControlPlaneError> {
         validate_subject_segment("subsystem", &request.subsystem_id)?;
-        validate_subject_segment("lane", &request.lane_id)?;
+        validate_subject_segment("component", &request.component_id)?;
 
-        let lane_plan = self
+        let component_plan = self
             .repository
-            .resolve_active_lane_plan(&request.subsystem_id, &request.lane_id)
+            .resolve_active_component_plan(&request.subsystem_id, &request.component_id)
             .await?;
 
-        let binding = lane_plan
-            .binding(&request.binding_id)
+        let binding = component_plan
+            .binding(&request.component_id)
             .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
 
         let release = self
@@ -70,7 +68,7 @@ impl ControlPlane {
             .await?;
 
         let dispatch_id = Uuid::now_v7();
-        let job = build_authorized_job(&lane_plan, &request, dispatch_id, &release)?;
+        let job = build_authorized_job(&component_plan, &request, dispatch_id, &release)?;
 
         let dispatch = DispatchJob {
             dispatch_id,
@@ -85,18 +83,18 @@ impl ControlPlane {
 }
 
 /// The pure scheduling decision, isolated from Postgres I/O so it can be
-/// exercised directly: given the trusted active `LanePlan` and a resolved
+/// exercised directly: given the trusted active component runtime plan and a resolved
 /// release, this is the only place a `Job` gets built. `ScheduleRequest`
 /// carries no capability or limit fields at all, so nothing here can read
-/// authority from the caller — it comes entirely from `lane_plan`.
+/// authority from the caller — it comes entirely from `component_plan`.
 fn build_authorized_job(
-    lane_plan: &LanePlan,
+    component_plan: &SubscriptionPlan,
     request: &ScheduleRequest,
     dispatch_id: Uuid,
     release: &ComponentRelease,
 ) -> Result<Job, ControlPlaneError> {
-    let binding = lane_plan
-        .binding(&request.binding_id)
+    let binding = component_plan
+        .binding(&request.component_id)
         .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
 
     if release.component_id != release.descriptor.component_id.as_str()
@@ -136,11 +134,17 @@ mod tests {
 
     use virgil_core::{
         audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
-        components::{AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId, HostCapability},
+        components::{
+            AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId,
+            HostCapability,
+        },
         context::ExecutionContext,
         jobs::InvocationLimits,
         objects::{ContentDigest, ObjectRef, SignedObjectRef},
-        plans::{ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TransportPlan, WorkerPlan},
+        plans::{
+            ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan,
+            TransportPlan, WorkerPlan,
+        },
     };
 
     use super::*;
@@ -187,13 +191,13 @@ mod tests {
         })
     }
 
-    fn lane_plan() -> anyhow::Result<LanePlan> {
-        Ok(LanePlan {
+    fn component_plan() -> anyhow::Result<SubscriptionPlan> {
+        Ok(SubscriptionPlan {
             schema_version: 2,
             subsystem_id: "csv-transform".into(),
-            lane_id: "extract".into(),
+            subscription_id: "virgil.csv-to-json".into(),
             bindings: vec![ComponentBinding {
-                id: "csv-to-json".into(),
+                id: "virgil.csv-to-json".into(),
                 component_id: ComponentId::declared("virgil.csv-to-json")?,
                 version: Some(ComponentVersion::declared("0.1.0")?),
                 accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
@@ -231,8 +235,7 @@ mod tests {
         Ok(ScheduleRequest {
             execution: ExecutionContext::public("execution-1", "trace-1"),
             subsystem_id: "csv-transform".into(),
-            lane_id: "extract".into(),
-            binding_id: "csv-to-json".into(),
+            component_id: "virgil.csv-to-json".into(),
             inputs: vec![],
             idempotency_key: "csv-test-1".into(),
         })
@@ -246,16 +249,15 @@ mod tests {
         let _ = ScheduleRequest {
             execution: ExecutionContext::public("e", "t"),
             subsystem_id: "s".into(),
-            lane_id: "l".into(),
-            binding_id: "b".into(),
+            component_id: "c".into(),
             inputs: vec![],
             idempotency_key: "i".into(),
         };
     }
 
     #[test]
-    fn a_job_is_built_using_only_the_active_lane_binding_authority() -> anyhow::Result<()> {
-        let plan = lane_plan()?;
+    fn a_job_is_built_using_only_the_active_component_authority() -> anyhow::Result<()> {
+        let plan = component_plan()?;
         let mut request = request()?;
         request.inputs = vec![virgil_core::jobs::TypedObjectRef {
             contract: ContractId::declared("document.csv")?,
@@ -271,16 +273,16 @@ mod tests {
         let release = release(BTreeSet::new())?;
 
         let job = build_authorized_job(&plan, &request, Uuid::nil(), &release)?;
-        assert_eq!(job.binding_id, "csv-to-json");
+        assert_eq!(job.binding_id, "virgil.csv-to-json");
         assert_eq!(job.descriptor_ref, release.descriptor_ref);
         Ok(())
     }
 
     #[test]
     fn scheduling_against_an_unknown_binding_is_rejected() -> anyhow::Result<()> {
-        let plan = lane_plan()?;
+        let plan = component_plan()?;
         let mut request = request()?;
-        request.binding_id = "does-not-exist".into();
+        request.component_id = "does-not-exist".into();
         let release = release(BTreeSet::new())?;
 
         let error = build_authorized_job(&plan, &request, Uuid::nil(), &release)
@@ -291,9 +293,9 @@ mod tests {
 
     #[test]
     fn a_release_requiring_an_ungranted_capability_cannot_be_scheduled() -> anyhow::Result<()> {
-        let plan = lane_plan()?;
+        let plan = component_plan()?;
         let request = request()?;
-        // The lane binding grants no capabilities; nothing in the request
+        // The component plan grants no capabilities; nothing in the request
         // could have widened that even if it tried, because `ScheduleRequest`
         // has no capability field to widen it with.
         let release = release(BTreeSet::from([HostCapability::HttpApprovedSource]))?;

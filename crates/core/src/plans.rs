@@ -16,10 +16,10 @@ use crate::{
 /// addressable by a `Job.binding_id`, and a worker invokes exactly one
 /// binding per job.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LanePlan {
+pub struct SubscriptionPlan {
     pub schema_version: u32,
     pub subsystem_id: String,
-    pub lane_id: String,
+    pub subscription_id: String,
 
     pub bindings: Vec<ComponentBinding>,
 
@@ -29,14 +29,14 @@ pub struct LanePlan {
     pub worker: WorkerPlan,
 }
 
-impl LanePlan {
+impl SubscriptionPlan {
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.schema_version > 0,
             "lane plan schema version must be positive"
         );
         validate_token("subsystem id", &self.subsystem_id)?;
-        validate_token("lane id", &self.lane_id)?;
+        validate_token("lane id", &self.subscription_id)?;
         anyhow::ensure!(!self.bindings.is_empty(), "lane plan declares no bindings");
 
         let mut seen = BTreeSet::new();

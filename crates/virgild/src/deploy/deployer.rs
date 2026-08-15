@@ -7,9 +7,9 @@ use uuid::Uuid;
 use virlang::VirlangManifest;
 
 use crate::deploy::{
+    component::CompiledComponent,
     container::ContainerSpec,
-    deploy_config::{ActiveLanePlan, DeploymentConfig, DeploymentIntent, DeploymentReceipt},
-    lane::CompiledLane,
+    deploy_config::{ActiveComponentPlan, DeploymentConfig, DeploymentIntent, DeploymentReceipt},
     manifest::ManifestIndex,
 };
 
@@ -69,20 +69,22 @@ impl DeploymentBundle {
         config: &DeploymentConfig,
     ) -> anyhow::Result<Self> {
         let index = ManifestIndex::new(manifest)?;
-        let lanes = index
-            .lanes()
-            .map(|lane| CompiledLane::compile(&index, lane, &config.plan_bucket))
+        let components = index
+            .runnable_components()
+            .map(|(binding, component)| {
+                CompiledComponent::compile(&index, binding, component, &config.plan_bucket)
+            })
             .collect::<anyhow::Result<Vec<_>>>()?;
 
-        let workers = lanes
+        let workers = components
             .iter()
             .map(|lane| lane.worker.clone())
             .collect::<Vec<_>>();
-        let lane_plans = lanes
+        let component_plans = components
             .iter()
-            .map(|lane| ActiveLanePlan {
-                plan: lane.plan.clone(),
-                plan_digest: lane.worker.plan_digest.clone(),
+            .map(|component| ActiveComponentPlan {
+                plan: component.plan.clone(),
+                plan_digest: component.worker.plan_digest.clone(),
             })
             .collect::<Vec<_>>();
         let intent = DeploymentIntent {
@@ -98,13 +100,13 @@ impl DeploymentBundle {
             intent,
             workers,
             retained_roles: index.retained_roles().to_vec(),
-            lane_plans,
+            component_plans,
         };
-        let objects = lanes
+        let objects = components
             .into_iter()
-            .map(|lane| StoredObject {
-                key: lane.worker.plan_key,
-                bytes: lane.bytes,
+            .map(|component| StoredObject {
+                key: component.worker.plan_key,
+                bytes: component.bytes,
             })
             .collect();
         Ok(Self { receipt, objects })

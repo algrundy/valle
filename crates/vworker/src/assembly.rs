@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use virgil_core::plans::{InputTransport, LanePlan, OutputTransport};
+use virgil_core::plans::{InputTransport, SubscriptionPlan, OutputTransport};
 
 use crate::{PlanBlobStore, PlanSource, Worker, WorkerBootstrap};
 
@@ -38,7 +38,7 @@ pub enum RuntimeAdapter {
 
 
 impl AdapterRequirements {
-    pub fn from_plan(plan: &LanePlan) -> Self {
+    pub fn from_plan(plan: &SubscriptionPlan) -> Self {
         Self {
             input: match &plan.transport.input {
                 InputTransport::Local => InputAdapter::Local,

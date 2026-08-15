@@ -15,7 +15,7 @@ use virgil_core::{
     cache::ComponentCache,
     components::ComponentDescriptor,
     jobs::{InvocationLimits, Job},
-    plans::{ComponentBinding, LanePlan},
+    plans::{ComponentBinding, SubscriptionPlan},
     policy::ExecutionAuthorizer,
     runtime::{ComponentEngine, ComponentOutput},
     transport::{FailureDisposition, ResultPublisher, WorkSource},
@@ -46,7 +46,7 @@ impl Default for WorkerConfig {
 /// this exact, unchanging plan.
 pub struct Worker {
     config: WorkerConfig,
-    lane: Arc<LanePlan>,
+    lane: Arc<SubscriptionPlan>,
     source: Arc<dyn WorkSource>,
     artifacts: Arc<dyn ArtifactResolver>,
     components: Arc<dyn ComponentCache>,
@@ -62,7 +62,7 @@ impl Worker {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: WorkerConfig,
-        lane: Arc<LanePlan>,
+        lane: Arc<SubscriptionPlan>,
         source: Arc<dyn WorkSource>,
         artifacts: Arc<dyn ArtifactResolver>,
         components: Arc<dyn ComponentCache>,

@@ -9,7 +9,6 @@ use vdeploy::{
 fn compiled() -> vdeploy::CompiledPlan {
     let vactp = VactDevPlan {
         subsystem_id: "csv-demo".into(),
-        lane_id: "extract".into(),
         component_id: "virgil.csv-to-json".into(),
         component_version: "0.1.0".into(),
         input_contract: "document.csv".into(),
@@ -23,13 +22,10 @@ fn compiled() -> vdeploy::CompiledPlan {
     compile(&serde_json::to_vec_pretty(&plan).unwrap()).unwrap()
 }
 
-
-
 #[test]
 fn compilation_is_canonical_and_content_addressed() {
     let vactp = VactDevPlan {
         subsystem_id: "csv-demo".into(),
-        lane_id: "extract".into(),
         component_id: "virgil.csv-to-json".into(),
         component_version: "0.1.0".into(),
         input_contract: "document.csv".into(),

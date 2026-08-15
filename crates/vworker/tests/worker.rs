@@ -19,7 +19,7 @@ use virgil_core::{
     context::ExecutionContext,
     jobs::{InvocationLimits, Job, TypedObjectRef},
     objects::{ContentDigest, ObjectRef, SignedObjectRef},
-    plans::{ComponentBinding, LanePlan},
+    plans::{ComponentBinding, SubscriptionPlan},
     policy::ExecutionAuthorizer,
     runtime::{CompiledComponent, ComponentEngine, ComponentFailure, ComponentOutput},
     transport::{Delivery, FailureDisposition, ResultPublisher, WorkSource},
@@ -237,15 +237,15 @@ fn binding() -> anyhow::Result<ComponentBinding> {
     })
 }
 
-fn lane(bindings: Vec<ComponentBinding>) -> anyhow::Result<Arc<LanePlan>> {
+fn lane(bindings: Vec<ComponentBinding>) -> anyhow::Result<Arc<SubscriptionPlan>> {
     use virgil_core::{
         audit::{AuditFailurePolicy as Policy, AuditPlan, AuditSinkPlan},
         plans::{InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TransportPlan, WorkerPlan},
     };
-    Ok(Arc::new(LanePlan {
+    Ok(Arc::new(SubscriptionPlan {
         schema_version: 2,
         subsystem_id: "csv-transform".into(),
-        lane_id: "extract".into(),
+        subscription_id: "extract".into(),
         bindings,
         transport: TransportPlan {
             input: InputTransport::Local,
@@ -309,7 +309,7 @@ fn job(binding_id: &str, descriptor_object: ObjectRef) -> anyhow::Result<Job> {
 
 #[allow(clippy::too_many_arguments)]
 fn worker(
-    lane_plan: Arc<LanePlan>,
+    lane_plan: Arc<SubscriptionPlan>,
     artifacts: Arc<Artifacts>,
     components: Arc<Components>,
     publisher: Arc<Publisher>,

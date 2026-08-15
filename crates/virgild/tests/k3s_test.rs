@@ -9,34 +9,24 @@ use virlang::{CompileOptions, LanguageProfile};
 #[test]
 fn virlang_lowers_to_actionable_k3s_deployments() -> anyhow::Result<()> {
     let source = r#"
-component demo.extractor {
+component extract {
+    type: worker
     implements: virgil:vact@1.0.0
     version: 1.0.0
     abi: virgil:vact@1.0.0
     accepts: [document.raw]
     emits: [fact.candidate]
+    minimum_replicas: 2
+    maximum_replicas: 6
+    concurrency: 2
 }
 subsystem demo {
     version: 1.0.0
     document_types: [budget]
     external_inputs: [document.raw]
     external_outputs: [fact.candidate]
-    lanes: [extract]
+    components: [workers/extract@1.0.0]
     scope: tenant
-}
-lane extract {
-    subsystem: demo
-    class: target
-    engine: vact
-    components: [demo.extractor@1.0.0]
-    accepts: [document.raw]
-    emits: [fact.candidate]
-    minimum_replicas: 2
-    maximum_replicas: 6
-    concurrency: 2
-    ordering: unordered
-    audit_subject: virgil.audit.demo.extract
-    audit_failure: required
 }
 "#;
     let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
@@ -88,7 +78,7 @@ lane extract {
             && entry["value"]
                 .as_str()
                 .unwrap()
-                .starts_with("deployments/demo/extract/")
+                .starts_with("deployments/demo/components/extract/")
     }));
     assert!(env.iter().any(|entry| {
         entry["name"] == "MINIO_SECRET_KEY"

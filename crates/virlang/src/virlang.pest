@@ -1,25 +1,21 @@
-program     = { SOI ~ gap* ~ (declaration ~ gap*)* ~ EOI }
-declaration = { kind ~ horizontal+ ~ identifier ~ gap* ~ "{" ~ body_gap* ~ (field ~ body_gap*)* ~ "}" }
+program = { SOI ~ gap* ~ (declaration ~ gap*)* ~ EOI }
+
+declaration = { identifier ~ horizontal+ ~ identifier ~ gap* ~ "{" ~ body_gap* ~ (field ~ body_gap*)* ~ "}" }
 field       = { identifier ~ horizontal* ~ ":" ~ horizontal* ~ value ~ horizontal* ~ comma? ~ horizontal* ~ field_end }
 
-kind = {
-    "source" | "component" | "flow" | "extract" | "fact" | "projection" |
-    "query" | "compare" | "upload" | "assert" | "subsystem" | "lane" |
-    "authority" | "projector"
-}
-
-value     = { list | quoted | bare }
-list      = { "[" ~ list_space* ~ (list_item ~ list_space* ~ ("," ~ list_space* ~ list_item ~ list_space*)*)? ~ "]" }
-list_item = { quoted | list_bare }
-quoted    = @{ "\"" ~ ("\\" ~ ANY | !"\"" ~ ANY)* ~ "\"" }
-bare      = @{ (!("," | "]" | NEWLINE | "}") ~ ANY)+ }
-list_bare = @{ (!("," | "]" | NEWLINE) ~ ANY)+ }
+// Values remain strings at the syntax boundary. Lowering owns their meaning.
+value       = @{ value_part+ }
+value_part  = _{ quoted | list | object | bare }
+quoted      = { "\"" ~ ("\\" ~ ANY | !"\"" ~ ANY)* ~ "\"" }
+list        = { "[" ~ (quoted | list | object | !"]" ~ ANY)* ~ "]" }
+object      = { "{" ~ (quoted | list | object | !"}" ~ ANY)* ~ "}" }
+bare        = { !(NEWLINE | "}") ~ ANY }
 
 identifier = @{ (ASCII_ALPHANUMERIC | "_" | "-" | ".")+ }
 comma      = _{ "," }
 field_end  = _{ NEWLINE+ | &"}" }
+
 horizontal = _{ " " | "\t" }
-list_space = _{ horizontal | NEWLINE }
 comment    = _{ "//" ~ (!NEWLINE ~ ANY)* ~ NEWLINE? }
 gap        = _{ horizontal | NEWLINE | comment }
 body_gap   = _{ horizontal | NEWLINE | comment }
