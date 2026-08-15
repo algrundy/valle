@@ -13,6 +13,7 @@ use core::{
         ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TramPlan,
         TransportPlan, WorkerPlan,
     },
+    transport::WorkEnvelope,
 };
 
 fn limits() -> InvocationLimits {
@@ -205,6 +206,26 @@ fn serialization_round_trips_for_shared_documents() -> anyhow::Result<()> {
     let job = job()?;
     let job_bytes = serde_json::to_vec(&job)?;
     assert_eq!(serde_json::from_slice::<Job>(&job_bytes)?, job);
+    Ok(())
+}
+
+#[test]
+fn work_envelope_is_pinned_to_one_subsystem_and_tram() -> anyhow::Result<()> {
+    let envelope = WorkEnvelope {
+        schema_version: 1,
+        subsystem_id: "csv-transform".into(),
+        tram_id: "extract".into(),
+        job: job()?,
+    };
+    envelope.validate_for("csv-transform", "extract")?;
+    assert!(envelope.validate_for("another-system", "extract").is_err());
+    assert!(
+        envelope
+            .validate_for("csv-transform", "another-tram")
+            .is_err()
+    );
+    let bytes = serde_json::to_vec(&envelope)?;
+    assert_eq!(serde_json::from_slice::<WorkEnvelope>(&bytes)?, envelope);
     Ok(())
 }
 

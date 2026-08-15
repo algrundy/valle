@@ -7,6 +7,7 @@ use uuid::Uuid;
 use virgil_core::{
     jobs::Job,
     plans::{InputTransport, TramPlan},
+    transport::WorkEnvelope,
 };
 
 use crate::{
@@ -75,7 +76,6 @@ impl ControlPlane {
 
         let dispatch = DispatchJob {
             dispatch_id,
-            subsystem: request.subsystem_id,
             subject: match &component_plan.transport.input {
                 InputTransport::Nats { subject, .. } => subject.clone(),
                 InputTransport::Local => {
@@ -84,7 +84,12 @@ impl ControlPlane {
                     ));
                 }
             },
-            job,
+            envelope: WorkEnvelope {
+                schema_version: 1,
+                subsystem_id: component_plan.subsystem_id.clone(),
+                tram_id: component_plan.tram_id.clone(),
+                job,
+            },
             created_at: Utc::now(),
         };
 

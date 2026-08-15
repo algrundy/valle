@@ -19,6 +19,21 @@ pub enum Command {
     Check(WorkerBootstrap),
     /// Retrieve a worker plan, assemble adapters, and consume work.
     Run(WorkerBootstrap),
+    /// Check only the local worker heartbeat used by container probes.
+    Health(HealthCheck),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct HealthCheck {
+    #[arg(
+        long,
+        env = "VWORKER_HEALTH_FILE",
+        default_value = "/tmp/vworker-health"
+    )]
+    pub health_file: std::path::PathBuf,
+
+    #[arg(long, env = "VWORKER_HEALTH_MAX_AGE_SECONDS", default_value_t = 90)]
+    pub maximum_age_seconds: u64,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -46,6 +61,14 @@ pub struct WorkerBootstrap {
         default_value = "./target/vworker-cache"
     )]
     pub cache_root: std::path::PathBuf,
+
+    /// Local heartbeat file; this is deliberately independent of Snoop.
+    #[arg(
+        long,
+        env = "VWORKER_HEALTH_FILE",
+        default_value = "/tmp/vworker-health"
+    )]
+    pub health_file: std::path::PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

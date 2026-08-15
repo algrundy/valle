@@ -40,6 +40,8 @@ impl Job {
         validate_token("job id", &self.id)?;
         validate_token("idempotency key", &self.idempotency_key)?;
         validate_token("component binding id", &self.binding_id)?;
+        validate_token("execution id", &self.execution.execution_id)?;
+        validate_token("trace id", &self.execution.trace_id)?;
 
         self.descriptor_ref.validate()?;
 

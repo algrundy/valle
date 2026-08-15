@@ -93,6 +93,10 @@ pub enum HostCapability {
     ReadInputObject,
     WriteOutputObject,
     WriteIntermediateObject,
+    /// Read-only access through the worker's long-lived ClickHouse client.
+    ReadClickhouse,
+    /// Read-only access through the worker's long-lived PostgreSQL pool.
+    ReadPostgres,
     HttpApprovedSource,
     EmitProgress,
     StructuredLog,

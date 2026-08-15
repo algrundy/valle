@@ -1,6 +1,56 @@
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 
-use crate::{jobs::Job, runtime::ComponentOutput};
+use crate::{components::ContractId, jobs::Job, objects::ObjectRef, runtime::ComponentOutput};
+
+/// The durable NATS payload for one unit of work. The outer identity prevents
+/// a valid job for one tram from being replayed into another tram's consumer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkEnvelope {
+    pub schema_version: u32,
+    pub subsystem_id: String,
+    pub tram_id: String,
+    pub job: Job,
+}
+
+impl WorkEnvelope {
+    pub fn validate_for(&self, subsystem_id: &str, tram_id: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.schema_version > 0,
+            "work envelope schema version must be positive"
+        );
+        anyhow::ensure!(
+            self.subsystem_id == subsystem_id,
+            "work envelope subsystem does not match the pinned tram"
+        );
+        anyhow::ensure!(
+            self.tram_id == tram_id,
+            "work envelope tram does not match the pinned tram"
+        );
+        self.job.validate()
+    }
+}
+
+/// A result is published only after its bytes have been durably materialized.
+/// NATS carries references, not potentially multi-megabyte component output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultEnvelope {
+    pub schema_version: u32,
+    pub subsystem_id: String,
+    pub tram_id: String,
+    pub job_id: String,
+    pub execution_id: String,
+    pub trace_id: String,
+    pub binding_id: String,
+    pub outputs: Vec<PublishedOutput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishedOutput {
+    pub contract: ContractId,
+    pub object: ObjectRef,
+    pub emitted_records: u64,
+}
 
 #[derive(Debug, Clone)]
 pub struct Delivery {

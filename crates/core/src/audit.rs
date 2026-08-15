@@ -58,6 +58,7 @@ pub struct AuditEvent {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum AuditEventKind {
     WorkerStarted,
+    WorkerHeartbeat,
     WorkerStopped,
     JobReceived {
         attempt: u32,
