@@ -64,17 +64,19 @@ fn config() -> DeploymentConfig {
 async fn deployer_publishes_one_plan_per_tram() -> anyhow::Result<()> {
     let manifest = virlang::compile(SOURCE, CompileOptions::system(LanguageProfile::Virgil))?;
     let store = Arc::new(InMemory::new());
-    let deployment = Deployer::with_store(config(), store.clone())
+    let deployments = Deployer::with_store(config(), store.clone())
         .deploy(&manifest.manifest_digest, &manifest)
         .await?;
+    let deployment = &deployments[0];
+    assert_eq!(deployments.len(), 1);
     assert_eq!(deployment.trams.len(), 2);
-    assert_eq!(deployment.services.len(), 2);
     let extract = deployment
         .trams
         .iter()
         .find(|tram| tram.plan.tram_id == "extract")
         .unwrap();
-    assert_eq!(extract.plan.worker.minimum_replicas, 2);
+    assert_eq!(extract.minimum_replicas, 2);
+    assert_eq!(extract.maximum_replicas, 4);
     assert_eq!(extract.plan.worker.maximum_concurrency, 2);
     for tram in &deployment.trams {
         let bytes = store
@@ -86,6 +88,41 @@ async fn deployer_publishes_one_plan_per_tram() -> anyhow::Result<()> {
             blake3::hash(&bytes).to_hex().as_str(),
             tram.object.digest().hex()
         );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn deployer_publishes_every_subsystem() -> anyhow::Result<()> {
+    let source = r#"
+component shared {
+ type: worker
+ implements: virgil:vact@1.0.0
+ version: 1.0.0
+ accepts: [document.raw]
+ emits: [document.normalized]
+}
+subsystem alpha {
+ version: 1.0.0
+ components: [workers/shared@1.0.0]
+}
+subsystem beta {
+ version: 1.0.0
+ components: [workers/shared@1.0.0]
+}
+"#;
+    let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
+    let store = Arc::new(InMemory::new());
+    let deployments = Deployer::with_store(config(), store.clone())
+        .deploy(&manifest.manifest_digest, &manifest)
+        .await?;
+
+    assert_eq!(deployments.len(), 2);
+    for deployment in &deployments {
+        assert_eq!(deployment.trams.len(), 1);
+        let tram = &deployment.trams[0];
+        assert_eq!(tram.plan.subsystem_id, deployment.subsystem_id);
+        store.get(&Path::parse(tram.object.object_key())?).await?;
     }
     Ok(())
 }

@@ -14,7 +14,8 @@ use virgil_core::{
     artifacts::{ArtifactResolver, VerifiedArtifact},
     audit::{AuditEvent, AuditEventKind, AuditFailurePolicy, AuditSink, WorkerIdentity},
     components::{
-        AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId, HostCapability,
+        AbiVersion, ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId,
+        HostCapability,
     },
     context::ExecutionContext,
     jobs::{InvocationLimits, Job, TypedObjectRef},
@@ -198,6 +199,7 @@ const BINDING_ID: &str = "csv-to-json";
 fn binding() -> anyhow::Result<ComponentBinding> {
     Ok(ComponentBinding {
         id: BINDING_ID.into(),
+        component_type: ComponentType::Worker,
         component_id: ComponentId::declared("virgil.csv-to-json")?,
         version: Some(ComponentVersion::declared("0.1.0")?),
         accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
@@ -238,8 +240,6 @@ fn tram(bindings: Vec<ComponentBinding>) -> anyhow::Result<Arc<TramPlan>> {
             failure_policy: Policy::Required,
         },
         worker: WorkerPlan {
-            minimum_replicas: 1,
-            maximum_replicas: 4,
             artifact_cache_bytes: 256 * 1024 * 1024,
             compiled_cache_bytes: 256 * 1024 * 1024,
             maximum_concurrency: 1,

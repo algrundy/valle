@@ -1,13 +1,11 @@
 use crate::proto::domain::{ResourceOwner, Topology, TopologyEdge, TopologyNode};
 use std::collections::BTreeMap;
-use virlang::{ComponentManifest, VirlangManifest};
+use virlang::{ComponentManifest, SubsystemManifest, VirlangManifest};
 
-pub fn topology(manifest: &VirlangManifest) -> anyhow::Result<Topology> {
-    anyhow::ensure!(
-        manifest.subsystems.len() == 1,
-        "topology requires exactly one subsystem"
-    );
-    let subsystem = &manifest.subsystems[0];
+pub fn topology(
+    manifest: &VirlangManifest,
+    subsystem: &SubsystemManifest,
+) -> anyhow::Result<Topology> {
     let components = manifest
         .components
         .iter()

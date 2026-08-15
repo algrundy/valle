@@ -37,25 +37,28 @@ impl Deployer {
         &self,
         manifest_digest: &str,
         manifest: &VirlangManifest,
-    ) -> anyhow::Result<DeploymentPlan> {
-        let deployment = planner::compile(manifest_digest, manifest, &self.config)?;
-        for tram in &deployment.trams {
-            let bytes = serde_json::to_vec(&tram.plan)?;
-            anyhow::ensure!(
-                bytes.len() as u64 == tram.object.size_bytes()
-                    && blake3::hash(&bytes).to_hex().as_str() == tram.object.digest().hex(),
-                "compiled tram object reference does not match its plan"
+    ) -> anyhow::Result<Vec<DeploymentPlan>> {
+        let deployments = planner::compile(manifest_digest, manifest, &self.config)?;
+
+        for deployment in &deployments {
+            for tram in &deployment.trams {
+                let bytes = serde_json::to_vec(&tram.plan)?;
+                anyhow::ensure!(
+                    bytes.len() as u64 == tram.object.size_bytes()
+                        && blake3::hash(&bytes).to_hex().as_str() == tram.object.digest().hex(),
+                    "compiled tram object reference does not match its plan"
+                );
+                publish_immutable(self.plans.as_ref(), tram.object.object_key(), &bytes).await?;
+            }
+            let bytes = serde_json::to_vec(&deployment)?;
+            let digest = blake3::hash(&bytes).to_hex().to_string();
+            let key = format!(
+                "deployment-plans/{}/{digest}.json",
+                deployment.deployment_id
             );
-            publish_immutable(self.plans.as_ref(), tram.object.object_key(), &bytes).await?;
+            publish_immutable(self.plans.as_ref(), &key, &bytes).await?;
         }
-        let bytes = serde_json::to_vec(&deployment)?;
-        let digest = blake3::hash(&bytes).to_hex().to_string();
-        let key = format!(
-            "deployment-plans/{}/{digest}.json",
-            deployment.deployment_id
-        );
-        publish_immutable(self.plans.as_ref(), &key, &bytes).await?;
-        Ok(deployment)
+        Ok(deployments)
     }
 }
 

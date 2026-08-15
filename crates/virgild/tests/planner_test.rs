@@ -1,4 +1,4 @@
-use virgil_core::plans::InputTransport;
+use virgil_core::{components::ComponentType, plans::InputTransport};
 use virgild::deploy::{deploy_config::DeploymentConfig, planner};
 use virlang::{CompileOptions, LanguageProfile};
 
@@ -15,20 +15,23 @@ fn config() -> DeploymentConfig {
 }
 
 #[test]
-fn compiles_directly_to_a_deployment_plan() -> anyhow::Result<()> {
+fn compiles_directly_to_deployment_plans() -> anyhow::Result<()> {
     let source = include_str!("../../virlang/examples/municipal-finance.vir");
     let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
-    let deployment = planner::compile("stored-manifest-digest", &manifest, &config())?;
+    let deployments = planner::compile("stored-manifest-digest", &manifest, &config())?;
+    let deployment = &deployments[0];
 
+    assert_eq!(deployments.len(), 1);
     assert_eq!(deployment.subsystem_id, "municipal-finance");
     assert_eq!(deployment.manifest_digest, "stored-manifest-digest");
     assert_eq!(deployment.trams.len(), 3);
-    assert_eq!(deployment.services.len(), 1);
     assert!(
         deployment
             .trams
             .iter()
-            .any(|tram| tram.plan.bindings[0].id == "compile-municipal-facts")
+            .flat_map(|tram| &tram.plan.bindings)
+            .any(|binding| binding.id == "compile-municipal-facts"
+                && binding.component_type == ComponentType::Fact)
     );
     Ok(())
 }
@@ -58,7 +61,8 @@ subsystem demo {
 }
 "#;
     let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
-    let deployment = planner::compile("digest", &manifest, &config())?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+    let deployment = &deployments[0];
     let tram = &deployment.trams[0];
 
     assert_eq!(deployment.trams.len(), 1);
@@ -73,7 +77,8 @@ subsystem demo {
 fn tram_references_are_content_addressed() -> anyhow::Result<()> {
     let source = include_str!("../../virlang/examples/municipal-finance.vir");
     let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
-    let deployment = planner::compile("digest", &manifest, &config())?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+    let deployment = &deployments[0];
     let tram = &deployment.trams[0];
     let bytes = serde_json::to_vec(&tram.plan)?;
 
@@ -83,5 +88,42 @@ fn tram_references_are_content_addressed() -> anyhow::Result<()> {
         blake3::hash(&bytes).to_hex().as_str()
     );
     assert!(tram.object.object_key().contains("/trams/"));
+    Ok(())
+}
+
+#[test]
+fn creates_one_deployment_for_each_subsystem() -> anyhow::Result<()> {
+    let source = r#"
+component shared {
+ type: worker
+ implements: virgil:vact@1.0.0
+ version: 1.0.0
+ accepts: [document.raw]
+ emits: [document.normalized]
+}
+subsystem alpha {
+ version: 1.0.0
+ components: [workers/shared@1.0.0]
+}
+subsystem beta {
+ version: 1.0.0
+ components: [workers/shared@1.0.0]
+}
+"#;
+    let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+
+    assert_eq!(deployments.len(), 2);
+    assert_eq!(deployments[0].subsystem_id, "alpha");
+    assert_eq!(deployments[1].subsystem_id, "beta");
+    assert_ne!(
+        deployments[0].trams[0].object.object_key(),
+        deployments[1].trams[0].object.object_key()
+    );
+    assert!(matches!(
+        &deployments[1].trams[0].plan.transport.input,
+        InputTransport::Nats { subject, .. }
+            if subject == "virgil.systems.beta.shared.jobs"
+    ));
     Ok(())
 }

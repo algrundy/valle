@@ -4,6 +4,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+pub use virgil_core::components::ComponentType;
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 2;
 
@@ -32,25 +33,6 @@ pub struct ComponentManifest {
     pub configuration: BTreeMap<String, String>,
     pub digest: String,
     pub source_location: SourceLocation,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ComponentType {
-    Worker,
-    Fact,
-    Authority,
-    Projection,
-}
-impl ComponentType {
-    pub fn folder(self) -> &'static str {
-        match self {
-            Self::Worker => "workers",
-            Self::Fact => "facts",
-            Self::Authority => "authorities",
-            Self::Projection => "projections",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

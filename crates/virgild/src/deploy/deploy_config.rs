@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use virgil_core::{objects::ObjectRef, plans::TramPlan};
-use virlang::ComponentType;
 
 #[derive(Debug, Clone)]
 pub struct DeploymentConfig {
@@ -36,22 +35,15 @@ pub struct DeploymentPlan {
     pub manifest_digest: String,
     pub container: ContainerSpec,
     pub trams: Vec<DeployedTram>,
-    pub services: Vec<ServicePlan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeployedTram {
     pub plan: TramPlan,
     pub object: ObjectRef,
-    pub desired_replicas: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServicePlan {
-    pub id: String,
-    pub component_type: ComponentType,
     pub minimum_replicas: u32,
     pub maximum_replicas: u32,
+    pub desired_replicas: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

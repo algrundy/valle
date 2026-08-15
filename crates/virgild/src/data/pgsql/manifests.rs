@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use sqlx::PgTransaction;
 use uuid::Uuid;
 use virlang::VirlangManifest;
@@ -11,20 +13,29 @@ use crate::{
     proto::{domain::VirlangSubmission, error::ControlPlaneError},
 };
 
-struct ManifestRecord<'a> {
+struct ManifestRecord {
     digest: String,
-    subsystem_id: &'a str,
+    subsystem_ids: Vec<String>,
     source_digest: String,
     source_size: i64,
     bytes: Vec<u8>,
 }
 
-impl<'a> ManifestRecord<'a> {
-    fn new(source: &str, manifest: &'a VirlangManifest) -> Result<Self, ControlPlaneError> {
+impl ManifestRecord {
+    fn new(source: &str, manifest: &VirlangManifest) -> Result<Self, ControlPlaneError> {
+        if manifest.subsystems.is_empty() {
+            return Err(ControlPlaneError::Invalid(
+                "source contains no subsystem".into(),
+            ));
+        }
         let bytes = serde_json::to_vec(manifest)?;
         Ok(Self {
             digest: blake3::hash(&bytes).to_hex().to_string(),
-            subsystem_id: subsystem_id(manifest)?,
+            subsystem_ids: manifest
+                .subsystems
+                .iter()
+                .map(|subsystem| subsystem.id.clone())
+                .collect(),
             source_digest: blake3::hash(source.as_bytes()).to_hex().to_string(),
             source_size: source.len() as i64,
             bytes,
@@ -39,16 +50,25 @@ impl PostgresRepository {
         manifest: &VirlangManifest,
     ) -> Result<String, ControlPlaneError> {
         let record = ManifestRecord::new(source, manifest)?;
+        let mut transaction = self.pool.begin().await?;
         sqlx::query(sql::INSERT_MANIFEST)
             .bind(&record.digest)
-            .bind(record.subsystem_id)
             .bind(&record.source_digest)
             .bind(record.source_size)
             .bind(record.bytes.len() as i64)
             .bind(sqlx::types::Json(manifest))
             .bind(&record.bytes)
-            .execute(&self.pool)
+            .execute(&mut *transaction)
             .await?;
+        for (ordinal, subsystem_id) in record.subsystem_ids.iter().enumerate() {
+            sqlx::query(sql::INSERT_MANIFEST_SUBSYSTEM)
+                .bind(&record.digest)
+                .bind(subsystem_id)
+                .bind(ordinal as i32)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
         Ok(record.digest)
     }
 
@@ -57,14 +77,18 @@ impl PostgresRepository {
         submission: &VirlangSubmission,
         digest: &str,
         manifest: &VirlangManifest,
-        deployment: &DeploymentPlan,
+        deployments: &[DeploymentPlan],
     ) -> Result<(), ControlPlaneError> {
-        let subsystem = subsystem_id(manifest)?;
-        let graph = topology(manifest)?;
+        validate_deployments(digest, manifest, deployments)?;
         let mut transaction = self.pool.begin().await?;
-        insert_topology(&mut transaction, digest, subsystem, graph).await?;
-        insert_system_deployment(&mut transaction, submission, digest, deployment).await?;
-        activate_component_plans(&mut transaction, deployment).await?;
+        for subsystem in &manifest.subsystems {
+            let graph = topology(manifest, subsystem)?;
+            insert_topology(&mut transaction, digest, &subsystem.id, graph).await?;
+        }
+        for deployment in deployments {
+            insert_system_deployment(&mut transaction, submission, digest, deployment).await?;
+            activate_component_plans(&mut transaction, deployment).await?;
+        }
         finish_activation(&mut transaction, submission.id, digest).await?;
         transaction.commit().await?;
         Ok(())
@@ -110,6 +134,7 @@ async fn insert_topology(
     for edge in graph.edges {
         sqlx::query(sql::INSERT_EDGE)
             .bind(digest)
+            .bind(subsystem)
             .bind(edge.contract)
             .bind(edge.producer)
             .bind(edge.consumer)
@@ -119,6 +144,7 @@ async fn insert_topology(
     for owner in graph.resources {
         sqlx::query(sql::INSERT_RESOURCE_OWNER)
             .bind(digest)
+            .bind(subsystem)
             .bind(owner.resource)
             .bind(owner.owner_id)
             .bind(owner.owner_kind)
@@ -145,10 +171,102 @@ async fn finish_activation(
     Ok(())
 }
 
-pub fn subsystem_id(manifest: &VirlangManifest) -> Result<&str, ControlPlaneError> {
-    manifest
+fn validate_deployments(
+    digest: &str,
+    manifest: &VirlangManifest,
+    deployments: &[DeploymentPlan],
+) -> Result<(), ControlPlaneError> {
+    let expected = manifest
         .subsystems
-        .first()
+        .iter()
         .map(|subsystem| subsystem.id.as_str())
-        .ok_or_else(|| ControlPlaneError::Invalid("source contains no subsystem".into()))
+        .collect::<BTreeSet<_>>();
+    if expected.is_empty() {
+        return Err(ControlPlaneError::Invalid(
+            "source contains no subsystem".into(),
+        ));
+    }
+
+    let mut actual = BTreeSet::new();
+    for deployment in deployments {
+        if deployment.manifest_digest != digest {
+            return Err(ControlPlaneError::Invalid(format!(
+                "deployment for subsystem `{}` references the wrong manifest",
+                deployment.subsystem_id
+            )));
+        }
+        if !expected.contains(deployment.subsystem_id.as_str()) {
+            return Err(ControlPlaneError::Invalid(format!(
+                "deployment references unknown subsystem `{}`",
+                deployment.subsystem_id
+            )));
+        }
+        if !actual.insert(deployment.subsystem_id.as_str()) {
+            return Err(ControlPlaneError::Invalid(format!(
+                "duplicate deployment for subsystem `{}`",
+                deployment.subsystem_id
+            )));
+        }
+        if deployment
+            .trams
+            .iter()
+            .any(|tram| tram.plan.subsystem_id != deployment.subsystem_id)
+        {
+            return Err(ControlPlaneError::Invalid(format!(
+                "deployment for subsystem `{}` contains a foreign tram",
+                deployment.subsystem_id
+            )));
+        }
+    }
+    if actual != expected {
+        return Err(ControlPlaneError::Invalid(
+            "deployments do not cover every manifest subsystem".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use virlang::{CompileOptions, LanguageProfile};
+
+    use super::validate_deployments;
+    use crate::deploy::{deploy_config::DeploymentConfig, planner};
+
+    #[test]
+    fn activation_requires_exactly_one_deployment_per_subsystem() -> anyhow::Result<()> {
+        let source = r#"
+component shared {
+ type: worker
+ implements: virgil:vact@1.0.0
+ version: 1.0.0
+ accepts: [document.raw]
+ emits: [document.normalized]
+}
+subsystem alpha {
+ version: 1.0.0
+ components: [workers/shared@1.0.0]
+}
+subsystem beta {
+ version: 1.0.0
+ components: [workers/shared@1.0.0]
+}
+"#;
+        let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
+        let config = DeploymentConfig {
+            worker_image: "vworker:test".into(),
+            plan_bucket: "plans".into(),
+            minio_endpoint: "http://unused".into(),
+            minio_region: "us-east-1".into(),
+            minio_access_key: "development".into(),
+            minio_secret_key: "development".into(),
+            minio_allow_http: true,
+        };
+        let deployments = planner::compile("digest", &manifest, &config)?;
+
+        validate_deployments("digest", &manifest, &deployments)?;
+        assert!(validate_deployments("digest", &manifest, &deployments[..1]).is_err());
+        assert!(validate_deployments("wrong", &manifest, &deployments).is_err());
+        Ok(())
+    }
 }

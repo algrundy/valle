@@ -203,12 +203,15 @@ mod tests {
     }
 
     fn component_plan() -> anyhow::Result<TramPlan> {
+        use virgil_core::components::ComponentType;
+
         Ok(TramPlan {
             schema_version: 2,
             subsystem_id: "csv-transform".into(),
             tram_id: "csv".into(),
             bindings: vec![ComponentBinding {
                 id: "virgil.csv-to-json".into(),
+                component_type: ComponentType::Worker,
                 component_id: ComponentId::declared("virgil.csv-to-json")?,
                 version: Some(ComponentVersion::declared("0.1.0")?),
                 accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
@@ -235,8 +238,6 @@ mod tests {
                 failure_policy: AuditFailurePolicy::Required,
             },
             worker: WorkerPlan {
-                minimum_replicas: 1,
-                maximum_replicas: 2,
                 artifact_cache_bytes: 256 * 1024 * 1024,
                 compiled_cache_bytes: 256 * 1024 * 1024,
                 maximum_concurrency: 1,

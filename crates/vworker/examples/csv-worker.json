@@ -5,6 +5,7 @@
   "bindings": [
     {
       "id": "csv-to-json",
+      "component_type": "worker",
       "component_id": "virgil.csv-to-json",
       "version": "0.1.0",
       "accepts": ["document.csv"],
@@ -37,8 +38,6 @@
     "failure_policy": "required"
   },
   "worker": {
-    "minimum_replicas": 1,
-    "maximum_replicas": 2,
     "artifact_cache_bytes": 268435456,
     "compiled_cache_bytes": 268435456,
     "maximum_concurrency": 1

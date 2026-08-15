@@ -135,9 +135,9 @@ impl VDaemon {
                     .component_manifest(&submission.source, &manifest)
                     .await?;
                 match self.deployer.deploy(&digest, &manifest).await {
-                    Ok(receipt) => {
+                    Ok(deployments) => {
                         self.repository
-                            .activate_manifest(&submission, &digest, &manifest, &receipt)
+                            .activate_manifest(&submission, &digest, &manifest, &deployments)
                             .await?
                     }
                     Err(error) => {

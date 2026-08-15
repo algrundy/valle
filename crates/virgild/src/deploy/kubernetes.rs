@@ -29,7 +29,7 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> Value {
             "metadata": {"name":name,"namespace":config.namespace,"labels":labels,"annotations":{
                 "virgil.dev/manifest-digest":deployment.manifest_digest,
                 "virgil.dev/plan-digest":tram.object.digest().hex(),
-                "virgil.dev/maximum-replicas":tram.plan.worker.maximum_replicas.to_string(),
+                "virgil.dev/maximum-replicas":tram.maximum_replicas.to_string(),
             }},
             "spec":{"replicas":tram.desired_replicas,"selector":{"matchLabels":labels},"template":{"metadata":{"labels":labels},"spec":{"containers":[{
                 "name":"vworker","image":deployment.container.image,"imagePullPolicy":"IfNotPresent","args":deployment.container.args,

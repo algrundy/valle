@@ -31,7 +31,7 @@ subsystem demo {
 }
 "#;
     let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
-    let deployment = Deployer::with_store(
+    let deployments = Deployer::with_store(
         DeploymentConfig {
             worker_image: "registry.local/vworker:dev".into(),
             plan_bucket: "virgil-plans".into(),
@@ -47,7 +47,7 @@ subsystem demo {
     .await?;
 
     let resources = render(
-        &deployment,
+        &deployments[0],
         &KubernetesConfig {
             namespace: "virgil-tenant-a".into(),
             minio_secret: "virgil-minio".into(),

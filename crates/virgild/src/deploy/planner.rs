@@ -13,94 +13,100 @@ use virgil_core::{
 };
 use virlang::{ComponentManifest, ComponentType, Scope, VirlangManifest};
 
-use crate::deploy::deploy_config::{
-    ContainerSpec, DeployedTram, DeploymentConfig, DeploymentPlan, ServicePlan,
-};
+use crate::deploy::deploy_config::{ContainerSpec, DeployedTram, DeploymentConfig, DeploymentPlan};
 
 const MIB: u64 = 1024 * 1024;
 
-/// Lowers one authored subsystem directly into its final deployment document.
-/// Object references are content-addressed here; publishing them is the
-/// deployer's only remaining responsibility.
+/// Lowers every authored subsystem into its own independently deployable plan.
 pub fn compile(
     manifest_digest: &str,
     manifest: &VirlangManifest,
     config: &DeploymentConfig,
-) -> anyhow::Result<DeploymentPlan> {
+) -> anyhow::Result<Vec<DeploymentPlan>> {
     anyhow::ensure!(
-        manifest.subsystems.len() == 1,
-        "a deployment requires exactly one subsystem"
+        !manifest.subsystems.is_empty(),
+        "a deployment requires at least one subsystem"
     );
-    let subsystem = &manifest.subsystems[0];
-    let mut trams = Vec::<TramPlan>::new();
-    let mut services = Vec::new();
+    let mut deployments = Vec::with_capacity(manifest.subsystems.len());
 
-    for declared in &subsystem.components {
-        let component = manifest
-            .components
-            .iter()
-            .find(|component| component.id == declared.component)
-            .ok_or_else(|| anyhow::anyhow!("missing component `{}`", declared.component))?;
-        anyhow::ensure!(
-            component.version == declared.version,
-            "component `{}` version does not match its subsystem binding",
-            component.id
-        );
+    for subsystem in &manifest.subsystems {
+        let mut trams = Vec::<(TramPlan, u32, u32)>::new();
 
-        match component.component_type {
-            ComponentType::Worker | ComponentType::Fact => {
-                let tram_id = configured_text(component, "tram").unwrap_or(&component.id);
-                let candidate = tram(&subsystem.id, subsystem.scope, tram_id, component)?;
-                if let Some(existing) = trams.iter_mut().find(|tram| tram.tram_id == tram_id) {
+        for declared in &subsystem.components {
+            let component = manifest
+                .components
+                .iter()
+                .find(|component| component.id == declared.component)
+                .ok_or_else(|| anyhow::anyhow!("missing component `{}`", declared.component))?;
+            anyhow::ensure!(
+                component.version == declared.version,
+                "component `{}` version does not match its subsystem binding",
+                component.id
+            );
+
+            match component.component_type {
+                ComponentType::Worker | ComponentType::Fact => {
+                    let tram_id = configured_text(component, "tram").unwrap_or(&component.id);
+                    let candidate = tram(&subsystem.id, subsystem.scope, tram_id, component)?;
+                    let minimum_replicas = configured_number(component, "minimum_replicas", 1)?;
+                    let maximum_replicas =
+                        configured_number(component, "maximum_replicas", minimum_replicas)?;
                     anyhow::ensure!(
-                        existing.transport == candidate.transport
-                            && existing.security == candidate.security
-                            && existing.audit == candidate.audit
-                            && existing.worker == candidate.worker,
-                        "components grouped into tram `{tram_id}` have incompatible runtime policy"
+                        maximum_replicas >= minimum_replicas,
+                        "{} maximum replicas is below its minimum",
+                        component.id
                     );
-                    existing.bindings.extend(candidate.bindings);
-                } else {
-                    trams.push(candidate);
+                    if let Some((existing, existing_minimum, existing_maximum)) = trams
+                        .iter_mut()
+                        .find(|(tram, _, _)| tram.tram_id == tram_id)
+                    {
+                        anyhow::ensure!(
+                            existing.transport == candidate.transport
+                                && existing.security == candidate.security
+                                && existing.audit == candidate.audit
+                                && existing.worker == candidate.worker
+                                && *existing_minimum == minimum_replicas
+                                && *existing_maximum == maximum_replicas,
+                            "components grouped into tram `{tram_id}` have incompatible runtime policy"
+                        );
+                        existing.bindings.extend(candidate.bindings);
+                    } else {
+                        trams.push((candidate, minimum_replicas, maximum_replicas));
+                    }
                 }
-            }
-            ComponentType::Authority | ComponentType::Projection => {
-                let minimum_replicas = configured_number(component, "minimum_replicas", 1)?;
-                let maximum_replicas =
-                    configured_number(component, "maximum_replicas", minimum_replicas)?;
-                anyhow::ensure!(
-                    maximum_replicas >= minimum_replicas,
-                    "{} maximum replicas is below its minimum",
-                    component.id
-                );
-                services.push(ServicePlan {
-                    id: component.id.clone(),
-                    component_type: component.component_type,
-                    minimum_replicas,
-                    maximum_replicas,
-                });
+                ComponentType::Authority | ComponentType::Projection => {}
             }
         }
+        anyhow::ensure!(
+            !trams.is_empty(),
+            "subsystem `{}` contains no executable trams",
+            subsystem.id
+        );
+
+        let trams = trams
+            .into_iter()
+            .map(|(plan, minimum, maximum)| {
+                deployed_tram(plan, &config.plan_bucket, minimum, maximum)
+            })
+            .collect::<Result<_, _>>()?;
+        deployments.push(DeploymentPlan {
+            schema_version: 2,
+            deployment_id: Uuid::now_v7(),
+            subsystem_id: subsystem.id.clone(),
+            manifest_digest: manifest_digest.into(),
+            container: ContainerSpec::vworker(&config.worker_image),
+            trams,
+        });
     }
-    anyhow::ensure!(!trams.is_empty(), "subsystem contains no executable trams");
-
-    let trams = trams
-        .into_iter()
-        .map(|plan| deployed_tram(plan, &config.plan_bucket))
-        .collect::<Result<_, _>>()?;
-
-    Ok(DeploymentPlan {
-        schema_version: 1,
-        deployment_id: Uuid::now_v7(),
-        subsystem_id: subsystem.id.clone(),
-        manifest_digest: manifest_digest.into(),
-        container: ContainerSpec::vworker(&config.worker_image),
-        trams,
-        services,
-    })
+    Ok(deployments)
 }
 
-fn deployed_tram(plan: TramPlan, bucket: &str) -> anyhow::Result<DeployedTram> {
+fn deployed_tram(
+    plan: TramPlan,
+    bucket: &str,
+    minimum_replicas: u32,
+    maximum_replicas: u32,
+) -> anyhow::Result<DeployedTram> {
     plan.validate()?;
     let bytes = serde_json::to_vec(&plan)?;
     let digest = ContentDigest::blake3(blake3::hash(&bytes).to_hex().to_string())?;
@@ -119,7 +125,9 @@ fn deployed_tram(plan: TramPlan, bucket: &str) -> anyhow::Result<DeployedTram> {
         "application/json",
     )?;
     Ok(DeployedTram {
-        desired_replicas: plan.worker.minimum_replicas,
+        minimum_replicas,
+        maximum_replicas,
+        desired_replicas: minimum_replicas,
         plan,
         object,
     })
@@ -131,10 +139,8 @@ fn tram(
     tram_id: &str,
     component: &ComponentManifest,
 ) -> anyhow::Result<TramPlan> {
-    let minimum_replicas = configured_number(component, "minimum_replicas", 1)?;
-    let maximum_replicas = configured_number(component, "maximum_replicas", minimum_replicas)?;
     let plan = TramPlan {
-        schema_version: 1,
+        schema_version: 2,
         subsystem_id: subsystem_id.into(),
         tram_id: tram_id.into(),
         bindings: vec![binding(component)?],
@@ -156,8 +162,6 @@ fn tram(
         },
         audit: audit(subsystem_id, tram_id, component)?,
         worker: WorkerPlan {
-            minimum_replicas,
-            maximum_replicas,
             artifact_cache_bytes: 256 * MIB,
             compiled_cache_bytes: 256 * MIB,
             maximum_concurrency: configured_number(component, "concurrency", 1)?,
@@ -170,6 +174,7 @@ fn tram(
 fn binding(component: &ComponentManifest) -> anyhow::Result<ComponentBinding> {
     Ok(ComponentBinding {
         id: component.id.clone(),
+        component_type: component.component_type,
         component_id: ComponentId::declared(&component.id)?,
         version: Some(ComponentVersion::declared(&component.version)?),
         accepts: contracts(&component.accepts)?,

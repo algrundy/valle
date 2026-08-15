@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use core::{
     audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
     components::{
-        AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId, HostCapability,
+        AbiVersion, ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId,
+        HostCapability,
     },
     context::ExecutionContext,
     jobs::{InvocationLimits, Job, TypedObjectRef},
@@ -26,6 +27,7 @@ fn limits() -> InvocationLimits {
 fn binding(id: &str) -> anyhow::Result<ComponentBinding> {
     Ok(ComponentBinding {
         id: id.into(),
+        component_type: ComponentType::Worker,
         component_id: ComponentId::declared("virgil.csv-to-json")?,
         version: Some(ComponentVersion::declared("0.1.0")?),
         accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
@@ -55,8 +57,6 @@ fn csv_demo_plan() -> anyhow::Result<TramPlan> {
             failure_policy: AuditFailurePolicy::Required,
         },
         worker: WorkerPlan {
-            minimum_replicas: 1,
-            maximum_replicas: 4,
             artifact_cache_bytes: 256 * 1024 * 1024,
             compiled_cache_bytes: 256 * 1024 * 1024,
             maximum_concurrency: 1,

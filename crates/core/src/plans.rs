@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audit::AuditPlan,
-    components::{ComponentDescriptor, ComponentId, ComponentVersion, ContractId, HostCapability},
+    components::{
+        ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId,
+        HostCapability,
+    },
     jobs::InvocationLimits,
     objects::validate_token,
 };
@@ -64,6 +67,7 @@ impl TramPlan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentBinding {
     pub id: String,
+    pub component_type: ComponentType,
 
     pub component_id: ComponentId,
     pub version: Option<ComponentVersion>,
@@ -135,8 +139,6 @@ impl ComponentBinding {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerPlan {
-    pub minimum_replicas: u32,
-    pub maximum_replicas: u32,
     pub artifact_cache_bytes: u64,
     pub compiled_cache_bytes: u64,
     pub maximum_concurrency: u32,
@@ -144,14 +146,6 @@ pub struct WorkerPlan {
 
 impl WorkerPlan {
     fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.minimum_replicas > 0,
-            "minimum replicas must be positive"
-        );
-        anyhow::ensure!(
-            self.maximum_replicas >= self.minimum_replicas,
-            "maximum replicas is below minimum replicas"
-        );
         anyhow::ensure!(
             self.artifact_cache_bytes > 0,
             "artifact cache must be positive"

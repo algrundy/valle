@@ -38,6 +38,26 @@ validated_id!(ComponentId, "component id");
 validated_id!(ComponentVersion, "component version");
 validated_id!(ContractId, "contract id");
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ComponentType {
+    Worker,
+    Fact,
+    Authority,
+    Projection,
+}
+
+impl ComponentType {
+    pub fn folder(self) -> &'static str {
+        match self {
+            Self::Worker => "workers",
+            Self::Fact => "facts",
+            Self::Authority => "authorities",
+            Self::Projection => "projections",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct AbiVersion(String);
