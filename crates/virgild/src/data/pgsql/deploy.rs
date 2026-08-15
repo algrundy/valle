@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use crate::{
     data::pgsql::sql,
-    deploy::deploy_config::DeploymentReceipt,
+    deploy::deploy_config::DeploymentPlan,
     proto::{domain::VirlangSubmission, error::ControlPlaneError},
 };
 
@@ -27,6 +27,7 @@ struct DeploymentWorkerRow<'a> {
     kind: &'a str,
     minimum_replicas: i32,
     maximum_replicas: i32,
+    desired_replicas: i32,
     input_subject: Option<&'a str>,
     output_subject: Option<&'a str>,
     plan_bucket: Option<&'a str>,
@@ -39,46 +40,49 @@ pub async fn insert_system_deployment(
     transaction: &mut PgTransaction<'_>,
     submission: &VirlangSubmission,
     digest: &str,
-    receipt: &DeploymentReceipt,
+    deployment: &DeploymentPlan,
 ) -> Result<(), ControlPlaneError> {
     sqlx::query(sql::INSERT_SYSTEM_DEPLOYMENT)
-        .bind(receipt.deployment_id)
+        .bind(deployment.deployment_id)
         .bind(digest)
         .bind(submission.tenant_id.as_deref().unwrap_or("system"))
         .execute(&mut **transaction)
         .await?;
 
-    for worker in &receipt.workers {
+    for tram in &deployment.trams {
+        let (input_subject, output_subject) = subjects(&tram.plan)?;
         insert_worker(
             transaction,
-            receipt.deployment_id,
+            deployment.deployment_id,
             digest,
             DeploymentWorkerRow {
-                id: &worker.worker_id,
-                kind: &worker.worker_kind,
-                minimum_replicas: worker.minimum_replicas as i32,
-                maximum_replicas: worker.maximum_replicas as i32,
-                input_subject: Some(&worker.input_subject),
-                output_subject: Some(&worker.output_subject),
-                plan_bucket: Some(&worker.plan_bucket),
-                plan_key: Some(&worker.plan_key),
-                plan_digest: Some(&worker.plan_digest),
+                id: &tram.plan.tram_id,
+                kind: "tram",
+                minimum_replicas: tram.plan.worker.minimum_replicas as i32,
+                maximum_replicas: tram.plan.worker.maximum_replicas as i32,
+                desired_replicas: tram.desired_replicas as i32,
+                input_subject: Some(input_subject),
+                output_subject: Some(output_subject),
+                plan_bucket: Some(tram.object.bucket()),
+                plan_key: Some(tram.object.object_key()),
+                plan_digest: Some(tram.object.digest().hex()),
                 status: DeploymentWorkerStatus::Planned,
             },
         )
         .await?;
     }
 
-    for role in &receipt.retained_roles {
+    for service in &deployment.services {
         insert_worker(
             transaction,
-            receipt.deployment_id,
+            deployment.deployment_id,
             digest,
             DeploymentWorkerRow {
-                id: &role.id,
-                kind: &role.kind,
-                minimum_replicas: role.minimum_replicas as i32,
-                maximum_replicas: role.maximum_replicas as i32,
+                id: &service.id,
+                kind: service.component_type.folder().trim_end_matches('s'),
+                minimum_replicas: service.minimum_replicas as i32,
+                maximum_replicas: service.maximum_replicas as i32,
+                desired_replicas: 0,
                 input_subject: None,
                 output_subject: None,
                 plan_bucket: None,
@@ -105,7 +109,7 @@ async fn insert_worker(
         .bind(worker.kind)
         .bind(worker.minimum_replicas)
         .bind(worker.maximum_replicas)
-        .bind(0_i32)
+        .bind(worker.desired_replicas)
         .bind(worker.input_subject)
         .bind(worker.output_subject)
         .bind(worker.plan_bucket)
@@ -115,4 +119,25 @@ async fn insert_worker(
         .execute(&mut **transaction)
         .await?;
     Ok(())
+}
+
+fn subjects(plan: &virgil_core::plans::TramPlan) -> Result<(&str, &str), ControlPlaneError> {
+    use virgil_core::plans::{InputTransport, OutputTransport};
+    let input = match &plan.transport.input {
+        InputTransport::Nats { subject, .. } => subject,
+        InputTransport::Local => {
+            return Err(ControlPlaneError::Invalid(
+                "deployed tram cannot use local input".into(),
+            ));
+        }
+    };
+    let output = match &plan.transport.output {
+        OutputTransport::Nats { subject } => subject,
+        OutputTransport::Stdout => {
+            return Err(ControlPlaneError::Invalid(
+                "deployed tram cannot use stdout output".into(),
+            ));
+        }
+    };
+    Ok((input, output))
 }

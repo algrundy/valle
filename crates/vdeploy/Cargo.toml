@@ -7,19 +7,8 @@ description = "Deterministic deployment compiler for Virgil workers"
 
 [dependencies]
 anyhow = "1"
-async-nats = "0.50"
 blake3 = "1"
-bytes = "1"
-clap = { version = "4", features = ["derive", "env"] }
-futures-util = "0.3"
-object_store = { version = "0.14", features = ["aws"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 virgil_core = { package = "core", path = "../core" }
 virlang = { path = "../virlang" }
-uuid = { version = "1", features = ["serde"] }
-
-[dev-dependencies]
-pretty_assertions = "1"

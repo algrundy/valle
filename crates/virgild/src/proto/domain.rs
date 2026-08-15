@@ -24,6 +24,7 @@ pub struct DispatchJob {
     /// Internal database/outbox identity. The worker sees `job.id`.
     pub dispatch_id: Uuid,
     pub subsystem: String,
+    pub subject: String,
     pub job: Job,
     pub created_at: DateTime<Utc>,
 }

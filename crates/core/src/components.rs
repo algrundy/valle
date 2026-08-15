@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    jobs::InvocationLimits, objects::{ObjectRef, validate_token},
+    jobs::InvocationLimits,
+    objects::{ObjectRef, validate_token},
 };
 
 macro_rules! validated_id {

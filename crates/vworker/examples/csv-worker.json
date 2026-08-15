@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "subsystem_id": "csv-transform",
-  "lane_id": "extract",
+  "tram_id": "extract",
   "bindings": [
     {
       "id": "csv-to-json",
@@ -37,6 +37,8 @@
     "failure_policy": "required"
   },
   "worker": {
+    "minimum_replicas": 1,
+    "maximum_replicas": 2,
     "artifact_cache_bytes": 268435456,
     "compiled_cache_bytes": 268435456,
     "maximum_concurrency": 1

@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use uuid::Uuid;
-use virgil_core::{jobs::Job, plans::SubscriptionPlan};
+use virgil_core::{
+    jobs::Job,
+    plans::{InputTransport, TramPlan},
+};
 
 use crate::{
     data::pgsql::postgres::PostgresRepository,
@@ -73,6 +76,14 @@ impl ControlPlane {
         let dispatch = DispatchJob {
             dispatch_id,
             subsystem: request.subsystem_id,
+            subject: match &component_plan.transport.input {
+                InputTransport::Nats { subject, .. } => subject.clone(),
+                InputTransport::Local => {
+                    return Err(ControlPlaneError::Invalid(
+                        "scheduled tram cannot use local input".into(),
+                    ));
+                }
+            },
             job,
             created_at: Utc::now(),
         };
@@ -88,7 +99,7 @@ impl ControlPlane {
 /// carries no capability or limit fields at all, so nothing here can read
 /// authority from the caller — it comes entirely from `component_plan`.
 fn build_authorized_job(
-    component_plan: &SubscriptionPlan,
+    component_plan: &TramPlan,
     request: &ScheduleRequest,
     dispatch_id: Uuid,
     release: &ComponentRelease,
@@ -191,11 +202,11 @@ mod tests {
         })
     }
 
-    fn component_plan() -> anyhow::Result<SubscriptionPlan> {
-        Ok(SubscriptionPlan {
+    fn component_plan() -> anyhow::Result<TramPlan> {
+        Ok(TramPlan {
             schema_version: 2,
             subsystem_id: "csv-transform".into(),
-            subscription_id: "virgil.csv-to-json".into(),
+            tram_id: "csv".into(),
             bindings: vec![ComponentBinding {
                 id: "virgil.csv-to-json".into(),
                 component_id: ComponentId::declared("virgil.csv-to-json")?,
@@ -224,6 +235,8 @@ mod tests {
                 failure_policy: AuditFailurePolicy::Required,
             },
             worker: WorkerPlan {
+                minimum_replicas: 1,
+                maximum_replicas: 2,
                 artifact_cache_bytes: 256 * 1024 * 1024,
                 compiled_cache_bytes: 256 * 1024 * 1024,
                 maximum_concurrency: 1,

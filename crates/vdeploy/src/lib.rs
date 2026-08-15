@@ -1,67 +1,224 @@
-//pub mod compose;
-pub mod controller;
-pub mod plan;
-pub mod publish;
+//! Pure lowering from authored Virlang manifests to deployable subsystem plans.
+
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
-use virgil_core::plans::SubscriptionPlan;
+use virgil_core::{
+    audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
+    components::{ComponentId, ComponentVersion, ContractId, HostCapability},
+    jobs::InvocationLimits,
+    objects::ContentDigest,
+    plans::{
+        ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TramPlan,
+        TransportPlan, WorkerPlan,
+    },
+};
+use virlang::{ComponentManifest, ComponentType, Scope, VirlangManifest};
 
-/// Current vworker wire representation of one isolated component plan.
-/// The alias keeps the runtime protocol separate from Virlang's vocabulary.
-pub type ComponentRuntimePlan = SubscriptionPlan;
+const MIB: u64 = 1024 * 1024;
 
-pub const MAXIMUM_PLAN_BYTES: usize = 4 * 1024 * 1024;
-
-#[derive(Debug, Clone)]
-pub struct CompiledPlan {
-    pub plan: ComponentRuntimePlan,
-    pub bytes: Vec<u8>,
-    pub digest: String,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysPlan {
+    pub schema_version: u32,
+    pub subsystem_id: String,
+    pub subsystem_version: String,
+    pub manifest_digest: String,
+    pub trams: Vec<TramPlan>,
+    pub services: Vec<ServicePlan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublishedPlan {
-    pub store_id: String,
-    pub bucket: String,
-    pub key: String,
-    pub digest_algorithm: String,
-    pub digest: String,
-    pub size_bytes: u64,
+pub struct ServicePlan {
+    pub id: String,
+    pub component_type: ComponentType,
+    pub minimum_replicas: u32,
+    pub maximum_replicas: u32,
 }
 
-pub fn compile(bytes: &[u8]) -> anyhow::Result<CompiledPlan> {
-    anyhow::ensure!(!bytes.is_empty(), "deployment plan is empty");
+pub fn compile(manifest: &VirlangManifest) -> anyhow::Result<SysPlan> {
     anyhow::ensure!(
-        bytes.len() <= MAXIMUM_PLAN_BYTES,
-        "deployment plan exceeds the {MAXIMUM_PLAN_BYTES}-byte limit"
+        manifest.subsystems.len() == 1,
+        "a SysPlan requires exactly one subsystem"
     );
-    let plan: ComponentRuntimePlan = serde_json::from_slice(bytes)?;
-    plan.validate()?;
-    let bytes = serde_json::to_vec(&plan)?;
-    let digest = blake3::hash(&bytes).to_hex().to_string();
-    Ok(CompiledPlan {
-        plan,
-        bytes,
-        digest,
+    let subsystem = &manifest.subsystems[0];
+    let mut trams = Vec::<TramPlan>::new();
+    let mut services = Vec::new();
+
+    for declared in &subsystem.components {
+        let component = manifest
+            .components
+            .iter()
+            .find(|component| component.id == declared.component)
+            .ok_or_else(|| anyhow::anyhow!("missing component `{}`", declared.component))?;
+        anyhow::ensure!(
+            component.version == declared.version,
+            "component `{}` version does not match its subsystem binding",
+            component.id
+        );
+
+        match component.component_type {
+            ComponentType::Worker | ComponentType::Fact => {
+                let tram_id = configured_text(component, "tram").unwrap_or(&component.id);
+                let candidate = tram(subsystem.id.as_str(), subsystem.scope, tram_id, component)?;
+                if let Some(existing) = trams.iter_mut().find(|tram| tram.tram_id == tram_id) {
+                    anyhow::ensure!(
+                        existing.transport == candidate.transport
+                            && existing.security == candidate.security
+                            && existing.audit == candidate.audit
+                            && existing.worker == candidate.worker,
+                        "components grouped into tram `{tram_id}` have incompatible runtime policy"
+                    );
+                    existing.bindings.extend(candidate.bindings);
+                } else {
+                    trams.push(candidate);
+                }
+            }
+            ComponentType::Authority | ComponentType::Projection => {
+                let minimum_replicas = configured_number(component, "minimum_replicas", 1)?;
+                let maximum_replicas =
+                    configured_number(component, "maximum_replicas", minimum_replicas)?;
+                anyhow::ensure!(
+                    maximum_replicas >= minimum_replicas,
+                    "{} maximum replicas is below its minimum",
+                    component.id
+                );
+                services.push(ServicePlan {
+                    id: component.id.clone(),
+                    component_type: component.component_type,
+                    minimum_replicas,
+                    maximum_replicas,
+                });
+            }
+        }
+    }
+    anyhow::ensure!(!trams.is_empty(), "subsystem contains no executable trams");
+
+    Ok(SysPlan {
+        schema_version: 1,
+        subsystem_id: subsystem.id.clone(),
+        subsystem_version: subsystem.version.clone(),
+        manifest_digest: manifest.manifest_digest.clone(),
+        trams,
+        services,
     })
 }
 
-impl CompiledPlan {
-    pub fn object_key(&self) -> String {
-        format!(
-            "deployments/{}/components/{}/{}.json",
-            self.plan.subsystem_id, self.plan.subscription_id, self.digest
-        )
-    }
+pub fn encode_tram(plan: &TramPlan) -> anyhow::Result<(Vec<u8>, ContentDigest)> {
+    plan.validate()?;
+    let bytes = serde_json::to_vec(plan)?;
+    let digest = ContentDigest::blake3(blake3::hash(&bytes).to_hex().to_string())?;
+    Ok((bytes, digest))
+}
 
-    pub fn reference(&self, store_id: &str, bucket: &str) -> PublishedPlan {
-        PublishedPlan {
-            store_id: store_id.to_owned(),
-            bucket: bucket.to_owned(),
-            key: self.object_key(),
-            digest_algorithm: "blake3".to_owned(),
-            digest: self.digest.clone(),
-            size_bytes: self.bytes.len() as u64,
-        }
-    }
+pub fn tram_object_key(plan: &TramPlan, digest: &ContentDigest) -> String {
+    format!(
+        "deployments/{}/trams/{}/{}.json",
+        plan.subsystem_id,
+        plan.tram_id,
+        digest.hex()
+    )
+}
+
+fn tram(
+    subsystem_id: &str,
+    scope: Scope,
+    tram_id: &str,
+    component: &ComponentManifest,
+) -> anyhow::Result<TramPlan> {
+    let minimum_replicas = configured_number(component, "minimum_replicas", 1)?;
+    let maximum_replicas = configured_number(component, "maximum_replicas", minimum_replicas)?;
+    let plan = TramPlan {
+        schema_version: 1,
+        subsystem_id: subsystem_id.into(),
+        tram_id: tram_id.into(),
+        bindings: vec![binding(component)?],
+        transport: TransportPlan {
+            input: InputTransport::Nats {
+                subject: format!("virgil.systems.{subsystem_id}.{tram_id}.jobs"),
+                consumer: format!("vworker-{subsystem_id}-{tram_id}"),
+            },
+            output: OutputTransport::Nats {
+                subject: format!("virgil.systems.{subsystem_id}.{tram_id}.results"),
+            },
+        },
+        security: SecurityPlan {
+            scope: match scope {
+                Scope::Public => ScopePolicy::PublicOnly,
+                Scope::Tenant => ScopePolicy::TenantOnly,
+                Scope::PublicOrTenant => ScopePolicy::PublicOrTenant,
+            },
+        },
+        audit: audit(subsystem_id, tram_id, component)?,
+        worker: WorkerPlan {
+            minimum_replicas,
+            maximum_replicas,
+            artifact_cache_bytes: 256 * MIB,
+            compiled_cache_bytes: 256 * MIB,
+            maximum_concurrency: configured_number(component, "concurrency", 1)?,
+        },
+    };
+    plan.validate()?;
+    Ok(plan)
+}
+
+fn binding(component: &ComponentManifest) -> anyhow::Result<ComponentBinding> {
+    Ok(ComponentBinding {
+        id: component.id.clone(),
+        component_id: ComponentId::declared(&component.id)?,
+        version: Some(ComponentVersion::declared(&component.version)?),
+        accepts: contracts(&component.accepts)?,
+        emits: contracts(&component.emits)?,
+        capabilities: BTreeSet::from([
+            HostCapability::ReadInputObject,
+            HostCapability::WriteOutputObject,
+        ]),
+        limits: InvocationLimits {
+            maximum_memory_bytes: 64 * MIB,
+            maximum_fuel: 10_000_000,
+            timeout_ms: 30_000,
+            maximum_output_bytes: 16 * MIB,
+        },
+    })
+}
+
+fn contracts(values: &[String]) -> anyhow::Result<BTreeSet<ContractId>> {
+    values
+        .iter()
+        .map(ContractId::declared)
+        .collect::<Result<_, _>>()
+}
+
+fn audit(subsystem: &str, tram: &str, component: &ComponentManifest) -> anyhow::Result<AuditPlan> {
+    let failure_policy = match configured_text(component, "audit_failure").unwrap_or("required") {
+        "required" => AuditFailurePolicy::Required,
+        "best_effort" => AuditFailurePolicy::BestEffort,
+        value => anyhow::bail!("invalid audit failure policy `{value}`"),
+    };
+    let subject = configured_text(component, "audit_subject")
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("virgil.audit.{subsystem}.{tram}"));
+    Ok(AuditPlan {
+        sink: AuditSinkPlan::Snoop { subject },
+        failure_policy,
+    })
+}
+
+fn configured_number(
+    component: &ComponentManifest,
+    field: &str,
+    default: u32,
+) -> anyhow::Result<u32> {
+    let Some(value) = component.configuration.get(field) else {
+        return Ok(default);
+    };
+    let parsed = value.trim().trim_matches('"').parse::<u32>()?;
+    anyhow::ensure!(parsed > 0, "{} has a non-positive `{field}`", component.id);
+    Ok(parsed)
+}
+
+fn configured_text<'a>(component: &'a ComponentManifest, field: &str) -> Option<&'a str> {
+    component
+        .configuration
+        .get(field)
+        .map(|value| value.trim().trim_matches('"'))
 }

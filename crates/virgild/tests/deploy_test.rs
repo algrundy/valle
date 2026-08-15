@@ -1,12 +1,7 @@
-use virgil_core::plans::InputTransport;
-use virgild::deploy::{
-    component::{CompiledComponent, ComponentSubjects},
-    container::ContainerSpec,
-    deploy_config::DeploymentConfig,
-    deployer::{Deployer, DeploymentBundle},
-    manifest::ManifestIndex,
-    names::resource_name,
-};
+use std::sync::Arc;
+
+use object_store::{ObjectStoreExt, memory::InMemory, path::Path};
+use virgild::deploy::{deploy_config::DeploymentConfig, deployer::Deployer, names::resource_name};
 use virlang::{CompileOptions, LanguageProfile};
 
 const SOURCE: &str = r#"
@@ -45,7 +40,6 @@ component search {
  writes: [tantivy.demo]
 }
 subsystem demo {
- type: processing
  version: 1.0.0
  external_inputs: [document.raw]
  external_outputs: [fact.committed]
@@ -66,77 +60,38 @@ fn config() -> DeploymentConfig {
     }
 }
 
-#[test]
-fn lowers_a_bound_component_to_one_immutable_worker_plan() {
-    let manifest =
-        virlang::compile(SOURCE, CompileOptions::system(LanguageProfile::Virgil)).unwrap();
-    let index = ManifestIndex::new(&manifest).unwrap();
-    let (binding, component) = index.runnable_components().next().unwrap();
-    let compiled = CompiledComponent::compile(&index, binding, component, "virgil-plans").unwrap();
-    assert_eq!(compiled.plan.worker.maximum_concurrency, 2);
-    assert!(
-        matches!(compiled.plan.transport.input,InputTransport::Nats{ref subject,..} if subject=="virgil.systems.demo.extract.jobs")
-    );
-    assert_eq!(compiled.worker.desired_replicas, 2);
-    assert!(
-        compiled
-            .worker
-            .plan_key
-            .starts_with("deployments/demo/components/extract/")
-    );
-}
-
-#[test]
-fn component_subjects_are_scoped() {
-    let s = ComponentSubjects::for_component("sec-filings", "extract");
-    assert_eq!(s.input, "virgil.systems.sec-filings.extract.jobs");
-}
-#[test]
-fn container_template_runs_the_generic_worker() {
-    let s = ContainerSpec::vworker("virgil/vworker:dev");
-    assert_eq!(s.args, ["run"]);
-}
-#[test]
-fn kubernetes_names_are_safe() {
-    assert_eq!(resource_name("Virgil_SEC Extract"), "virgil-sec-extract");
-    assert!(resource_name(&"A".repeat(100)).len() <= 63);
-}
-
-#[test]
-fn deployment_bundle_uses_components_not_language_lanes() -> anyhow::Result<()> {
-    let manifest = virlang::compile(SOURCE, CompileOptions::system(LanguageProfile::Virgil))?;
-    let bundle = DeploymentBundle::compile(
-        uuid::Uuid::nil(),
-        &manifest.manifest_digest,
-        &manifest,
-        &config(),
-    )?;
-    assert_eq!(bundle.plan_count(), 2); // worker + fact
-    assert_eq!(bundle.receipt.retained_roles.len(), 2); // authority + projection
-    assert_eq!(bundle.receipt.workers[1].worker_kind, "fact");
-    Ok(())
-}
-
 #[tokio::test]
-async fn deployer_publishes_component_plans() -> anyhow::Result<()> {
-    use object_store::{ObjectStoreExt, memory::InMemory, path::Path};
-    use std::sync::Arc;
+async fn deployer_publishes_one_plan_per_tram() -> anyhow::Result<()> {
     let manifest = virlang::compile(SOURCE, CompileOptions::system(LanguageProfile::Virgil))?;
     let store = Arc::new(InMemory::new());
-    let deployer = Deployer::with_store(config(), store.clone());
-    let receipt = deployer
+    let deployment = Deployer::with_store(config(), store.clone())
         .deploy(&manifest.manifest_digest, &manifest)
         .await?;
-    for worker in &receipt.workers {
+    assert_eq!(deployment.trams.len(), 2);
+    assert_eq!(deployment.services.len(), 2);
+    let extract = deployment
+        .trams
+        .iter()
+        .find(|tram| tram.plan.tram_id == "extract")
+        .unwrap();
+    assert_eq!(extract.plan.worker.minimum_replicas, 2);
+    assert_eq!(extract.plan.worker.maximum_concurrency, 2);
+    for tram in &deployment.trams {
         let bytes = store
-            .get(&Path::parse(&worker.plan_key)?)
+            .get(&Path::parse(tram.object.object_key())?)
             .await?
             .bytes()
             .await?;
         assert_eq!(
-            blake3::hash(&bytes).to_hex().to_string(),
-            worker.plan_digest
+            blake3::hash(&bytes).to_hex().as_str(),
+            tram.object.digest().hex()
         );
     }
     Ok(())
+}
+
+#[test]
+fn kubernetes_names_are_safe() {
+    assert_eq!(resource_name("Virgil_SEC Extract"), "virgil-sec-extract");
+    assert!(resource_name(&"A".repeat(100)).len() <= 63);
 }

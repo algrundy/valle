@@ -1,13 +1,14 @@
-use uuid::Uuid;
+use object_store::memory::InMemory;
+use std::sync::Arc;
 use virgild::deploy::{
     deploy_config::DeploymentConfig,
-    deployer::DeploymentBundle,
-    kubernetes::{KubernetesConfig, render_intent},
+    deployer::Deployer,
+    kubernetes::{KubernetesConfig, render},
 };
 use virlang::{CompileOptions, LanguageProfile};
 
-#[test]
-fn virlang_lowers_to_actionable_k3s_deployments() -> anyhow::Result<()> {
+#[tokio::test]
+async fn virlang_lowers_to_actionable_k3s_deployments() -> anyhow::Result<()> {
     let source = r#"
 component extract {
     type: worker
@@ -30,12 +31,8 @@ subsystem demo {
 }
 "#;
     let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
-    let deployment_id = Uuid::nil();
-    let bundle = DeploymentBundle::compile(
-        deployment_id,
-        &manifest.manifest_digest,
-        &manifest,
-        &DeploymentConfig {
+    let deployment = Deployer::with_store(
+        DeploymentConfig {
             worker_image: "registry.local/vworker:dev".into(),
             plan_bucket: "virgil-plans".into(),
             minio_endpoint: "http://unused".into(),
@@ -44,11 +41,13 @@ subsystem demo {
             minio_secret_key: "development".into(),
             minio_allow_http: true,
         },
-    )?;
-    let receipt = bundle.receipt;
+        Arc::new(InMemory::new()),
+    )
+    .deploy(&manifest.manifest_digest, &manifest)
+    .await?;
 
-    let resources = render_intent(
-        &receipt.intent,
+    let resources = render(
+        &deployment,
         &KubernetesConfig {
             namespace: "virgil-tenant-a".into(),
             minio_secret: "virgil-minio".into(),
@@ -78,7 +77,7 @@ subsystem demo {
             && entry["value"]
                 .as_str()
                 .unwrap()
-                .starts_with("deployments/demo/components/extract/")
+                .starts_with("deployments/demo/trams/extract/")
     }));
     assert!(env.iter().any(|entry| {
         entry["name"] == "MINIO_SECRET_KEY"

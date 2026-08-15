@@ -1,51 +1,12 @@
-use std::{any::Any, sync::Arc};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use object_store::{ObjectStoreExt, PutPayload, memory::InMemory, path::Path};
 use virgil_core::{
     artifacts::ArtifactStore,
-    cache::ComponentCache,
     objects::{ContentDigest, ObjectRef},
-    runtime::CompiledComponent,
 };
-use vworker::adapters::{
-    MemoryComponentCache, MinioArtifactStore, MinioObjectStores, VactAbi, WasmtimeVactEngine,
-};
-
-struct Compiled(usize);
-
-impl CompiledComponent for Compiled {
-    fn estimated_bytes(&self) -> usize {
-        self.0
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-#[tokio::test]
-async fn memory_component_cache_round_trips_by_digest() -> anyhow::Result<()> {
-    let cache = MemoryComponentCache::default();
-    assert!(cache.get("abc").await?.is_none());
-
-    cache.insert("abc".into(), Arc::new(Compiled(42))).await?;
-
-    let cached = cache.get("abc").await?.expect("cached component");
-    assert_eq!(cached.estimated_bytes(), 42);
-    assert!(cached.as_any().downcast_ref::<Compiled>().is_some());
-    Ok(())
-}
-
-#[tokio::test]
-async fn memory_component_cache_rejects_an_empty_digest() {
-    let cache = MemoryComponentCache::default();
-    let error = cache
-        .insert(String::new(), Arc::new(Compiled(1)))
-        .await
-        .expect_err("empty cache key must fail");
-    assert!(error.to_string().contains("digest is empty"));
-}
+use vworker::adapters::{MinioArtifactStore, MinioObjectStores, VactAbi, WasmtimeVactEngine};
 
 #[tokio::test]
 async fn minio_store_reads_only_an_exact_registered_route() -> anyhow::Result<()> {

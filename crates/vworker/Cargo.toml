@@ -20,7 +20,6 @@ tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "signal"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 async-nats = "0.44"
-dashmap = "6"
 futures-util = "0.3"
 wasmtime = { version = "37", features = ["component-model"] }
 wasmtime-wasi = "37"

@@ -7,7 +7,7 @@ use crate::{
         component_plans::activate_component_plans, deploy::insert_system_deployment,
         postgres::PostgresRepository, sql,
     },
-    deploy::{deploy_config::DeploymentReceipt, graph::topology},
+    deploy::{deploy_config::DeploymentPlan, graph::topology},
     proto::{domain::VirlangSubmission, error::ControlPlaneError},
 };
 
@@ -57,14 +57,14 @@ impl PostgresRepository {
         submission: &VirlangSubmission,
         digest: &str,
         manifest: &VirlangManifest,
-        receipt: &DeploymentReceipt,
+        deployment: &DeploymentPlan,
     ) -> Result<(), ControlPlaneError> {
         let subsystem = subsystem_id(manifest)?;
         let graph = topology(manifest)?;
         let mut transaction = self.pool.begin().await?;
         insert_topology(&mut transaction, digest, subsystem, graph).await?;
-        insert_system_deployment(&mut transaction, submission, digest, receipt).await?;
-        activate_component_plans(&mut transaction, receipt).await?;
+        insert_system_deployment(&mut transaction, submission, digest, deployment).await?;
+        activate_component_plans(&mut transaction, deployment).await?;
         finish_activation(&mut transaction, submission.id, digest).await?;
         transaction.commit().await?;
         Ok(())
