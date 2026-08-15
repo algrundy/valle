@@ -172,6 +172,23 @@ fn tram(
 }
 
 fn binding(component: &ComponentManifest) -> anyhow::Result<ComponentBinding> {
+    let mut capabilities = BTreeSet::from([
+        HostCapability::ReadInputObject,
+        HostCapability::WriteOutputObject,
+    ]);
+    grant_read_client(
+        component,
+        "clickhouse",
+        HostCapability::ReadClickhouse,
+        &mut capabilities,
+    )?;
+    grant_read_client(
+        component,
+        "postgres",
+        HostCapability::ReadPostgres,
+        &mut capabilities,
+    )?;
+
     Ok(ComponentBinding {
         id: component.id.clone(),
         component_type: component.component_type,
@@ -179,10 +196,7 @@ fn binding(component: &ComponentManifest) -> anyhow::Result<ComponentBinding> {
         version: Some(ComponentVersion::declared(&component.version)?),
         accepts: contracts(&component.accepts)?,
         emits: contracts(&component.emits)?,
-        capabilities: BTreeSet::from([
-            HostCapability::ReadInputObject,
-            HostCapability::WriteOutputObject,
-        ]),
+        capabilities,
         limits: InvocationLimits {
             maximum_memory_bytes: 64 * MIB,
             maximum_fuel: 10_000_000,
@@ -190,6 +204,28 @@ fn binding(component: &ComponentManifest) -> anyhow::Result<ComponentBinding> {
             maximum_output_bytes: 16 * MIB,
         },
     })
+}
+
+fn grant_read_client(
+    component: &ComponentManifest,
+    field: &str,
+    capability: HostCapability,
+    capabilities: &mut BTreeSet<HostCapability>,
+) -> anyhow::Result<()> {
+    let Some(access) = configured_text(component, field) else {
+        return Ok(());
+    };
+    match access {
+        "read" | "readonly" => {
+            capabilities.insert(capability);
+            Ok(())
+        }
+        "none" => Ok(()),
+        value => anyhow::bail!(
+            "{} has unsupported `{field}` access `{value}`; only `readonly` is allowed",
+            component.id
+        ),
+    }
 }
 
 fn contracts(values: &[String]) -> anyhow::Result<BTreeSet<ContractId>> {

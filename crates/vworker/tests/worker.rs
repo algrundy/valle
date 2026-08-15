@@ -398,6 +398,7 @@ async fn best_effort_audit_failure_does_not_stop_processing() -> anyhow::Result<
         WorkerConfig {
             dead_letter_after_attempt: 3,
             audit_failure_policy: AuditFailurePolicy::BestEffort,
+            ..WorkerConfig::default()
         },
         tram(vec![binding()?])?,
         Arc::new(NoWork),

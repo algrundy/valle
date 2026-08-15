@@ -51,9 +51,13 @@ subsystem demo {
         &KubernetesConfig {
             namespace: "virgil-tenant-a".into(),
             minio_secret: "virgil-minio".into(),
+            runtime_secret: "virgil-worker-runtime".into(),
             minio_endpoint: "http://minio.storage.svc:9000".into(),
             minio_region: "us-east-1".into(),
             minio_allow_http: true,
+            minio_read_routes:
+                "primary:virgil-plans,primary:virgil-artifacts,primary:virgil-evidence".into(),
+            minio_output_bucket: "virgil-results".into(),
             nats_url: "nats://nats.messaging.svc:4222".into(),
         },
     );

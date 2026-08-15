@@ -1,4 +1,7 @@
-use virgil_core::{components::ComponentType, plans::InputTransport};
+use virgil_core::{
+    components::{ComponentType, HostCapability},
+    plans::InputTransport,
+};
 use virgild::deploy::{deploy_config::DeploymentConfig, planner};
 use virlang::{CompileOptions, LanguageProfile};
 
@@ -101,6 +104,7 @@ component shared {
  accepts: [document.raw]
  emits: [document.normalized]
 }
+
 subsystem alpha {
  version: 1.0.0
  components: [workers/shared@1.0.0]
@@ -125,5 +129,34 @@ subsystem beta {
         InputTransport::Nats { subject, .. }
             if subject == "virgil.systems.beta.shared.jobs"
     ));
+    Ok(())
+}
+
+#[test]
+fn database_clients_are_opt_in_and_read_only() -> anyhow::Result<()> {
+    let source = r#"
+component reader {
+ type: worker
+ implements: virgil:vact@1.0.0
+ version: 1.0.0
+ accepts: [request.query]
+ emits: [result.rows]
+ clickhouse: readonly
+ postgres: none
+}
+subsystem analytics {
+ version: 1.0.0
+ components: [workers/reader@1.0.0]
+}
+"#;
+    let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::Virgil))?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+    let binding = &deployments[0].trams[0].plan.bindings[0];
+    assert!(
+        binding
+            .capabilities
+            .contains(&HostCapability::ReadClickhouse)
+    );
+    assert!(!binding.capabilities.contains(&HostCapability::ReadPostgres));
     Ok(())
 }

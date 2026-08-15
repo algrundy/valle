@@ -32,6 +32,7 @@ fn bootstrap() -> WorkerBootstrap {
         plan_key: "deployments/csv/1.json".into(),
         expected_blake3: None,
         cache_root: PathBuf::from("cache"),
+        health_file: PathBuf::from("health"),
     }
 }
 

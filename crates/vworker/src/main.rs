@@ -1,5 +1,7 @@
 use clap::Parser;
-use vworker::{Command, MinioPlanStore, Startup};
+use std::time::Duration;
+
+use vworker::{Command, HealthFile, MinioPlanStore, Startup, assemble_worker};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -19,9 +21,15 @@ async fn main() -> anyhow::Result<()> {
             let source = bootstrap.load_plan(&store).await?;
             let summary = serde_json::to_string(&source.summary())?;
             tracing::info!(plan = %summary, cache_root = %bootstrap.cache_root.display(), "validated worker startup plan");
-            anyhow::bail!(
-                "plan is valid, but the default runtime adapter assembly is not installed yet; use `vworker check` or provide the local/NATS assembler"
+            let worker = assemble_worker(&bootstrap, source).await?;
+            worker.run().await
+        }
+        Command::Health(check) => {
+            HealthFile::check(
+                &check.health_file,
+                Duration::from_secs(check.maximum_age_seconds),
             )
+            .await
         }
     }
 }

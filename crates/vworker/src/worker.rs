@@ -1,10 +1,9 @@
 use std::{
-    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use virgil_core::{
@@ -17,17 +16,18 @@ use virgil_core::{
     jobs::{InvocationLimits, Job},
     plans::{ComponentBinding, TramPlan},
     policy::ExecutionAuthorizer,
-    runtime::{ComponentEngine, ComponentOutput, RuntimeComponent},
-    transport::{FailureDisposition, ResultPublisher, WorkSource},
+    runtime::{ComponentEngine, ComponentOutput},
+    transport::{Delivery, FailureDisposition, ResultPublisher, WorkSource},
 };
 
-use crate::WorkerError;
-use tokio::sync::RwLock;
+use crate::{HealthFile, WorkerError, component_cache::CompiledComponentCache};
+use tokio::{sync::Mutex, task::JoinSet};
 
 #[derive(Debug, Clone)]
 pub struct WorkerConfig {
     pub dead_letter_after_attempt: u32,
     pub audit_failure_policy: AuditFailurePolicy,
+    pub heartbeat_interval: Duration,
 }
 
 impl Default for WorkerConfig {
@@ -35,6 +35,7 @@ impl Default for WorkerConfig {
         Self {
             dead_letter_after_attempt: 3,
             audit_failure_policy: AuditFailurePolicy::Required,
+            heartbeat_interval: Duration::from_secs(30),
         }
     }
 }
@@ -50,12 +51,13 @@ pub struct Worker {
     tram: Arc<TramPlan>,
     source: Arc<dyn WorkSource>,
     artifacts: Arc<dyn ArtifactResolver>,
-    components: RwLock<HashMap<String, Arc<RuntimeComponent>>>,
+    components: Mutex<CompiledComponentCache>,
     engine: Arc<dyn ComponentEngine>,
     authorizer: Arc<dyn ExecutionAuthorizer>,
     publisher: Arc<dyn ResultPublisher>,
     audit_sink: Arc<dyn AuditSink>,
     worker_identity: Arc<WorkerIdentity>,
+    health: Option<Arc<HealthFile>>,
     audit_sequence: AtomicU64,
 }
 
@@ -76,74 +78,140 @@ impl Worker {
             config.dead_letter_after_attempt > 0,
             "dead-letter attempt must be positive"
         );
+        anyhow::ensure!(
+            !config.heartbeat_interval.is_zero(),
+            "worker heartbeat interval must be positive"
+        );
         tram.validate()?;
+        let compiled_cache_bytes = tram.worker.compiled_cache_bytes;
         Ok(Self {
             config,
             tram,
             source,
             artifacts,
-            components: RwLock::new(HashMap::new()),
+            components: Mutex::new(CompiledComponentCache::new(compiled_cache_bytes)),
             engine,
             authorizer,
             publisher,
             audit_sink,
             worker_identity,
+            health: None,
             audit_sequence: AtomicU64::new(1),
         })
     }
 
-    pub async fn run(&self) -> anyhow::Result<()> {
-        while let Some(delivery) = self.source.receive().await? {
-            match self.process(&delivery.job).await {
-                Ok(()) => {
-                    if let Err(error) = self
-                        .record_audit(
-                            &delivery.job,
-                            AuditEventKind::JobFinished {
-                                disposition: JobDisposition::Acknowledged,
-                            },
-                        )
-                        .await
-                    {
-                        self.source
-                            .fail(
-                                &delivery.token,
-                                FailureDisposition::Retry,
-                                &error.to_string(),
-                            )
-                            .await?;
-                        continue;
-                    }
-                    self.source.acknowledge(&delivery.token).await?;
-                }
+    pub fn with_health(mut self, health: Arc<HealthFile>) -> Self {
+        self.health = Some(health);
+        self
+    }
 
-                Err(error) => {
-                    let disposition = if !error.retryable()
-                        || delivery.job.attempt >= self.config.dead_letter_after_attempt
-                    {
-                        FailureDisposition::DeadLetter
-                    } else {
-                        FailureDisposition::Retry
-                    };
-                    let audit_disposition = match disposition {
-                        FailureDisposition::Retry => JobDisposition::Retry,
-                        FailureDisposition::DeadLetter => JobDisposition::DeadLetter,
-                    };
-                    let _audit_result = self
-                        .record_audit(
-                            &delivery.job,
-                            AuditEventKind::JobFinished {
-                                disposition: audit_disposition,
-                            },
-                        )
-                        .await;
-                    self.source
-                        .fail(&delivery.token, disposition, &error.to_string())
-                        .await?;
+    pub async fn run(self: Arc<Self>) -> anyhow::Result<()> {
+        self.record_worker_audit(AuditEventKind::WorkerStarted)
+            .await?;
+        self.mark_healthy().await?;
+        let mut heartbeat = tokio::time::interval(self.config.heartbeat_interval);
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        heartbeat.tick().await;
+        let maximum_concurrency = self.tram.worker.maximum_concurrency as usize;
+        let mut tasks = JoinSet::new();
+        let shutdown = shutdown_signal();
+        tokio::pin!(shutdown);
+
+        loop {
+            if tasks.len() >= maximum_concurrency {
+                join_task(&mut tasks).await?;
+                continue;
+            }
+            tokio::select! {
+                _ = &mut shutdown => {
+                    tracing::info!("worker shutdown requested");
+                    break;
+                }
+                _ = heartbeat.tick() => {
+                    self.record_worker_audit(AuditEventKind::WorkerHeartbeat).await?;
+                    self.mark_healthy().await?;
+                }
+                completed = tasks.join_next(), if !tasks.is_empty() => {
+                    if let Some(completed) = completed {
+                        completed??;
+                    }
+                }
+                delivery = self.source.receive() => {
+                    let Some(delivery) = delivery? else { break; };
+                    let worker = Arc::clone(&self);
+                    tasks.spawn(async move { worker.process_delivery(delivery).await });
                 }
             }
         }
 
+        while !tasks.is_empty() {
+            join_task(&mut tasks).await?;
+        }
+        self.record_worker_audit(AuditEventKind::WorkerStopped)
+            .await?;
+        if let Some(health) = &self.health {
+            health.mark_stopped().await?;
+        }
+        Ok(())
+    }
+
+    async fn process_delivery(&self, delivery: Delivery) -> anyhow::Result<()> {
+        match self.process(&delivery.job).await {
+            Ok(()) => {
+                if let Err(error) = self
+                    .record_audit(
+                        &delivery.job,
+                        AuditEventKind::JobFinished {
+                            disposition: JobDisposition::Acknowledged,
+                        },
+                    )
+                    .await
+                {
+                    self.source
+                        .fail(
+                            &delivery.token,
+                            FailureDisposition::Retry,
+                            &error.to_string(),
+                        )
+                        .await?;
+                    return Ok(());
+                }
+                self.source.acknowledge(&delivery.token).await?;
+            }
+            Err(error) => {
+                let disposition = if !error.retryable()
+                    || delivery.job.attempt.saturating_add(1)
+                        >= self.config.dead_letter_after_attempt
+                {
+                    FailureDisposition::DeadLetter
+                } else {
+                    FailureDisposition::Retry
+                };
+                let audit_disposition = match disposition {
+                    FailureDisposition::Retry => JobDisposition::Retry,
+                    FailureDisposition::DeadLetter => JobDisposition::DeadLetter,
+                };
+                let _audit_result = self
+                    .record_audit(
+                        &delivery.job,
+                        AuditEventKind::JobFinished {
+                            disposition: audit_disposition,
+                        },
+                    )
+                    .await;
+                self.source
+                    .fail(&delivery.token, disposition, &error.to_string())
+                    .await?;
+            }
+        }
+        self.mark_healthy().await?;
+        Ok(())
+    }
+
+    async fn mark_healthy(&self) -> anyhow::Result<()> {
+        if let Some(health) = &self.health {
+            health.mark_healthy().await?;
+        }
         Ok(())
     }
 
@@ -266,43 +334,41 @@ impl Worker {
         }
 
         let digest = component.digest().hex();
-        let cached = {
-            let components = self.components.read().await;
-            components.get(digest).cloned()
-        };
-        let compiled = match cached {
-            Some(compiled) => {
-                self.record_audit(
-                    job,
-                    AuditEventKind::ComponentCacheHit {
-                        component_id: binding.id.clone(),
-                        digest: component.digest().clone(),
-                    },
-                )
-                .await?;
-                compiled
-            }
-            None => {
+        // Serialize cache misses so concurrent deliveries of the same new
+        // component cannot trigger a compilation stampede.
+        let (compiled, cache_hit) = {
+            let mut components = self.components.lock().await;
+            if let Some(compiled) = components.get(digest) {
+                (compiled, true)
+            } else {
                 let compiled = self
                     .engine
                     .compile(&descriptor, &component)
                     .await
                     .map_err(|error| WorkerError::Compilation(error.to_string()))?;
-                self.components
-                    .write()
-                    .await
-                    .insert(digest.to_owned(), Arc::clone(&compiled));
-                self.record_audit(
-                    job,
-                    AuditEventKind::ComponentCompiled {
-                        component_id: binding.id.clone(),
-                        digest: component.digest().clone(),
-                    },
-                )
-                .await?;
-                compiled
+                components.insert(
+                    digest.to_owned(),
+                    component.size_bytes(),
+                    Arc::clone(&compiled),
+                );
+                (compiled, false)
             }
         };
+        self.record_audit(
+            job,
+            if cache_hit {
+                AuditEventKind::ComponentCacheHit {
+                    component_id: binding.id.clone(),
+                    digest: component.digest().clone(),
+                }
+            } else {
+                AuditEventKind::ComponentCompiled {
+                    component_id: binding.id.clone(),
+                    digest: component.digest().clone(),
+                }
+            },
+        )
+        .await?;
 
         self.record_audit(
             job,
@@ -375,6 +441,18 @@ impl Worker {
     }
 
     async fn record_audit(&self, job: &Job, kind: AuditEventKind) -> Result<(), WorkerError> {
+        self.record_event(Some(job), kind).await
+    }
+
+    async fn record_worker_audit(&self, kind: AuditEventKind) -> Result<(), WorkerError> {
+        self.record_event(None, kind).await
+    }
+
+    async fn record_event(
+        &self,
+        job: Option<&Job>,
+        kind: AuditEventKind,
+    ) -> Result<(), WorkerError> {
         let sequence = self.audit_sequence.fetch_add(1, Ordering::Relaxed);
         let occurred_unix_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -388,9 +466,9 @@ impl Worker {
             event_id: format!("{}:{sequence}", self.worker_identity.instance_id),
             occurred_unix_ms,
             worker: (*self.worker_identity).clone(),
-            execution_id: Some(job.execution.execution_id.clone()),
-            trace_id: Some(job.execution.trace_id.clone()),
-            job_id: Some(job.id.clone()),
+            execution_id: job.map(|job| job.execution.execution_id.clone()),
+            trace_id: job.map(|job| job.execution.trace_id.clone()),
+            job_id: job.map(|job| job.id.clone()),
             kind,
         };
         match self.audit_sink.record(&event).await {
@@ -402,6 +480,35 @@ impl Worker {
             Err(error) => Err(WorkerError::Audit(error.to_string())),
         }
     }
+}
+
+async fn join_task(tasks: &mut JoinSet<anyhow::Result<()>>) -> anyhow::Result<()> {
+    if let Some(completed) = tasks.join_next().await {
+        completed??;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn shutdown_signal() {
+    let terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+    match terminate {
+        Ok(mut terminate) => {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not install SIGTERM handler; waiting for Ctrl-C");
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn audit_outputs(outputs: &[ComponentOutput]) -> Vec<AuditOutput> {

@@ -2,10 +2,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use virgil_core::{
-    components::ComponentDescriptor,
-    context::ExecutionContext,
-    jobs::{Job, TypedObjectRef},
-    objects::SignedObjectRef,
+    components::ComponentDescriptor, context::ExecutionContext, jobs::TypedObjectRef,
+    objects::SignedObjectRef, transport::WorkEnvelope,
 };
 
 /// An immutable catalog entry created from a Vact release. The descriptor is
@@ -21,11 +19,10 @@ pub struct ComponentRelease {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DispatchJob {
-    /// Internal database/outbox identity. The worker sees `job.id`.
+    /// Internal database/outbox identity. The worker sees `envelope.job.id`.
     pub dispatch_id: Uuid,
-    pub subsystem: String,
     pub subject: String,
-    pub job: Job,
+    pub envelope: WorkEnvelope,
     pub created_at: DateTime<Utc>,
 }
 
