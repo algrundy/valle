@@ -13,7 +13,7 @@ use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex;
-use virgil_core::{
+use valle_core::{
     artifacts::{ArtifactResolver, ArtifactStore, VerifiedArtifact},
     objects::{ContentDigest, DigestAlgorithm, ObjectRef, SignedObjectRef},
 };

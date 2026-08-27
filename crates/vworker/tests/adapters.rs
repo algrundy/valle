@@ -8,7 +8,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use ed25519_dalek::{Signer, SigningKey};
 use object_store::{ObjectStoreExt, PutPayload, memory::InMemory, path::Path};
-use virgil_core::{
+use valle_core::{
     artifacts::{ArtifactResolver, ArtifactStore},
     components::HostCapability,
     objects::{ContentDigest, ObjectRef, SignedObjectRef},

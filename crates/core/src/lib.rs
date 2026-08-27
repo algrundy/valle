@@ -1,7 +1,7 @@
-//! Shared contracts and execution mechanisms for Virgil.
+//! Shared contracts and execution mechanisms for valle.
 //!
 //! This crate does not schedule work, expose an API, or implement a Vact
-//! component. Those responsibilities belong to `virgild`, `vapi`, and the
+//! component. Those responsibilities belong to `valled`, `vapi`, and the
 //! external Vact repository respectively.
 
 pub mod artifacts;

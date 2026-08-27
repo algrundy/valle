@@ -28,7 +28,7 @@ impl PlanBlobStore for Blobs {
 fn bootstrap() -> WorkerBootstrap {
     WorkerBootstrap {
         plan_store: "primary".into(),
-        plan_bucket: "virgil-plans".into(),
+        plan_bucket: "valle-plans".into(),
         plan_key: "deployments/csv/1.json".into(),
         expected_blake3: None,
         cache_root: PathBuf::from("cache"),
@@ -40,7 +40,7 @@ fn bootstrap() -> WorkerBootstrap {
 async fn loads_and_pins_exact_plan_blob() -> anyhow::Result<()> {
     let blobs = Blobs::default();
     blobs.0.write().await.insert(
-        ("virgil-plans".into(), "deployments/csv/1.json".into()),
+        ("valle-plans".into(), "deployments/csv/1.json".into()),
         Bytes::from_static(PLAN.as_bytes()),
     );
     let digest = blake3::hash(PLAN.as_bytes()).to_hex().to_string();
@@ -73,7 +73,7 @@ fn rejects_unsafe_plan_locations_before_storage_access() {
         assert!(candidate.plan_object().is_err());
     }
     let wildcard_bucket = WorkerBootstrap {
-        plan_bucket: "virgil-*".into(),
+        plan_bucket: "valle-*".into(),
         ..bootstrap()
     };
     assert!(wildcard_bucket.plan_object().is_err());
@@ -82,7 +82,7 @@ fn rejects_unsafe_plan_locations_before_storage_access() {
 #[tokio::test]
 async fn rejects_empty_and_malformed_plan_blobs() -> anyhow::Result<()> {
     let blobs = Blobs::default();
-    let key = ("virgil-plans".into(), "deployments/csv/1.json".into());
+    let key = ("valle-plans".into(), "deployments/csv/1.json".into());
     blobs.0.write().await.insert(key.clone(), Bytes::new());
     assert!(bootstrap().load_plan(&blobs).await.is_err());
     blobs

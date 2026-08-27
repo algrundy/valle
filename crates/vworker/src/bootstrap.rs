@@ -1,13 +1,13 @@
 use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
-use virgil_core::plans::TramPlan;
+use valle_core::plans::TramPlan;
 
 use crate::PlanBlobStore;
 
 const MAXIMUM_PLAN_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Parser)]
-#[command(name = "vworker", about = "Generic Virgil component worker")]
+#[command(name = "vworker", about = "Generic valle component worker")]
 pub struct Startup {
     #[command(subcommand)]
     pub command: Command,
@@ -141,7 +141,7 @@ impl WorkerBootstrap {
 
 impl PlanSource {
     pub fn summary(&self) -> PlanSummary<'_> {
-        use virgil_core::plans::{InputTransport, OutputTransport};
+        use valle_core::plans::{InputTransport, OutputTransport};
 
         let input_transport = match &self.plan.transport.input {
             InputTransport::Local => "local",

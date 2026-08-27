@@ -1,6 +1,6 @@
 # Vux
 
-Virgil's evidence-first research interface.
+valle's evidence-first research interface.
 
 ## Development
 

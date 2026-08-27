@@ -29,7 +29,7 @@ fn binding(id: &str) -> anyhow::Result<ComponentBinding> {
     Ok(ComponentBinding {
         id: id.into(),
         component_type: ComponentType::Worker,
-        component_id: ComponentId::declared("virgil.csv-to-json")?,
+        component_id: ComponentId::declared("valle.csv-to-json")?,
         version: Some(ComponentVersion::declared("0.1.0")?),
         accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
         emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
@@ -53,7 +53,7 @@ fn csv_demo_plan() -> anyhow::Result<TramPlan> {
         },
         audit: AuditPlan {
             sink: AuditSinkPlan::Snoop {
-                subject: "virgil.audit.csv-transform".into(),
+                subject: "valle.audit.csv-transform".into(),
             },
             failure_policy: AuditFailurePolicy::Required,
         },
@@ -67,9 +67,9 @@ fn csv_demo_plan() -> anyhow::Result<TramPlan> {
 
 fn descriptor() -> anyhow::Result<ComponentDescriptor> {
     Ok(ComponentDescriptor {
-        component_id: ComponentId::declared("virgil.csv-to-json")?,
+        component_id: ComponentId::declared("valle.csv-to-json")?,
         version: ComponentVersion::declared("0.1.0")?,
-        abi: AbiVersion::declared("virgil:vact-demo@0.1.0")?,
+        abi: AbiVersion::declared("valle:vact-demo@0.1.0")?,
         artifact: ObjectRef::immutable(
             "local",
             "dev",

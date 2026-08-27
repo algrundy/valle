@@ -3,7 +3,7 @@ name = "vworker"
 version = "0.1.0"
 edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"
-description = "Generic Virgil component worker"
+description = "Generic valle component worker"
 
 [dependencies]
 anyhow = "1"
@@ -12,7 +12,7 @@ blake3 = "1"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 object_store = { version = "0.14", features = ["aws"] }
-virgil_core = { package = "core", path = "../core" }
+valle_core = { package = "core", path = "../core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

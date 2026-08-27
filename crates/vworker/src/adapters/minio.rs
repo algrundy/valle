@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use object_store::{ObjectStore, ObjectStoreExt, aws::AmazonS3Builder, path::Path};
 use sha2::{Digest as _, Sha256};
-use virgil_core::{artifacts::ArtifactStore, objects::ObjectRef};
+use valle_core::{artifacts::ArtifactStore, objects::ObjectRef};
 
 #[derive(Clone)]
 pub struct MinioConnection {
@@ -120,10 +120,10 @@ impl ArtifactStore for MinioArtifactStore {
             "downloaded object size changed"
         );
         let actual = match object.digest().algorithm() {
-            virgil_core::objects::DigestAlgorithm::Blake3 => {
+            valle_core::objects::DigestAlgorithm::Blake3 => {
                 blake3::hash(&bytes).to_hex().to_string()
             }
-            virgil_core::objects::DigestAlgorithm::Sha256 => {
+            valle_core::objects::DigestAlgorithm::Sha256 => {
                 format!("{:x}", Sha256::digest(&bytes))
             }
         };

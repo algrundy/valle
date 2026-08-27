@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
-use virgil_core::{
+use valle_core::{
     audit::{AuditSinkPlan, WorkerIdentity},
     objects::ContentDigest,
     plans::{InputTransport, OutputTransport},
@@ -72,7 +72,7 @@ pub async fn assemble_worker(
         OutputTransport::Stdout => anyhow::bail!("the production worker requires NATS output"),
     };
     let output_store_id = optional("VWORKER_OUTPUT_STORE", "primary");
-    let output_bucket = optional("VWORKER_OUTPUT_BUCKET", "virgil-results");
+    let output_bucket = optional("VWORKER_OUTPUT_BUCKET", "valle-results");
     let output_prefix = optional(
         "VWORKER_OUTPUT_PREFIX",
         &format!("systems/{}/{}", plan.subsystem_id, plan.tram_id),

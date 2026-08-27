@@ -6,7 +6,7 @@
     {
       "id": "csv-to-json",
       "component_type": "worker",
-      "component_id": "virgil.csv-to-json",
+      "component_id": "valle.csv-to-json",
       "version": "0.1.0",
       "accepts": ["document.csv"],
       "emits": ["records.csv.json"],
@@ -33,7 +33,7 @@
   "audit": {
     "sink": {
       "kind": "snoop",
-      "subject": "virgil.audit.csv-transform"
+      "subject": "valle.audit.csv-transform"
     },
     "failure_policy": "required"
   },

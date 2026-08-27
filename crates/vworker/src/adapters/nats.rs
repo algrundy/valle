@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload, path::Path};
 use serde::Serialize;
 use tokio::sync::Mutex;
-use virgil_core::{
+use valle_core::{
     audit::{AuditEvent, AuditSink},
     jobs::Job,
     objects::{ContentDigest, ObjectRef},

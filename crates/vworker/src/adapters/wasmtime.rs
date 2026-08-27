@@ -73,7 +73,7 @@ impl ComponentEngine for WasmtimeVactEngine {
         // host functions use these same checks and never receive raw pools.
         if descriptor
             .required_capabilities
-            .contains(&virgil_core::components::HostCapability::ReadClickhouse)
+            .contains(&valle_core::components::HostCapability::ReadClickhouse)
         {
             self.data
                 .clickhouse(&descriptor.required_capabilities)
@@ -81,7 +81,7 @@ impl ComponentEngine for WasmtimeVactEngine {
         }
         if descriptor
             .required_capabilities
-            .contains(&virgil_core::components::HostCapability::ReadPostgres)
+            .contains(&valle_core::components::HostCapability::ReadPostgres)
         {
             let postgres = self
                 .data
@@ -112,7 +112,7 @@ fn failure(code: impl Into<String>, message: impl Into<String>) -> ComponentFail
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use virgil_core::{
+use valle_core::{
     artifacts::VerifiedArtifact,
     components::ComponentDescriptor,
     context::ExecutionContext,

@@ -106,7 +106,7 @@
 </script>
 
 <svelte:head>
-	<title>Vux · Virgil entity workbench</title>
+	<title>Vux · valle entity workbench</title>
 	<meta name="description" content="Evidence-first entity research workspace" />
 </svelte:head>
 

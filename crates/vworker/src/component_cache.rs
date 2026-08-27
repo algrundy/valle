@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use virgil_core::runtime::RuntimeComponent;
+use valle_core::runtime::RuntimeComponent;
 
 pub(crate) struct CompiledComponentCache {
     maximum_bytes: u64,

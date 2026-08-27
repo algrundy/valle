@@ -4,7 +4,7 @@ runtime secrets. For a local process, configure the same environment and run:
 ```bash
 vworker run \
   --plan-store primary \
-  --plan-bucket virgil-plans \
+  --plan-bucket valle-plans \
   --plan-key deployments/csv-transform/1.json
 ```
 

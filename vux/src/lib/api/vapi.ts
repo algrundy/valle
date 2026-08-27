@@ -8,7 +8,7 @@ import {
 	TableColumnKind,
 	ViewKind as ApiViewKind,
 	type ViewEnvelope as ApiViewEnvelope
-} from './gen/virgil/v1/vapi_pb';
+} from './gen/valle/v1/vapi_pb';
 import type {
 	DocumentViewEnvelope,
 	TableViewEnvelope,

@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use bytes::{Bytes, BytesMut};
 use futures_util::StreamExt;
 use sqlx::{PgPool, postgres::PgPoolOptions};
-use virgil_core::{components::HostCapability, plans::TramPlan};
+use valle_core::{components::HostCapability, plans::TramPlan};
 
 /// Read-only ClickHouse transport shared by all invocations in the process.
 /// Server-side `readonly=2` is set on every request; the database user should

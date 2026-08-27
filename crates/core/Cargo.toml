@@ -3,7 +3,7 @@ name = "core"
 version = "0.1.0"
 edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"
-description = "Shared contracts and execution mechanisms for Virgil"
+description = "Shared contracts and execution mechanisms for valle"
 
 [lib]
 doctest = false

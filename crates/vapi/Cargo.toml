@@ -2,7 +2,7 @@
 name = "vapi"
 version = "0.1.0"
 edition = "2024"
-description = "Virgil API contracts and server"
+description = "valle API contracts and server"
 license = "UNLICENSED"
 
 [lib]

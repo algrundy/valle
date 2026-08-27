@@ -2,15 +2,15 @@ services:
   postgres:
     image: postgres:17-alpine
     environment:
-      POSTGRES_DB: virgil
-      POSTGRES_USER: virgil
-      POSTGRES_PASSWORD: virgil
+      POSTGRES_DB: valle
+      POSTGRES_USER: valle
+      POSTGRES_PASSWORD: valle
     ports:
       - "5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U virgil -d virgil"]
+      test: ["CMD-SHELL", "pg_isready -U valle -d valle"]
       interval: 2s
       timeout: 2s
       retries: 30
@@ -37,9 +37,9 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        nats --server nats://nats:4222 stream add VIRGIL_JOBS --subjects 'virgil.jobs.*' --storage file --retention work --discard old --defaults
-        nats --server nats://nats:4222 stream add VIRGIL_RESULTS --subjects 'virgil.results.*' --storage file --retention limits --discard old --defaults
-        nats --server nats://nats:4222 stream add VIRGIL_AUDIT --subjects 'virgil.audit.*' --storage file --retention limits --discard old --defaults
+        nats --server nats://nats:4222 stream add VALLE_JOBS --subjects 'valle.jobs.*' --storage file --retention work --discard old --defaults
+        nats --server nats://nats:4222 stream add VALLE_RESULTS --subjects 'valle.results.*' --storage file --retention limits --discard old --defaults
+        nats --server nats://nats:4222 stream add VALLE_AUDIT --subjects 'valle.audit.*' --storage file --retention limits --discard old --defaults
     restart: "no"
 
   minio:
@@ -68,20 +68,20 @@ services:
     command:
       - |
         mc alias set local http://minio:9000 minioadmin minioadmin
-        mc mb --ignore-existing local/virgil-components
-        mc mb --ignore-existing local/virgil-plans
-        mc mb --ignore-existing local/virgil-evidence
-        mc mb --ignore-existing local/virgil-results
+        mc mb --ignore-existing local/valle-components
+        mc mb --ignore-existing local/valle-plans
+        mc mb --ignore-existing local/valle-evidence
+        mc mb --ignore-existing local/valle-results
     restart: "no"
 
-  virgild:
+  valled:
     build:
       context: ../../..
-      dockerfile: soopvirgild-patched/virgild/Dockerfile
+      dockerfile: soopvvalled-patched/valled/Dockerfile
     environment:
-      DATABASE_URL: postgres://virgil:virgil@postgres:5432/virgil
+      DATABASE_URL: postgres://valle:valle@postgres:5432/valle
       NATS_URL: nats://nats:4222
-      RUST_LOG: virgild=debug,info
+      RUST_LOG: valled=debug,info
     depends_on:
       postgres:
         condition: service_healthy

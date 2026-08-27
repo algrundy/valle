@@ -6,7 +6,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use virgil_core::{
+use valle_core::{
     artifacts::ArtifactResolver,
     audit::{
         AuditEvent, AuditEventKind, AuditFailurePolicy, AuditOutput, AuditSink, JobDisposition,
@@ -425,7 +425,7 @@ impl Worker {
     async fn record_object_read(
         &self,
         job: &Job,
-        object: &virgil_core::objects::ObjectRef,
+        object: &valle_core::objects::ObjectRef,
     ) -> Result<(), WorkerError> {
         self.record_audit(
             job,

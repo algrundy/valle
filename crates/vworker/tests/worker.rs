@@ -10,7 +10,7 @@ use std::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use tokio::sync::Mutex;
-use virgil_core::{
+use valle_core::{
     artifacts::{ArtifactResolver, VerifiedArtifact},
     audit::{AuditEvent, AuditEventKind, AuditFailurePolicy, AuditSink, WorkerIdentity},
     components::{
@@ -200,7 +200,7 @@ fn binding() -> anyhow::Result<ComponentBinding> {
     Ok(ComponentBinding {
         id: BINDING_ID.into(),
         component_type: ComponentType::Worker,
-        component_id: ComponentId::declared("virgil.csv-to-json")?,
+        component_id: ComponentId::declared("valle.csv-to-json")?,
         version: Some(ComponentVersion::declared("0.1.0")?),
         accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
         emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
@@ -215,7 +215,7 @@ fn binding() -> anyhow::Result<ComponentBinding> {
 }
 
 fn tram(bindings: Vec<ComponentBinding>) -> anyhow::Result<Arc<TramPlan>> {
-    use virgil_core::{
+    use valle_core::{
         audit::{AuditFailurePolicy as Policy, AuditPlan, AuditSinkPlan},
         plans::{
             InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TransportPlan, WorkerPlan,
@@ -235,7 +235,7 @@ fn tram(bindings: Vec<ComponentBinding>) -> anyhow::Result<Arc<TramPlan>> {
         },
         audit: AuditPlan {
             sink: AuditSinkPlan::Snoop {
-                subject: "virgil.audit.csv-transform".into(),
+                subject: "valle.audit.csv-transform".into(),
             },
             failure_policy: Policy::Required,
         },
@@ -249,9 +249,9 @@ fn tram(bindings: Vec<ComponentBinding>) -> anyhow::Result<Arc<TramPlan>> {
 
 fn descriptor() -> anyhow::Result<ComponentDescriptor> {
     Ok(ComponentDescriptor {
-        component_id: ComponentId::declared("virgil.csv-to-json")?,
+        component_id: ComponentId::declared("valle.csv-to-json")?,
         version: ComponentVersion::declared("0.1.0")?,
-        abi: AbiVersion::declared("virgil:vact-demo@0.1.0")?,
+        abi: AbiVersion::declared("valle:vact-demo@0.1.0")?,
         artifact: object("csv-to-json.wasm", "application/wasm+component")?,
         accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
         emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
@@ -440,7 +440,7 @@ async fn unknown_binding_id_is_rejected() -> anyhow::Result<()> {
 async fn descriptor_with_wrong_component_id_is_rejected() -> anyhow::Result<()> {
     let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
     let mut descriptor = descriptor()?;
-    descriptor.component_id = ComponentId::declared("virgil.something-else")?;
+    descriptor.component_id = ComponentId::declared("valle.something-else")?;
     let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &descriptor));
     let worker = worker(
         tram(vec![binding()?])?,

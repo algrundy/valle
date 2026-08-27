@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use virgil_core::{
+use valle_core::{
     context::DataScope,
     jobs::Job,
     plans::{ComponentBinding, ScopePolicy, TramPlan},
