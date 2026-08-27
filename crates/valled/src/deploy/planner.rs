@@ -17,22 +17,22 @@ use crate::deploy::deploy_config::{ContainerSpec, DeployedTram, DeploymentConfig
 
 const MIB: u64 = 1024 * 1024;
 
-/// Lowers every authored subsystem into its own independently deployable plan.
+/// Lowers every authored system into its own independently deployable plan.
 pub fn compile(
     manifest_digest: &str,
     manifest: &VirlangManifest,
     config: &DeploymentConfig,
 ) -> anyhow::Result<Vec<DeploymentPlan>> {
     anyhow::ensure!(
-        !manifest.subsystems.is_empty(),
-        "a deployment requires at least one subsystem"
+        !manifest.systems.is_empty(),
+        "a deployment requires at least one system"
     );
-    let mut deployments = Vec::with_capacity(manifest.subsystems.len());
+    let mut deployments = Vec::with_capacity(manifest.systems.len());
 
-    for subsystem in &manifest.subsystems {
+    for system in &manifest.systems {
         let mut trams = Vec::<(TramPlan, u32, u32)>::new();
 
-        for declared in &subsystem.components {
+        for declared in &system.components {
             let component = manifest
                 .components
                 .iter()
@@ -40,14 +40,14 @@ pub fn compile(
                 .ok_or_else(|| anyhow::anyhow!("missing component `{}`", declared.component))?;
             anyhow::ensure!(
                 component.version == declared.version,
-                "component `{}` version does not match its subsystem binding",
+                "component `{}` version does not match its system binding",
                 component.id
             );
 
             match component.component_type {
                 ComponentType::Worker | ComponentType::Fact => {
                     let tram_id = configured_text(component, "tram").unwrap_or(&component.id);
-                    let candidate = tram(&subsystem.id, subsystem.scope, tram_id, component)?;
+                    let candidate = tram(&system.id, system.scope, tram_id, component)?;
                     let minimum_replicas = configured_number(component, "minimum_replicas", 1)?;
                     let maximum_replicas =
                         configured_number(component, "maximum_replicas", minimum_replicas)?;
@@ -79,8 +79,8 @@ pub fn compile(
         }
         anyhow::ensure!(
             !trams.is_empty(),
-            "subsystem `{}` contains no executable trams",
-            subsystem.id
+            "system `{}` contains no executable trams",
+            system.id
         );
 
         let trams = trams
@@ -92,7 +92,7 @@ pub fn compile(
         deployments.push(DeploymentPlan {
             schema_version: 2,
             deployment_id: Uuid::now_v7(),
-            subsystem_id: subsystem.id.clone(),
+            system_id: system.id.clone(),
             manifest_digest: manifest_digest.into(),
             container: ContainerSpec::vworker(&config.worker_image),
             trams,
@@ -112,7 +112,7 @@ fn deployed_tram(
     let digest = ContentDigest::blake3(blake3::hash(&bytes).to_hex().to_string())?;
     let key = format!(
         "deployments/{}/trams/{}/{}.json",
-        plan.subsystem_id,
+        plan.system_id,
         plan.tram_id,
         digest.hex()
     );
@@ -134,23 +134,23 @@ fn deployed_tram(
 }
 
 fn tram(
-    subsystem_id: &str,
+    system_id: &str,
     scope: Scope,
     tram_id: &str,
     component: &ComponentManifest,
 ) -> anyhow::Result<TramPlan> {
     let plan = TramPlan {
         schema_version: 2,
-        subsystem_id: subsystem_id.into(),
+        system_id: system_id.into(),
         tram_id: tram_id.into(),
         bindings: vec![binding(component)?],
         transport: TransportPlan {
             input: InputTransport::Nats {
-                subject: format!("valle.systems.{subsystem_id}.{tram_id}.jobs"),
-                consumer: format!("vworker-{subsystem_id}-{tram_id}"),
+                subject: format!("valle.systems.{system_id}.{tram_id}.jobs"),
+                consumer: format!("vworker-{system_id}-{tram_id}"),
             },
             output: OutputTransport::Nats {
-                subject: format!("valle.systems.{subsystem_id}.{tram_id}.results"),
+                subject: format!("valle.systems.{system_id}.{tram_id}.results"),
             },
         },
         security: SecurityPlan {
@@ -160,7 +160,7 @@ fn tram(
                 Scope::PublicOrTenant => ScopePolicy::PublicOrTenant,
             },
         },
-        audit: audit(subsystem_id, tram_id, component)?,
+        audit: audit(system_id, tram_id, component)?,
         worker: WorkerPlan {
             artifact_cache_bytes: 256 * MIB,
             compiled_cache_bytes: 256 * MIB,
@@ -235,7 +235,7 @@ fn contracts(values: &[String]) -> anyhow::Result<BTreeSet<ContractId>> {
         .collect::<Result<_, _>>()
 }
 
-fn audit(subsystem: &str, tram: &str, component: &ComponentManifest) -> anyhow::Result<AuditPlan> {
+fn audit(system: &str, tram: &str, component: &ComponentManifest) -> anyhow::Result<AuditPlan> {
     let failure_policy = match configured_text(component, "audit_failure").unwrap_or("required") {
         "required" => AuditFailurePolicy::Required,
         "best_effort" => AuditFailurePolicy::BestEffort,
@@ -243,7 +243,7 @@ fn audit(subsystem: &str, tram: &str, component: &ComponentManifest) -> anyhow::
     };
     let subject = configured_text(component, "audit_subject")
         .map(str::to_owned)
-        .unwrap_or_else(|| format!("valle.audit.{subsystem}.{tram}"));
+        .unwrap_or_else(|| format!("valle.audit.{system}.{tram}"));
     Ok(AuditPlan {
         sink: AuditSinkPlan::Snoop { subject },
         failure_policy,

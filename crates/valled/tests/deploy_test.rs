@@ -39,7 +39,7 @@ component search {
  accepts: [fact.committed]
  writes: [tantivy.demo]
 }
-subsystem demo {
+system demo {
  version: 1.0.0
  external_inputs: [document.raw]
  external_outputs: [fact.committed]
@@ -93,7 +93,7 @@ async fn deployer_publishes_one_plan_per_tram() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn deployer_publishes_every_subsystem() -> anyhow::Result<()> {
+async fn deployer_publishes_every_system() -> anyhow::Result<()> {
     let source = r#"
 component shared {
  type: worker
@@ -102,11 +102,11 @@ component shared {
  accepts: [document.raw]
  emits: [document.normalized]
 }
-subsystem alpha {
+system alpha {
  version: 1.0.0
  components: [workers/shared@1.0.0]
 }
-subsystem beta {
+system beta {
  version: 1.0.0
  components: [workers/shared@1.0.0]
 }
@@ -121,7 +121,7 @@ subsystem beta {
     for deployment in &deployments {
         assert_eq!(deployment.trams.len(), 1);
         let tram = &deployment.trams[0];
-        assert_eq!(tram.plan.subsystem_id, deployment.subsystem_id);
+        assert_eq!(tram.plan.system_id, deployment.system_id);
         store.get(&Path::parse(tram.object.object_key())?).await?;
     }
     Ok(())

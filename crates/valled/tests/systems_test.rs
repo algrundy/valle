@@ -21,7 +21,7 @@ component compile {
     reads: [candidates, facts]
     writes: [facts]
 }
-subsystem demo {
+system demo {
     version: 1.0.0
     document_types: [budget]
     external_inputs: [document.raw]
@@ -32,7 +32,7 @@ subsystem demo {
                             "#;
     let manifest =
         valang::compile(source, CompileOptions::system(LanguageProfile::valle)).unwrap();
-    let graph = topology(&manifest, &manifest.subsystems[0]).unwrap();
+    let graph = topology(&manifest, &manifest.systems[0]).unwrap();
     assert!(
         graph
             .edges
@@ -62,7 +62,7 @@ subsystem demo {
 }
 
 #[test]
-fn topology_is_scoped_per_subsystem() {
+fn topology_is_scoped_per_system() {
     let source = r#"
 component shared {
     type: worker
@@ -71,13 +71,13 @@ component shared {
     accepts: [document.raw]
     emits: [document.normalized]
 }
-subsystem alpha {
+system alpha {
     version: 1.0.0
     external_inputs: [document.raw]
     external_outputs: [document.normalized]
     components: [workers/shared@1.0.0]
 }
-subsystem beta {
+system beta {
     version: 1.0.0
     external_inputs: [document.raw]
     components: [workers/shared@1.0.0]
@@ -85,8 +85,8 @@ subsystem beta {
 "#;
     let manifest =
         valang::compile(source, CompileOptions::system(LanguageProfile::valle)).unwrap();
-    let alpha = topology(&manifest, &manifest.subsystems[0]).unwrap();
-    let beta = topology(&manifest, &manifest.subsystems[1]).unwrap();
+    let alpha = topology(&manifest, &manifest.systems[0]).unwrap();
+    let beta = topology(&manifest, &manifest.systems[1]).unwrap();
 
     assert!(alpha.nodes.iter().any(|node| node.id == "alpha"));
     assert!(!alpha.nodes.iter().any(|node| node.id == "beta"));

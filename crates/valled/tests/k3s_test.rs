@@ -21,7 +21,7 @@ component extract {
     maximum_replicas: 6
     concurrency: 2
 }
-subsystem demo {
+system demo {
     version: 1.0.0
     document_types: [budget]
     external_inputs: [document.raw]

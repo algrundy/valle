@@ -6,7 +6,7 @@ use pest_derive::Parser;
 use crate::error::{CompileError, SourceLocation};
 
 #[derive(Parser)]
-#[grammar = "virlang.pest"]
+#[grammar = "valang.pest"]
 struct VirlangParser;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

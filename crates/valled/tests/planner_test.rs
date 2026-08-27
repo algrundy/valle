@@ -25,7 +25,7 @@ fn config() -> DeploymentConfig {
 //     let deployment = &deployments[0];
 
 //     assert_eq!(deployments.len(), 1);
-//     assert_eq!(deployment.subsystem_id, "municipal-finance");
+//     assert_eq!(deployment.system_id, "municipal-finance");
 //     assert_eq!(deployment.manifest_digest, "stored-manifest-digest");
 //     assert_eq!(deployment.trams.len(), 3);
 //     assert!(
@@ -58,7 +58,7 @@ component second {
  emits: [fact.candidate]
  tram: documents
 }
-subsystem demo {
+system demo {
  version: 1.0.0
  components: [workers/first@1.0.0, workers/second@1.0.0]
 }
@@ -79,7 +79,7 @@ subsystem demo {
 
 
 #[test]
-fn creates_one_deployment_for_each_subsystem() -> anyhow::Result<()> {
+fn creates_one_deployment_for_each_system() -> anyhow::Result<()> {
     let source = r#"
 component shared {
  type: worker
@@ -89,11 +89,11 @@ component shared {
  emits: [document.normalized]
 }
 
-subsystem alpha {
+system alpha {
  version: 1.0.0
  components: [workers/shared@1.0.0]
 }
-subsystem beta {
+system beta {
  version: 1.0.0
  components: [workers/shared@1.0.0]
 }
@@ -102,8 +102,8 @@ subsystem beta {
     let deployments = planner::compile("digest", &manifest, &config())?;
 
     assert_eq!(deployments.len(), 2);
-    assert_eq!(deployments[0].subsystem_id, "alpha");
-    assert_eq!(deployments[1].subsystem_id, "beta");
+    assert_eq!(deployments[0].system_id, "alpha");
+    assert_eq!(deployments[1].system_id, "beta");
     assert_ne!(
         deployments[0].trams[0].object.object_key(),
         deployments[1].trams[0].object.object_key()
@@ -128,7 +128,7 @@ component reader {
  clickhouse: readonly
  postgres: none
 }
-subsystem analytics {
+system analytics {
  version: 1.0.0
  components: [workers/reader@1.0.0]
 }

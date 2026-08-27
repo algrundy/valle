@@ -26,13 +26,13 @@ pub struct DispatchJob {
     pub created_at: DateTime<Utc>,
 }
 
-/// The caller names a component bound by a subsystem. It never supplies
+/// The caller names a component bound by a system. It never supplies
 /// capabilities or resource limits; valled resolves those from the active,
 /// immutable component plan.
 #[derive(Debug, Clone)]
 pub struct ScheduleRequest {
     pub execution: ExecutionContext,
-    pub subsystem_id: String,
+    pub system_id: String,
     pub component_id: String,
     pub inputs: Vec<TypedObjectRef>,
     pub idempotency_key: String,

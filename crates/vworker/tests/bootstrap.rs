@@ -51,7 +51,7 @@ async fn loads_and_pins_exact_plan_blob() -> anyhow::Result<()> {
 
     let source = bootstrap.load_plan(&blobs).await?;
     assert_eq!(source.digest, digest);
-    assert_eq!(source.plan.subsystem_id, "csv-transform");
+    assert_eq!(source.plan.system_id, "csv-transform");
 
     let mismatch = WorkerBootstrap {
         expected_blake3: Some("a".repeat(64)),

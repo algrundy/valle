@@ -55,8 +55,8 @@ fn accepts_vact_component_identity() {
 
 #[test]
 fn rejects_subject_injection() {
-    assert!(validate_subject_segment("subsystem", "extract.*").is_err());
-    assert!(validate_subject_segment("subsystem", "extract.worker").is_err());
+    assert!(validate_subject_segment("system", "extract.*").is_err());
+    assert!(validate_subject_segment("system", "extract.worker").is_err());
 }
 
 #[test]

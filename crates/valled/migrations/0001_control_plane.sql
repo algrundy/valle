@@ -15,7 +15,7 @@ CREATE UNIQUE INDEX one_active_component_release
 CREATE TABLE jobs (
     id uuid PRIMARY KEY,
     execution_id uuid NOT NULL,
-    subsystem text NOT NULL,
+    system text NOT NULL,
     scope jsonb NOT NULL,
     payload jsonb NOT NULL,
     status text NOT NULL DEFAULT 'queued',

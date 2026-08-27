@@ -8,20 +8,20 @@ use crate::{components::ContractId, jobs::Job, objects::ObjectRef, runtime::Comp
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkEnvelope {
     pub schema_version: u32,
-    pub subsystem_id: String,
+    pub system_id: String,
     pub tram_id: String,
     pub job: Job,
 }
 
 impl WorkEnvelope {
-    pub fn validate_for(&self, subsystem_id: &str, tram_id: &str) -> anyhow::Result<()> {
+    pub fn validate_for(&self, system_id: &str, tram_id: &str) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.schema_version > 0,
             "work envelope schema version must be positive"
         );
         anyhow::ensure!(
-            self.subsystem_id == subsystem_id,
-            "work envelope subsystem does not match the pinned tram"
+            self.system_id == system_id,
+            "work envelope system does not match the pinned tram"
         );
         anyhow::ensure!(
             self.tram_id == tram_id,
@@ -36,7 +36,7 @@ impl WorkEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResultEnvelope {
     pub schema_version: u32,
-    pub subsystem_id: String,
+    pub system_id: String,
     pub tram_id: String,
     pub job_id: String,
     pub execution_id: String,

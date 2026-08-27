@@ -31,7 +31,7 @@ impl DeploymentConfig {
 pub struct DeploymentPlan {
     pub schema_version: u32,
     pub deployment_id: Uuid,
-    pub subsystem_id: String,
+    pub system_id: String,
     pub manifest_digest: String,
     pub container: ContainerSpec,
     pub trams: Vec<DeployedTram>,

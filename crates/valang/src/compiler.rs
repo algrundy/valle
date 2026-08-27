@@ -43,11 +43,11 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<VirlangManifest,
     let parsed = parse(source)?;
     validate(&parsed.declarations, source, options.author_plane)?;
     let mut components = Vec::new();
-    let mut subsystems = Vec::new();
+    let mut systems = Vec::new();
     for d in &parsed.declarations {
         match d.kind.as_str() {
             "component" => components.push(lower_component(d, source)?),
-            "subsystem" => subsystems.push(lower_subsystem(d, source)?),
+            "system" => systems.push(lower_system(d, source)?),
             _ => unreachable!(),
         }
     }
@@ -58,7 +58,7 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<VirlangManifest,
         options.author_plane,
         &source_digest,
         &components,
-        &subsystems,
+        &systems,
     ))
     .map_err(|e| CompileError::new(format!("could not serialize manifest: {e}"), source, 0))?;
     Ok(VirlangManifest {
@@ -68,7 +68,7 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<VirlangManifest,
         source_digest,
         manifest_digest: digest(&unsigned),
         components,
-        subsystems,
+        systems,
     })
 }
 
@@ -114,12 +114,12 @@ fn lower_component(d: &ParsedDeclaration, source: &str) -> Result<ComponentManif
         source_location: d.location,
     })
 }
-fn lower_subsystem(d: &ParsedDeclaration, source: &str) -> Result<SubsystemManifest, CompileError> {
-    let subsystem_type = match opt(d, "type").unwrap_or("processing") {
-        "processing" => SubsystemType::Processing,
-        "enrichment" => SubsystemType::Enrichment,
-        "projection" => SubsystemType::Projection,
-        v => return err(d, source, format!("unsupported subsystem type `{v}`")),
+fn lower_system(d: &ParsedDeclaration, source: &str) -> Result<systemManifest, CompileError> {
+    let system_type = match opt(d, "type").unwrap_or("processing") {
+        "processing" => systemType::Processing,
+        "enrichment" => systemType::Enrichment,
+        "projection" => systemType::Projection,
+        v => return err(d, source, format!("unsupported system type `{v}`")),
     };
     let version = req(d, "version", source)?.to_owned();
     let scope = match opt(d, "scope").unwrap_or("tenant") {
@@ -153,10 +153,10 @@ fn lower_subsystem(d: &ParsedDeclaration, source: &str) -> Result<SubsystemManif
     let document_types = list(opt(d, "document_types"));
     let external_inputs = list(opt(d, "external_inputs"));
     let external_outputs = list(opt(d, "external_outputs"));
-    let configuration = extras(d, "subsystem");
+    let configuration = extras(d, "system");
     let encoded = serde_json::to_vec(&(
         &d.name,
-        subsystem_type,
+        system_type,
         &version,
         &components,
         &document_types,
@@ -166,9 +166,9 @@ fn lower_subsystem(d: &ParsedDeclaration, source: &str) -> Result<SubsystemManif
         &configuration,
     ))
     .unwrap();
-    Ok(SubsystemManifest {
+    Ok(systemManifest {
         id: d.name.clone(),
-        subsystem_type,
+        system_type,
         version,
         components,
         document_types,

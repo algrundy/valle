@@ -24,13 +24,13 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> Value {
         .map(|tram| {
             let name = resource_name(&format!(
                 "valle-{}-{}",
-                deployment.subsystem_id, tram.plan.tram_id
+                deployment.system_id, tram.plan.tram_id
             ));
             let labels = json!({
                 "app.kubernetes.io/name": "vworker",
                 "app.kubernetes.io/instance": name,
                 "valle.dev/deployment-id": deployment_id,
-                "valle.dev/subsystem-id": deployment.subsystem_id,
+                "valle.dev/system-id": deployment.system_id,
                 "valle.dev/tram-id": tram.plan.tram_id,
             });
             let mut environment = vec![

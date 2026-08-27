@@ -7,7 +7,7 @@ use crate::{
     proto::error::ControlPlaneError,
 };
 
-/// Stores the immutable runtime plan for each component bound to a subsystem.
+/// Stores the immutable runtime plan for each component bound to a system.
 pub async fn activate_component_plans(
     transaction: &mut PgTransaction<'_>,
     deployment: &DeploymentPlan,
@@ -15,7 +15,7 @@ pub async fn activate_component_plans(
     for tram in &deployment.trams {
         for binding in &tram.plan.bindings {
             sqlx::query(sql::UPSERT_ACTIVE_COMPONENT_PLAN)
-                .bind(&tram.plan.subsystem_id)
+                .bind(&tram.plan.system_id)
                 .bind(binding.component_id.as_str())
                 .bind(tram.object.digest().hex())
                 .bind(sqlx::types::Json(&tram.plan))
@@ -29,17 +29,17 @@ pub async fn activate_component_plans(
 impl PostgresRepository {
     pub async fn resolve_active_component_plan(
         &self,
-        subsystem_id: &str,
+        system_id: &str,
         component_id: &str,
     ) -> Result<TramPlan, ControlPlaneError> {
         let row = sqlx::query(sql::SELECT_ACTIVE_COMPONENT_PLAN)
-            .bind(subsystem_id)
+            .bind(system_id)
             .bind(component_id)
             .fetch_optional(&self.pool)
             .await?;
         let row = row.ok_or_else(|| {
             ControlPlaneError::Invalid(format!(
-                "no active component plan for subsystem `{subsystem_id}` component `{component_id}`"
+                "no active component plan for system `{system_id}` component `{component_id}`"
             ))
         })?;
         Ok(row.try_get::<sqlx::types::Json<TramPlan>, _>("plan")?.0)

@@ -1,10 +1,10 @@
 use crate::proto::domain::{ResourceOwner, Topology, TopologyEdge, TopologyNode};
 use std::collections::BTreeMap;
-use valang::{ComponentManifest, SubsystemManifest, VirlangManifest};
+use valang::{ComponentManifest, systemManifest, VirlangManifest};
 
 pub fn topology(
     manifest: &VirlangManifest,
-    subsystem: &SubsystemManifest,
+    system: &systemManifest,
 ) -> anyhow::Result<Topology> {
     let components = manifest
         .components
@@ -13,25 +13,25 @@ pub fn topology(
         .collect::<BTreeMap<_, _>>();
     let mut builder = GraphBuilder::default();
     builder.nodes.push(TopologyNode {
-        id: subsystem.id.clone(),
-        kind: "subsystem".into(),
-        detail: serde_json::to_value(subsystem)?,
+        id: system.id.clone(),
+        kind: "system".into(),
+        detail: serde_json::to_value(system)?,
     });
-    for contract in &subsystem.external_inputs {
+    for contract in &system.external_inputs {
         let id = format!("input:{contract}");
         builder
             .nodes
             .push(boundary(&id, "external_input", contract));
         add(&mut builder.producers, contract, &id);
     }
-    for contract in &subsystem.external_outputs {
+    for contract in &system.external_outputs {
         let id = format!("output:{contract}");
         builder
             .nodes
             .push(boundary(&id, "external_output", contract));
         add(&mut builder.consumers, contract, &id);
     }
-    for binding in &subsystem.components {
+    for binding in &system.components {
         let component = components
             .get(binding.component.as_str())
             .copied()

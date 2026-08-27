@@ -29,7 +29,7 @@ pub async fn insert_system_deployment(
     sqlx::query(sql::INSERT_SYSTEM_DEPLOYMENT)
         .bind(deployment.deployment_id)
         .bind(digest)
-        .bind(&deployment.subsystem_id)
+        .bind(&deployment.system_id)
         .bind(submission.tenant_id.as_deref().unwrap_or("system"))
         .execute(&mut **transaction)
         .await?;

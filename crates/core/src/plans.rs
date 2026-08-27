@@ -16,7 +16,7 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TramPlan {
     pub schema_version: u32,
-    pub subsystem_id: String,
+    pub system_id: String,
     pub tram_id: String,
 
     pub bindings: Vec<ComponentBinding>,
@@ -33,7 +33,7 @@ impl TramPlan {
             self.schema_version > 0,
             "tram plan schema version must be positive"
         );
-        validate_token("subsystem id", &self.subsystem_id)?;
+        validate_token("system id", &self.system_id)?;
         validate_token("tram id", &self.tram_id)?;
         anyhow::ensure!(!self.bindings.is_empty(), "tram plan declares no bindings");
 

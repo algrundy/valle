@@ -8,7 +8,7 @@ fn compiles_deterministically() {
     let b = compile(SYSTEM, o).unwrap();
     assert_eq!(a, b);
     assert_eq!(a.components.len(), 4);
-    assert_eq!(a.subsystems.len(), 1);
+    assert_eq!(a.systems.len(), 1);
     assert!(a.manifest_digest.starts_with("blake3:"));
 }
 #[test]

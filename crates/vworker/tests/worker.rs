@@ -176,7 +176,7 @@ impl AuditSink for AuditRecorder {
 
 fn identity() -> anyhow::Result<Arc<WorkerIdentity>> {
     Ok(Arc::new(WorkerIdentity {
-        subsystem_id: "csv-transform".into(),
+        system_id: "csv-transform".into(),
         deployment_id: "development".into(),
         instance_id: "worker-1".into(),
         plan_digest: ContentDigest::blake3("b".repeat(64))?,
@@ -223,7 +223,7 @@ fn tram(bindings: Vec<ComponentBinding>) -> anyhow::Result<Arc<TramPlan>> {
     };
     Ok(Arc::new(TramPlan {
         schema_version: 2,
-        subsystem_id: "csv-transform".into(),
+        system_id: "csv-transform".into(),
         tram_id: "extract".into(),
         bindings,
         transport: TransportPlan {

@@ -41,7 +41,7 @@ pub async fn assemble_worker(
         consumer,
         jetstream.clone(),
         &input_subject,
-        &plan.subsystem_id,
+        &plan.system_id,
         &plan.tram_id,
         dead_letter_subject,
     )?);
@@ -75,12 +75,12 @@ pub async fn assemble_worker(
     let output_bucket = optional("VWORKER_OUTPUT_BUCKET", "valle-results");
     let output_prefix = optional(
         "VWORKER_OUTPUT_PREFIX",
-        &format!("systems/{}/{}", plan.subsystem_id, plan.tram_id),
+        &format!("systems/{}/{}", plan.system_id, plan.tram_id),
     );
     let publisher = Arc::new(NatsResultPublisher::new(
         jetstream.clone(),
         output_subject,
-        &plan.subsystem_id,
+        &plan.system_id,
         &plan.tram_id,
         output_store_id,
         &output_bucket,
@@ -102,7 +102,7 @@ pub async fn assemble_worker(
     let engine = Arc::new(WasmtimeVactEngine::new(abi)?.with_data_clients(data));
 
     let worker_identity = Arc::new(WorkerIdentity {
-        subsystem_id: plan.subsystem_id.clone(),
+        system_id: plan.system_id.clone(),
         deployment_id: required("VWORKER_DEPLOYMENT_ID")?,
         instance_id: std::env::var("VWORKER_INSTANCE_ID")
             .or_else(|_| std::env::var("HOSTNAME"))

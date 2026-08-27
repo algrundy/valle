@@ -15,7 +15,7 @@ use crate::{
 
 struct ManifestRecord {
     digest: String,
-    subsystem_ids: Vec<String>,
+    system_ids: Vec<String>,
     source_digest: String,
     source_size: i64,
     bytes: Vec<u8>,
@@ -23,18 +23,18 @@ struct ManifestRecord {
 
 impl ManifestRecord {
     fn new(source: &str, manifest: &VirlangManifest) -> Result<Self, ControlPlaneError> {
-        if manifest.subsystems.is_empty() {
+        if manifest.systems.is_empty() {
             return Err(ControlPlaneError::Invalid(
-                "source contains no subsystem".into(),
+                "source contains no system".into(),
             ));
         }
         let bytes = serde_json::to_vec(manifest)?;
         Ok(Self {
             digest: blake3::hash(&bytes).to_hex().to_string(),
-            subsystem_ids: manifest
-                .subsystems
+            system_ids: manifest
+                .systems
                 .iter()
-                .map(|subsystem| subsystem.id.clone())
+                .map(|system| system.id.clone())
                 .collect(),
             source_digest: blake3::hash(source.as_bytes()).to_hex().to_string(),
             source_size: source.len() as i64,
@@ -60,10 +60,10 @@ impl PostgresRepository {
             .bind(&record.bytes)
             .execute(&mut *transaction)
             .await?;
-        for (ordinal, subsystem_id) in record.subsystem_ids.iter().enumerate() {
-            sqlx::query(sql::INSERT_MANIFEST_SUBSYSTEM)
+        for (ordinal, system_id) in record.system_ids.iter().enumerate() {
+            sqlx::query(sql::INSERT_MANIFEST_system)
                 .bind(&record.digest)
-                .bind(subsystem_id)
+                .bind(system_id)
                 .bind(ordinal as i32)
                 .execute(&mut *transaction)
                 .await?;
@@ -81,9 +81,9 @@ impl PostgresRepository {
     ) -> Result<(), ControlPlaneError> {
         validate_deployments(digest, manifest, deployments)?;
         let mut transaction = self.pool.begin().await?;
-        for subsystem in &manifest.subsystems {
-            let graph = topology(manifest, subsystem)?;
-            insert_topology(&mut transaction, digest, &subsystem.id, graph).await?;
+        for system in &manifest.systems {
+            let graph = topology(manifest, system)?;
+            insert_topology(&mut transaction, digest, &system.id, graph).await?;
         }
         for deployment in deployments {
             insert_system_deployment(&mut transaction, submission, digest, deployment).await?;
@@ -118,7 +118,7 @@ impl PostgresRepository {
 async fn insert_topology(
     transaction: &mut PgTransaction<'_>,
     digest: &str,
-    subsystem: &str,
+    system: &str,
     graph: crate::proto::domain::Topology,
 ) -> Result<(), ControlPlaneError> {
     for node in graph.nodes {
@@ -126,7 +126,7 @@ async fn insert_topology(
             .bind(digest)
             .bind(node.id)
             .bind(node.kind)
-            .bind(subsystem)
+            .bind(system)
             .bind(sqlx::types::Json(node.detail))
             .execute(&mut **transaction)
             .await?;
@@ -134,7 +134,7 @@ async fn insert_topology(
     for edge in graph.edges {
         sqlx::query(sql::INSERT_EDGE)
             .bind(digest)
-            .bind(subsystem)
+            .bind(system)
             .bind(edge.contract)
             .bind(edge.producer)
             .bind(edge.consumer)
@@ -144,7 +144,7 @@ async fn insert_topology(
     for owner in graph.resources {
         sqlx::query(sql::INSERT_RESOURCE_OWNER)
             .bind(digest)
-            .bind(subsystem)
+            .bind(system)
             .bind(owner.resource)
             .bind(owner.owner_id)
             .bind(owner.owner_kind)
@@ -177,13 +177,13 @@ fn validate_deployments(
     deployments: &[DeploymentPlan],
 ) -> Result<(), ControlPlaneError> {
     let expected = manifest
-        .subsystems
+        .systems
         .iter()
-        .map(|subsystem| subsystem.id.as_str())
+        .map(|system| system.id.as_str())
         .collect::<BTreeSet<_>>();
     if expected.is_empty() {
         return Err(ControlPlaneError::Invalid(
-            "source contains no subsystem".into(),
+            "source contains no system".into(),
         ));
     }
 
@@ -191,36 +191,36 @@ fn validate_deployments(
     for deployment in deployments {
         if deployment.manifest_digest != digest {
             return Err(ControlPlaneError::Invalid(format!(
-                "deployment for subsystem `{}` references the wrong manifest",
-                deployment.subsystem_id
+                "deployment for system `{}` references the wrong manifest",
+                deployment.system_id
             )));
         }
-        if !expected.contains(deployment.subsystem_id.as_str()) {
+        if !expected.contains(deployment.system_id.as_str()) {
             return Err(ControlPlaneError::Invalid(format!(
-                "deployment references unknown subsystem `{}`",
-                deployment.subsystem_id
+                "deployment references unknown system `{}`",
+                deployment.system_id
             )));
         }
-        if !actual.insert(deployment.subsystem_id.as_str()) {
+        if !actual.insert(deployment.system_id.as_str()) {
             return Err(ControlPlaneError::Invalid(format!(
-                "duplicate deployment for subsystem `{}`",
-                deployment.subsystem_id
+                "duplicate deployment for system `{}`",
+                deployment.system_id
             )));
         }
         if deployment
             .trams
             .iter()
-            .any(|tram| tram.plan.subsystem_id != deployment.subsystem_id)
+            .any(|tram| tram.plan.system_id != deployment.system_id)
         {
             return Err(ControlPlaneError::Invalid(format!(
-                "deployment for subsystem `{}` contains a foreign tram",
-                deployment.subsystem_id
+                "deployment for system `{}` contains a foreign tram",
+                deployment.system_id
             )));
         }
     }
     if actual != expected {
         return Err(ControlPlaneError::Invalid(
-            "deployments do not cover every manifest subsystem".into(),
+            "deployments do not cover every manifest system".into(),
         ));
     }
     Ok(())
@@ -234,7 +234,7 @@ mod tests {
     use crate::deploy::{deploy_config::DeploymentConfig, planner};
 
     #[test]
-    fn activation_requires_exactly_one_deployment_per_subsystem() -> anyhow::Result<()> {
+    fn activation_requires_exactly_one_deployment_per_system() -> anyhow::Result<()> {
         let source = r#"
 component shared {
  type: worker
@@ -243,11 +243,11 @@ component shared {
  accepts: [document.raw]
  emits: [document.normalized]
 }
-subsystem alpha {
+system alpha {
  version: 1.0.0
  components: [workers/shared@1.0.0]
 }
-subsystem beta {
+system beta {
  version: 1.0.0
  components: [workers/shared@1.0.0]
 }

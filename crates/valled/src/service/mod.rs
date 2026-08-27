@@ -51,12 +51,12 @@ impl ControlPlane {
         &self,
         request: ScheduleRequest,
     ) -> Result<DispatchJob, ControlPlaneError> {
-        validate_subject_segment("subsystem", &request.subsystem_id)?;
+        validate_subject_segment("system", &request.system_id)?;
         validate_subject_segment("component", &request.component_id)?;
 
         let component_plan = self
             .repository
-            .resolve_active_component_plan(&request.subsystem_id, &request.component_id)
+            .resolve_active_component_plan(&request.system_id, &request.component_id)
             .await?;
 
         let binding = component_plan
@@ -86,7 +86,7 @@ impl ControlPlane {
             },
             envelope: WorkEnvelope {
                 schema_version: 1,
-                subsystem_id: component_plan.subsystem_id.clone(),
+                system_id: component_plan.system_id.clone(),
                 tram_id: component_plan.tram_id.clone(),
                 job,
             },
@@ -212,7 +212,7 @@ mod tests {
 
         Ok(TramPlan {
             schema_version: 2,
-            subsystem_id: "csv-transform".into(),
+            system_id: "csv-transform".into(),
             tram_id: "csv".into(),
             bindings: vec![ComponentBinding {
                 id: "valle.csv-to-json".into(),
@@ -253,7 +253,7 @@ mod tests {
     fn request() -> anyhow::Result<ScheduleRequest> {
         Ok(ScheduleRequest {
             execution: ExecutionContext::public("execution-1", "trace-1"),
-            subsystem_id: "csv-transform".into(),
+            system_id: "csv-transform".into(),
             component_id: "valle.csv-to-json".into(),
             inputs: vec![],
             idempotency_key: "csv-test-1".into(),
@@ -267,7 +267,7 @@ mod tests {
         // field again, since nothing here reads one.
         let _ = ScheduleRequest {
             execution: ExecutionContext::public("e", "t"),
-            subsystem_id: "s".into(),
+            system_id: "s".into(),
             component_id: "c".into(),
             inputs: vec![],
             idempotency_key: "i".into(),

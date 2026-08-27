@@ -10,7 +10,7 @@ pub fn validate(
 ) -> Result<(), CompileError> {
     if plane == AuthorPlane::Workspace && !ds.is_empty() {
         return Err(CompileError::new(
-            "component and subsystem declarations belong to the system plane",
+            "component and system declarations belong to the system plane",
             source,
             ds[0].location.offset,
         ));
@@ -18,10 +18,10 @@ pub fn validate(
     let mut ids = BTreeSet::new();
     let mut components = BTreeMap::new();
     for d in ds {
-        if d.kind != "component" && d.kind != "subsystem" {
+        if d.kind != "component" && d.kind != "system" {
             return Err(CompileError::new(
                 format!(
-                    "unknown declaration `{}`; Virlang supports only `component` and `subsystem`",
+                    "unknown declaration `{}`; Virlang supports only `component` and `system`",
                     d.kind
                 ),
                 source,
@@ -68,10 +68,10 @@ pub fn validate(
             components.insert(d.name.as_str(), (ty, d));
         }
     }
-    for d in ds.iter().filter(|d| d.kind == "subsystem") {
+    for d in ds.iter().filter(|d| d.kind == "system") {
         if !d.fields.contains_key("version") || !d.fields.contains_key("components") {
             return Err(CompileError::new(
-                "`subsystem` requires `version` and `components`",
+                "`system` requires `version` and `components`",
                 source,
                 d.location.offset,
             ));
@@ -93,7 +93,7 @@ pub fn validate(
             })?;
             let Some((ty, decl)) = components.get(name) else {
                 return Err(CompileError::new(
-                    format!("subsystem references unknown component `{name}`"),
+                    format!("system references unknown component `{name}`"),
                     source,
                     d.location.offset,
                 ));

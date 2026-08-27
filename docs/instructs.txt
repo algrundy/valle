@@ -292,7 +292,7 @@ Snoop
 
 Gumsnoop is the audit and telemetry authority.
 
-Every major subsystem reports lifecycle events to Snoop:
+Every major system reports lifecycle events to Snoop:
 
 * Gumcraft
 * Gumtweak
@@ -315,7 +315,7 @@ No downstream action should be taken without a durable audit event justifying th
 
 The delivery model is:
 
-subsystem completes work
+system completes work
     ↓
 event sent to Snoop
     ↓

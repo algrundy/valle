@@ -36,7 +36,7 @@ pub enum AuditFailurePolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerIdentity {
-    pub subsystem_id: String,
+    pub system_id: String,
     pub deployment_id: String,
     pub instance_id: String,
     pub plan_digest: ContentDigest,

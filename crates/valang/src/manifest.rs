@@ -16,7 +16,7 @@ pub struct VirlangManifest {
     pub source_digest: String,
     pub manifest_digest: String,
     pub components: Vec<ComponentManifest>,
-    pub subsystems: Vec<SubsystemManifest>,
+    pub systems: Vec<systemManifest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,9 +36,9 @@ pub struct ComponentManifest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubsystemManifest {
+pub struct systemManifest {
     pub id: String,
-    pub subsystem_type: SubsystemType,
+    pub system_type: systemType,
     pub version: String,
     pub components: Vec<ComponentBinding>,
     pub document_types: Vec<String>,
@@ -51,7 +51,7 @@ pub struct SubsystemManifest {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum SubsystemType {
+pub enum systemType {
     Processing,
     Enrichment,
     Projection,

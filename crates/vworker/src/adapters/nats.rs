@@ -56,14 +56,14 @@ impl AuditSink for SnoopAuditAdapter {
 
 pub type NatsAuditSink = SnoopAuditAdapter;
 
-/// Pull-consumer adapter pinned to one exact subsystem, tram, and subject.
+/// Pull-consumer adapter pinned to one exact system, tram, and subject.
 /// Malformed or cross-tram envelopes are terminated and copied to the dead
 /// letter subject instead of stopping the worker or reaching component code.
 pub struct NatsWorkSource {
     consumer: async_nats::jetstream::consumer::PullConsumer,
     jetstream: async_nats::jetstream::Context,
     expected_subject: String,
-    subsystem_id: String,
+    system_id: String,
     tram_id: String,
     dead_letter_subject: String,
     pending: Mutex<HashMap<String, async_nats::jetstream::Message>>,
@@ -75,7 +75,7 @@ impl NatsWorkSource {
         consumer: async_nats::jetstream::consumer::PullConsumer,
         jetstream: async_nats::jetstream::Context,
         expected_subject: impl Into<String>,
-        subsystem_id: impl Into<String>,
+        system_id: impl Into<String>,
         tram_id: impl Into<String>,
         dead_letter_subject: impl Into<String>,
     ) -> anyhow::Result<Self> {
@@ -87,7 +87,7 @@ impl NatsWorkSource {
             consumer,
             jetstream,
             expected_subject,
-            subsystem_id: subsystem_id.into(),
+            system_id: system_id.into(),
             tram_id: tram_id.into(),
             dead_letter_subject,
             pending: Mutex::new(HashMap::new()),
@@ -148,7 +148,7 @@ impl WorkSource for NatsWorkSource {
                     continue;
                 }
             };
-            if let Err(error) = envelope.validate_for(&self.subsystem_id, &self.tram_id) {
+            if let Err(error) = envelope.validate_for(&self.system_id, &self.tram_id) {
                 self.reject(&message, error.to_string()).await?;
                 continue;
             }
@@ -220,7 +220,7 @@ impl WorkSource for NatsWorkSource {
 pub struct NatsResultPublisher {
     jetstream: async_nats::jetstream::Context,
     subject: String,
-    subsystem_id: String,
+    system_id: String,
     tram_id: String,
     store_id: String,
     bucket: String,
@@ -233,7 +233,7 @@ impl NatsResultPublisher {
     pub fn new(
         jetstream: async_nats::jetstream::Context,
         subject: impl Into<String>,
-        subsystem_id: impl Into<String>,
+        system_id: impl Into<String>,
         tram_id: impl Into<String>,
         store_id: impl Into<String>,
         bucket: impl Into<String>,
@@ -247,7 +247,7 @@ impl NatsResultPublisher {
         Ok(Self {
             jetstream,
             subject,
-            subsystem_id: subsystem_id.into(),
+            system_id: system_id.into(),
             tram_id: tram_id.into(),
             store_id: store_id.into(),
             bucket: bucket.into(),
@@ -299,7 +299,7 @@ impl ResultPublisher for NatsResultPublisher {
         }
         let envelope = ResultEnvelope {
             schema_version: 1,
-            subsystem_id: self.subsystem_id.clone(),
+            system_id: self.system_id.clone(),
             tram_id: self.tram_id.clone(),
             job_id: job.id.clone(),
             execution_id: job.execution.execution_id.clone(),

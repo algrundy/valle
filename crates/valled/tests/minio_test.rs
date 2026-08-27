@@ -40,7 +40,7 @@ component demo.component {
  accepts: [document.raw]
  emits: [fact.candidate]
 }
-subsystem demo {
+system demo {
  version: 1.0.0
  document_types: [budget]
  external_inputs: [document.raw]

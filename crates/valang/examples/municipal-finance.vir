@@ -31,7 +31,7 @@ component financial-analysis {
     accepts: [fact.event]
     writes: [clickhouse.municipal-financial-facts]
 }
-subsystem municipal-finance {
+system municipal-finance {
     type: processing
     version: 1.0.0
     document_types: [municipal-budget, annual-financial-report]

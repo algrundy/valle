@@ -41,7 +41,7 @@ fn binding(id: &str) -> anyhow::Result<ComponentBinding> {
 fn csv_demo_plan() -> anyhow::Result<TramPlan> {
     Ok(TramPlan {
         schema_version: 2,
-        subsystem_id: "csv-transform".into(),
+        system_id: "csv-transform".into(),
         tram_id: "extract".into(),
         bindings: vec![binding("csv-to-json")?],
         transport: TransportPlan {
@@ -210,10 +210,10 @@ fn serialization_round_trips_for_shared_documents() -> anyhow::Result<()> {
 }
 
 #[test]
-fn work_envelope_is_pinned_to_one_subsystem_and_tram() -> anyhow::Result<()> {
+fn work_envelope_is_pinned_to_one_system_and_tram() -> anyhow::Result<()> {
     let envelope = WorkEnvelope {
         schema_version: 1,
-        subsystem_id: "csv-transform".into(),
+        system_id: "csv-transform".into(),
         tram_id: "extract".into(),
         job: job()?,
     };

@@ -1,6 +1,6 @@
 CREATE TABLE system_manifests (
     digest text PRIMARY KEY,
-    subsystem_id text NOT NULL,
+    system_id text NOT NULL,
     source_bucket text NOT NULL,
     source_key text NOT NULL,
     source_digest text NOT NULL,
@@ -16,7 +16,7 @@ CREATE TABLE system_nodes (
     manifest_digest text NOT NULL REFERENCES system_manifests(digest),
     node_id text NOT NULL,
     node_kind text NOT NULL,
-    subsystem_id text NOT NULL,
+    system_id text NOT NULL,
     detail jsonb NOT NULL,
     PRIMARY KEY (manifest_digest, node_id)
 );
