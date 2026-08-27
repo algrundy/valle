@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use prost_types::{Struct, Timestamp, Value, value::Kind as ValueKind};
 
 use crate::proto::{
-    DocumentBlock, DocumentBlockKind, DocumentHighlight, DocumentRow, DocumentView, EntityEdge,
-    EntityGraphView, EntityNode, EvidenceAnchor, HighlightTone, TableColumn, TableColumnKind,
-    TableRow, TableView, ViewEnvelope, ViewKind, XyPoint, XySeries, XyView, view_envelope::Data,
+    DocumentBlock, DocumentBlockKind, DocumentHighlight, DocumentRow, DocumentView, EvidenceAnchor,
+    HighlightTone, TableColumn, TableColumnKind, TableRow, TableView, TramComponentSummary,
+    TramEdge, TramGraphView, TramNode, ViewEnvelope, ViewKind, XyPoint, XySeries, XyView,
+    view_envelope::Data,
 };
 
 fn now() -> Option<Timestamp> {
@@ -13,21 +14,21 @@ fn now() -> Option<Timestamp> {
 }
 
 pub fn all() -> HashMap<i32, ViewEnvelope> {
-    [entity_graph(), document(), xy(), table()]
+    [tram_graph(), document(), xy(), table()]
         .into_iter()
         .map(|view| (view.kind, view))
         .collect()
 }
 
-pub fn entity_graph() -> ViewEnvelope {
+pub fn tram_graph() -> ViewEnvelope {
     ViewEnvelope {
         id: "view:graph:whole-foods".into(),
-        kind: ViewKind::EntityGraph.into(),
-        title: "Whole Foods evidence graph".into(),
-        subtitle: "Organizations, people, sources, documents, and geography".into(),
+        kind: ViewKind::TramGraph.into(),
+        title: "Evidence trams".into(),
+        subtitle: "Trams composed from organization, person, source, and document data".into(),
         generated_at: now(),
-        query_revision: "query:entity-neighborhood:1".into(),
-        data: Some(Data::EntityGraph(EntityGraphView {
+        query_revision: "query:tram-neighborhood:1".into(),
+        data: Some(Data::TramGraph(TramGraphView {
             nodes: vec![
                 node(
                     "org:whole-foods",
@@ -89,23 +90,27 @@ pub fn entity_graph() -> ViewEnvelope {
     }
 }
 
-fn node(id: &str, entity_type: &str, label: &str, subtitle: &str, x: f64, y: f64) -> EntityNode {
-    EntityNode {
-        id: id.into(),
-        entity_type: entity_type.into(),
+fn node(id: &str, component: &str, label: &str, subtitle: &str, x: f64, y: f64) -> TramNode {
+    TramNode {
+        tram_id: id.into(),
+        world_id: "evidence".into(),
         label: label.into(),
         subtitle: subtitle.into(),
         x,
         y,
-        badges: vec![],
+        components: vec![TramComponentSummary {
+            component_id: component.into(),
+            schema_version: 1,
+            label: component.into(),
+        }],
     }
 }
 
-fn edge(id: &str, source: &str, target: &str, relation: &str, evidence: &[&str]) -> EntityEdge {
-    EntityEdge {
+fn edge(id: &str, source: &str, target: &str, relation: &str, evidence: &[&str]) -> TramEdge {
+    TramEdge {
         id: id.into(),
-        source_id: source.into(),
-        target_id: target.into(),
+        source_tram_id: source.into(),
+        target_tram_id: target.into(),
         relation: relation.into(),
         evidence_ids: evidence.iter().map(|value| (*value).into()).collect(),
     }

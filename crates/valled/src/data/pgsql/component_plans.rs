@@ -7,18 +7,18 @@ use crate::{
     proto::error::ControlPlaneError,
 };
 
-/// Stores the immutable runtime plan for each component bound to a system.
-pub async fn activate_component_plans(
+/// Stores the immutable runner and ECS authority for each system bound to a world.
+pub async fn activate_system_plans(
     transaction: &mut PgTransaction<'_>,
     deployment: &DeploymentPlan,
 ) -> Result<(), ControlPlaneError> {
-    for tram in &deployment.trams {
-        for binding in &tram.plan.bindings {
-            sqlx::query(sql::UPSERT_ACTIVE_COMPONENT_PLAN)
-                .bind(&tram.plan.system_id)
-                .bind(binding.component_id.as_str())
-                .bind(tram.object.digest().hex())
-                .bind(sqlx::types::Json(&tram.plan))
+    for runner in &deployment.runners {
+        for system in &runner.plan.ecs_systems {
+            sqlx::query(sql::UPSERT_ACTIVE_ECS_SYSTEM_PLAN)
+                .bind(&runner.plan.system_id)
+                .bind(&system.binding_id)
+                .bind(runner.object.digest().hex())
+                .bind(sqlx::types::Json(&runner.plan))
                 .execute(&mut **transaction)
                 .await?;
         }
@@ -27,19 +27,19 @@ pub async fn activate_component_plans(
 }
 
 impl PostgresRepository {
-    pub async fn resolve_active_component_plan(
+    pub async fn resolve_active_system_plan(
         &self,
+        world_id: &str,
         system_id: &str,
-        component_id: &str,
     ) -> Result<TramPlan, ControlPlaneError> {
-        let row = sqlx::query(sql::SELECT_ACTIVE_COMPONENT_PLAN)
+        let row = sqlx::query(sql::SELECT_ACTIVE_ECS_SYSTEM_PLAN)
+            .bind(world_id)
             .bind(system_id)
-            .bind(component_id)
             .fetch_optional(&self.pool)
             .await?;
         let row = row.ok_or_else(|| {
             ControlPlaneError::Invalid(format!(
-                "no active component plan for system `{system_id}` component `{component_id}`"
+                "no active ECS plan for world `{world_id}` system `{system_id}`"
             ))
         })?;
         Ok(row.try_get::<sqlx::types::Json<TramPlan>, _>("plan")?.0)

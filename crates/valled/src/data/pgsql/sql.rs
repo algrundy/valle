@@ -46,7 +46,7 @@ VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (digest) DO NOTHING
 "#;
 
-pub const INSERT_MANIFEST_system: &str = r#"
+pub const INSERT_MANIFEST_SYSTEM: &str = r#"
 INSERT INTO system_manifest_systems (manifest_digest, system_id, ordinal)
 VALUES ($1, $2, $3)
 ON CONFLICT (manifest_digest, system_id) DO NOTHING
@@ -173,11 +173,11 @@ pub const INSERT_JOB: &str =
 pub const INSERT_DISPATCH: &str =
     "INSERT INTO dispatch_outbox (id,job_id,subject,payload) VALUES ($1,$2,$3,$4)";
 
-pub const UPSERT_ACTIVE_COMPONENT_PLAN: &str = r#"
-INSERT INTO active_component_plans (system_id, component_id, plan_digest, plan, activated_at)
+pub const UPSERT_ACTIVE_ECS_SYSTEM_PLAN: &str = r#"
+INSERT INTO active_ecs_system_plans (world_id, system_id, plan_digest, plan, activated_at)
 VALUES ($1, $2, $3, $4, now())
-ON CONFLICT (system_id, component_id) DO UPDATE
+ON CONFLICT (world_id, system_id) DO UPDATE
 SET plan_digest = EXCLUDED.plan_digest, plan = EXCLUDED.plan, activated_at = now()
 "#;
-pub const SELECT_ACTIVE_COMPONENT_PLAN: &str =
-    "SELECT plan FROM active_component_plans WHERE system_id = $1 AND component_id = $2";
+pub const SELECT_ACTIVE_ECS_SYSTEM_PLAN: &str =
+    "SELECT plan FROM active_ecs_system_plans WHERE world_id = $1 AND system_id = $2";

@@ -12,11 +12,10 @@ use crate::{
     AppState,
     proto::{
         FILE_DESCRIPTOR_SET, document_service_server::DocumentServiceServer,
-        entity_service_server::EntityServiceServer,
         execution_service_server::ExecutionServiceServer, query_service_server::QueryServiceServer,
-        upload_service_server::UploadServiceServer,
+        tram_service_server::TramServiceServer, upload_service_server::UploadServiceServer,
     },
-    services::{DocumentApi, EntityApi, ExecutionApi, QueryApi, UploadApi},
+    services::{DocumentApi, ExecutionApi, QueryApi, TramApi, UploadApi},
 };
 
 #[derive(Clone, Debug)]
@@ -71,7 +70,7 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
         .add_service(health_service)
         .add_service(reflection)
         .add_service(QueryServiceServer::new(QueryApi(state.clone())))
-        .add_service(EntityServiceServer::new(EntityApi(state.clone())))
+        .add_service(TramServiceServer::new(TramApi(state.clone())))
         .add_service(DocumentServiceServer::new(DocumentApi(state.clone())))
         .add_service(UploadServiceServer::new(UploadApi(state)))
         .add_service(ExecutionServiceServer::new(ExecutionApi))

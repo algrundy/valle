@@ -33,19 +33,19 @@ async fn publishes_then_fetches_a_verified_virlang_manifest() -> anyhow::Result<
     use valang::{CompileOptions, LanguageProfile};
     let source = r#"
 component demo.component {
- type: worker
- implements: valle:vact@1.0.0
  version: 1.0.0
- abi: valle:vact@1.0.0
- accepts: [document.raw]
- emits: [fact.candidate]
+ schema: valle:demo-component@1
 }
-system demo {
+system demo-system {
  version: 1.0.0
- document_types: [budget]
- external_inputs: [document.raw]
- external_outputs: [fact.candidate]
- components: [workers/demo.component@1.0.0]
+ implements: valle:demo-system@1.0.0
+ all: [demo.component]
+ reads: [demo.component]
+ writes: [demo.component]
+}
+world demo {
+ version: 1.0.0
+ systems: [demo-system@1.0.0]
  scope: tenant
 }
 "#;
@@ -54,7 +54,7 @@ system demo {
     let reference = store
         .publish_json("manifests", &manifest, "tenant-a")
         .await?;
-    let fetched: valang::VirlangManifest = store.fetch_json(&reference, "tenant-a").await?;
+    let fetched: valang::ValangManifest = store.fetch_json(&reference, "tenant-a").await?;
     assert_eq!(
         serde_json::to_value(fetched)?,
         serde_json::to_value(manifest)?

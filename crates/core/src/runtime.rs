@@ -7,7 +7,8 @@ use crate::{
     artifacts::VerifiedArtifact,
     components::{ComponentDescriptor, ContractId},
     context::ExecutionContext,
-    jobs::InvocationLimits,
+    ecs::{CommandBuffer, SystemContract},
+    jobs::{InvocationLimits, SystemRunJob},
 };
 
 /// Engine-owned executable state. Core treats it as opaque; the engine that
@@ -50,4 +51,18 @@ pub trait ComponentEngine: Send + Sync {
         limits: &InvocationLimits,
         execution: &ExecutionContext,
     ) -> Result<Vec<ComponentOutput>, ComponentFailure>;
+}
+
+/// ECS v3 execution boundary. The host resolves composition queries and owns
+/// all state; the guest system sees a snapshot batch and can only propose a
+/// command buffer for the host to validate and commit.
+#[async_trait]
+pub trait EcsSystemEngine: Send + Sync {
+    async fn execute_system(
+        &self,
+        component: Arc<RuntimeComponent>,
+        contract: &SystemContract,
+        run: &SystemRunJob,
+        limits: &InvocationLimits,
+    ) -> Result<CommandBuffer, ComponentFailure>;
 }

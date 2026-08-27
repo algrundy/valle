@@ -226,6 +226,7 @@ fn tram(bindings: Vec<ComponentBinding>) -> anyhow::Result<Arc<TramPlan>> {
         system_id: "csv-transform".into(),
         tram_id: "extract".into(),
         bindings,
+        ecs_systems: vec![],
         transport: TransportPlan {
             input: InputTransport::Local,
             output: OutputTransport::Stdout,

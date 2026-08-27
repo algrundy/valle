@@ -1,42 +1,60 @@
-component document-normalizer {
-    type: worker
-    implements: valle:vact@1.0.0
+component raw-document {
     version: 1.0.0
-    abi: valle:vact@1.0.0
-    accepts: [document.raw]
-    emits: [document.normalized]
+    schema: valle:raw-document@1
+    storage: blob-reference
 }
-component extract-budget {
-    type: worker
-    implements: valle:vact@1.0.0
+
+component normalized-document {
+    version: 1.0.0
+    schema: valle:normalized-document@1
+    storage: durable
+}
+
+component fact-candidate {
+    version: 1.0.0
+    schema: valle:fact-candidate@1
+    storage: hot
+}
+
+component municipal-fact {
+    version: 1.0.0
+    schema: valle:municipal-fact@1
+    storage: hot
+}
+
+system normalize-document {
+    version: 1.0.0
+    implements: valle:normalize-document@1.0.0
+    abi: valle:ecs-system@1.0.0
+    all: [raw-document]
+    changed: [raw-document]
+    reads: [raw-document]
+    writes: [normalized-document]
+    runner: documents
+}
+
+system extract-budget {
     version: 1.4.0
-    accepts: [document.normalized]
-    emits: [fact.candidate]
+    implements: valle:extract-budget@1.4.0
+    all: [normalized-document]
+    changed: [normalized-document]
+    reads: [normalized-document]
+    writes: [fact-candidate]
+    runner: documents
 }
-component compile-municipal-facts {
-    type: fact
-    implements: valle:vact@1.0.0
+
+system compile-municipal-facts {
     version: 1.0.0
-    accepts: [fact.candidate]
-    emits: [fact.event]
-    reads: [extracted-records, facts]
-    writes: [facts]
-    provenance: required
-    idempotency: required
+    implements: valle:compile-municipal-facts@1.0.0
+    all: [fact-candidate]
+    changed: [fact-candidate]
+    reads: [fact-candidate]
+    writes: [municipal-fact]
+    runner: facts
 }
-component financial-analysis {
-    type: projection
-    implements: valle:clickhouse-projector@1.0.0
+
+world municipal-finance {
     version: 1.0.0
-    accepts: [fact.event]
-    writes: [clickhouse.municipal-financial-facts]
-}
-system municipal-finance {
-    type: processing
-    version: 1.0.0
-    document_types: [municipal-budget, annual-financial-report]
-    external_inputs: [target.acquire-request]
-    external_outputs: [fact.event]
-    components: [workers/document-normalizer@1.0.0, workers/extract-budget@1.4.0, facts/compile-municipal-facts@1.0.0, projections/financial-analysis@1.0.0]
+    systems: [normalize-document@1.0.0, extract-budget@1.4.0, compile-municipal-facts@1.0.0]
     scope: tenant
 }

@@ -1,32 +1,37 @@
 use object_store::memory::InMemory;
 use std::sync::Arc;
+use valang::{CompileOptions, LanguageProfile};
 use valled::deploy::{
     deploy_config::DeploymentConfig,
     deployer::Deployer,
     kubernetes::{KubernetesConfig, render},
 };
-use valang::{CompileOptions, LanguageProfile};
 
 #[tokio::test]
 async fn virlang_lowers_to_actionable_k3s_deployments() -> anyhow::Result<()> {
     let source = r#"
 component extract {
-    type: worker
-    implements: valle:vact@1.0.0
     version: 1.0.0
-    abi: valle:vact@1.0.0
-    accepts: [document.raw]
-    emits: [fact.candidate]
+    schema: valle:extract@1
+}
+component candidate {
+    version: 1.0.0
+    schema: valle:candidate@1
+}
+system extract-system {
+    version: 1.0.0
+    implements: valle:extract@1.0.0
+    all: [extract]
+    reads: [extract]
+    writes: [candidate]
+    runner: extract
     minimum_replicas: 2
     maximum_replicas: 6
     concurrency: 2
 }
-system demo {
+world demo {
     version: 1.0.0
-    document_types: [budget]
-    external_inputs: [document.raw]
-    external_outputs: [fact.candidate]
-    components: [workers/extract@1.0.0]
+    systems: [extract-system@1.0.0]
     scope: tenant
 }
 "#;
@@ -55,8 +60,8 @@ system demo {
             minio_endpoint: "http://minio.storage.svc:9000".into(),
             minio_region: "us-east-1".into(),
             minio_allow_http: true,
-            minio_read_routes:
-                "primary:valle-plans,primary:valle-artifacts,primary:valle-evidence".into(),
+            minio_read_routes: "primary:valle-plans,primary:valle-artifacts,primary:valle-evidence"
+                .into(),
             minio_output_bucket: "valle-results".into(),
             nats_url: "nats://nats.messaging.svc:4222".into(),
         },
@@ -81,7 +86,7 @@ system demo {
             && entry["value"]
                 .as_str()
                 .unwrap()
-                .starts_with("deployments/demo/trams/extract/")
+                .starts_with("deployments/demo/runners/extract/")
     }));
     assert!(env.iter().any(|entry| {
         entry["name"] == "MINIO_SECRET_KEY"

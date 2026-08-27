@@ -1,8 +1,11 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
     components::ContractId,
     context::ExecutionContext,
+    ecs::{SystemId, TramSnapshot, WorldId},
     objects::{ObjectRef, SignedObjectRef, validate_token},
 };
 
@@ -10,6 +13,55 @@ use crate::{
 pub struct TypedObjectRef {
     pub contract: ContractId,
     pub object: ObjectRef,
+}
+
+/// A distributed ECS system invocation against a world snapshot. The query is
+/// resolved by the world owner; workers receive only the resulting tram batch
+/// and return a validated command buffer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemRunJob {
+    pub schema_version: u32,
+    pub id: String,
+    pub idempotency_key: String,
+    pub execution: ExecutionContext,
+    pub world_id: WorldId,
+    pub system_id: SystemId,
+    pub runner_id: String,
+    pub input_revision: u64,
+    pub changed_after: u64,
+    pub trams: Vec<TramSnapshot>,
+    pub attempt: u32,
+}
+
+impl SystemRunJob {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.schema_version > 0,
+            "system run schema version must be positive"
+        );
+        validate_token("system run id", &self.id)?;
+        validate_token("system run idempotency key", &self.idempotency_key)?;
+        validate_token("system runner id", &self.runner_id)?;
+        validate_token("execution id", &self.execution.execution_id)?;
+        validate_token("trace id", &self.execution.trace_id)?;
+        anyhow::ensure!(
+            self.changed_after <= self.input_revision,
+            "change cursor is ahead of input revision"
+        );
+        anyhow::ensure!(
+            !self.trams.is_empty(),
+            "system run contains no matching trams"
+        );
+        let mut seen = BTreeSet::new();
+        for tram in &self.trams {
+            anyhow::ensure!(tram.generation > 0, "tram generation must be positive");
+            anyhow::ensure!(
+                seen.insert(&tram.tram_id),
+                "system run contains a duplicate tram"
+            );
+        }
+        Ok(())
+    }
 }
 
 /// One component invocation against one unit of work. A job is not a

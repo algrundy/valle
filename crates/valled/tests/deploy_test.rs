@@ -1,49 +1,43 @@
 use std::sync::Arc;
 
 use object_store::{ObjectStoreExt, memory::InMemory, path::Path};
-use valled::deploy::{deploy_config::DeploymentConfig, deployer::Deployer, names::resource_name};
 use valang::{CompileOptions, LanguageProfile};
+use valled::deploy::{deploy_config::DeploymentConfig, deployer::Deployer, names::resource_name};
 
 const SOURCE: &str = r#"
 component extract {
- type: worker
- implements: valle:vact@1.0.0
  version: 1.0.0
- accepts: [document.raw]
- emits: [fact.candidate]
+ schema: valle:extract@1
+}
+component candidate {
+ version: 1.0.0
+ schema: valle:candidate@1
+}
+component facts {
+ version: 1.0.0
+ schema: valle:facts@1
+}
+system extract-system {
+ version: 1.0.0
+ implements: valle:extract@1.0.0
+ all: [extract]
+ reads: [extract]
+ writes: [candidate]
+ runner: extract
  minimum_replicas: 2
  maximum_replicas: 4
  concurrency: 2
 }
-component compile-facts {
- type: fact
- implements: valle:vact@1.0.0
+system compile-facts {
  version: 1.0.0
- accepts: [fact.candidate]
- emits: [fact.event]
- reads: [extracted-records, facts]
+ implements: valle:compile-facts@1.0.0
+ all: [candidate]
+ reads: [candidate]
  writes: [facts]
 }
-component facts {
- type: authority
- implements: valle:fact-authority@1.0.0
+world demo {
  version: 1.0.0
- accepts: [fact.event]
- emits: [fact.committed]
- writes: [ledger.facts]
-}
-component search {
- type: projection
- implements: valle:tantivy-projector@1.0.0
- version: 1.0.0
- accepts: [fact.committed]
- writes: [tantivy.demo]
-}
-system demo {
- version: 1.0.0
- external_inputs: [document.raw]
- external_outputs: [fact.committed]
- components: [workers/extract@1.0.0, facts/compile-facts@1.0.0, authorities/facts@1.0.0, projections/search@1.0.0]
+ systems: [extract-system@1.0.0, compile-facts@1.0.0]
  scope: tenant
 }
 "#;
@@ -61,7 +55,7 @@ fn config() -> DeploymentConfig {
 }
 
 #[tokio::test]
-async fn deployer_publishes_one_plan_per_tram() -> anyhow::Result<()> {
+async fn deployer_publishes_one_plan_per_runner() -> anyhow::Result<()> {
     let manifest = valang::compile(SOURCE, CompileOptions::system(LanguageProfile::valle))?;
     let store = Arc::new(InMemory::new());
     let deployments = Deployer::with_store(config(), store.clone())
@@ -69,24 +63,24 @@ async fn deployer_publishes_one_plan_per_tram() -> anyhow::Result<()> {
         .await?;
     let deployment = &deployments[0];
     assert_eq!(deployments.len(), 1);
-    assert_eq!(deployment.trams.len(), 2);
+    assert_eq!(deployment.runners.len(), 2);
     let extract = deployment
-        .trams
+        .runners
         .iter()
         .find(|tram| tram.plan.tram_id == "extract")
         .unwrap();
     assert_eq!(extract.minimum_replicas, 2);
     assert_eq!(extract.maximum_replicas, 4);
     assert_eq!(extract.plan.worker.maximum_concurrency, 2);
-    for tram in &deployment.trams {
+    for runner in &deployment.runners {
         let bytes = store
-            .get(&Path::parse(tram.object.object_key())?)
+            .get(&Path::parse(runner.object.object_key())?)
             .await?
             .bytes()
             .await?;
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            tram.object.digest().hex()
+            runner.object.digest().hex()
         );
     }
     Ok(())
@@ -96,19 +90,23 @@ async fn deployer_publishes_one_plan_per_tram() -> anyhow::Result<()> {
 async fn deployer_publishes_every_system() -> anyhow::Result<()> {
     let source = r#"
 component shared {
- type: worker
- implements: valle:vact@1.0.0
  version: 1.0.0
- accepts: [document.raw]
- emits: [document.normalized]
+ schema: valle:shared@1
 }
-system alpha {
+system run-shared {
  version: 1.0.0
- components: [workers/shared@1.0.0]
+ implements: valle:run-shared@1.0.0
+ all: [shared]
+ reads: [shared]
+ writes: [shared]
 }
-system beta {
+world alpha {
  version: 1.0.0
- components: [workers/shared@1.0.0]
+ systems: [run-shared@1.0.0]
+}
+world beta {
+ version: 1.0.0
+ systems: [run-shared@1.0.0]
 }
 "#;
     let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::valle))?;
@@ -119,10 +117,10 @@ system beta {
 
     assert_eq!(deployments.len(), 2);
     for deployment in &deployments {
-        assert_eq!(deployment.trams.len(), 1);
-        let tram = &deployment.trams[0];
-        assert_eq!(tram.plan.system_id, deployment.system_id);
-        store.get(&Path::parse(tram.object.object_key())?).await?;
+        assert_eq!(deployment.runners.len(), 1);
+        let runner = &deployment.runners[0];
+        assert_eq!(runner.plan.system_id, deployment.world_id);
+        store.get(&Path::parse(runner.object.object_key())?).await?;
     }
     Ok(())
 }

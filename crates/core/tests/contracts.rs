@@ -44,6 +44,7 @@ fn csv_demo_plan() -> anyhow::Result<TramPlan> {
         system_id: "csv-transform".into(),
         tram_id: "extract".into(),
         bindings: vec![binding("csv-to-json")?],
+        ecs_systems: vec![],
         transport: TransportPlan {
             input: InputTransport::Local,
             output: OutputTransport::Stdout,

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use object_store::{
     ObjectStore, PutMode, PutOptions, PutPayload, aws::AmazonS3Builder, path::Path,
 };
-use valang::VirlangManifest;
+use valang::ValangManifest;
 
 use crate::deploy::{
     deploy_config::{DeploymentConfig, DeploymentPlan},
@@ -36,19 +36,19 @@ impl Deployer {
     pub async fn deploy(
         &self,
         manifest_digest: &str,
-        manifest: &VirlangManifest,
+        manifest: &ValangManifest,
     ) -> anyhow::Result<Vec<DeploymentPlan>> {
         let deployments = planner::compile(manifest_digest, manifest, &self.config)?;
 
         for deployment in &deployments {
-            for tram in &deployment.trams {
-                let bytes = serde_json::to_vec(&tram.plan)?;
+            for runner in &deployment.runners {
+                let bytes = serde_json::to_vec(&runner.plan)?;
                 anyhow::ensure!(
-                    bytes.len() as u64 == tram.object.size_bytes()
-                        && blake3::hash(&bytes).to_hex().as_str() == tram.object.digest().hex(),
-                    "compiled tram object reference does not match its plan"
+                    bytes.len() as u64 == runner.object.size_bytes()
+                        && blake3::hash(&bytes).to_hex().as_str() == runner.object.digest().hex(),
+                    "compiled runner object reference does not match its plan"
                 );
-                publish_immutable(self.plans.as_ref(), tram.object.object_key(), &bytes).await?;
+                publish_immutable(self.plans.as_ref(), runner.object.object_key(), &bytes).await?;
             }
             let bytes = serde_json::to_vec(&deployment)?;
             let digest = blake3::hash(&bytes).to_hex().to_string();

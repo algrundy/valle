@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use valle_core::{objects::ObjectRef, plans::TramPlan};
+use valle_core::{objects::ObjectRef, plans::SystemRunnerPlan};
 
 #[derive(Debug, Clone)]
 pub struct DeploymentConfig {
@@ -31,15 +31,15 @@ impl DeploymentConfig {
 pub struct DeploymentPlan {
     pub schema_version: u32,
     pub deployment_id: Uuid,
-    pub system_id: String,
+    pub world_id: String,
     pub manifest_digest: String,
     pub container: ContainerSpec,
-    pub trams: Vec<DeployedTram>,
+    pub runners: Vec<DeployedRunner>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeployedTram {
-    pub plan: TramPlan,
+pub struct DeployedRunner {
+    pub plan: SystemRunnerPlan,
     pub object: ObjectRef,
     pub minimum_replicas: u32,
     pub maximum_replicas: u32,

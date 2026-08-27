@@ -1,105 +1,108 @@
-use crate::proto::domain::{ResourceOwner, Topology, TopologyEdge, TopologyNode};
-use std::collections::BTreeMap;
-use valang::{ComponentManifest, systemManifest, VirlangManifest};
+use std::collections::{BTreeMap, BTreeSet};
 
-pub fn topology(
-    manifest: &VirlangManifest,
-    system: &systemManifest,
-) -> anyhow::Result<Topology> {
+use valang::{ComponentManifest, SystemManifest, ValangManifest, WorldManifest};
+
+use crate::proto::domain::{ResourceOwner, Topology, TopologyEdge, TopologyNode};
+
+/// Builds the ECS access graph for one world. Read edges point from data
+/// components to systems; write edges point from systems to data components.
+pub fn topology(manifest: &ValangManifest, world: &WorldManifest) -> anyhow::Result<Topology> {
     let components = manifest
         .components
         .iter()
-        .map(|c| (c.id.as_str(), c))
+        .map(|component| (component.id.as_str(), component))
         .collect::<BTreeMap<_, _>>();
-    let mut builder = GraphBuilder::default();
-    builder.nodes.push(TopologyNode {
+    let systems = manifest
+        .systems
+        .iter()
+        .map(|system| (system.id.as_str(), system))
+        .collect::<BTreeMap<_, _>>();
+    let mut graph = Topology {
+        nodes: vec![TopologyNode {
+            id: world.id.clone(),
+            kind: "world".into(),
+            detail: serde_json::to_value(world)?,
+        }],
+        edges: vec![],
+        resources: vec![],
+    };
+    let mut component_nodes = BTreeSet::new();
+    for binding in &world.systems {
+        let system = systems
+            .get(binding.system.as_str())
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("missing bound system `{}`", binding.system))?;
+        graph.nodes.push(system_node(system)?);
+        let reads = system
+            .reads
+            .iter()
+            .chain(&system.query.all)
+            .chain(&system.query.any)
+            .chain(&system.query.changed)
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        for component_id in reads {
+            add_component_node(&mut graph, &mut component_nodes, &components, &component_id)?;
+            graph.edges.push(TopologyEdge {
+                contract: component_id.clone(),
+                producer: component_id,
+                consumer: system.id.clone(),
+            });
+        }
+        for component_id in &system.writes {
+            add_component_node(&mut graph, &mut component_nodes, &components, component_id)?;
+            graph.edges.push(TopologyEdge {
+                contract: component_id.clone(),
+                producer: system.id.clone(),
+                consumer: component_id.clone(),
+            });
+            graph.resources.push(ResourceOwner {
+                resource: component_id.clone(),
+                owner_id: system.id.clone(),
+                owner_kind: "system".into(),
+            });
+        }
+    }
+    graph.edges.sort_by(|left, right| {
+        (&left.contract, &left.producer, &left.consumer).cmp(&(
+            &right.contract,
+            &right.producer,
+            &right.consumer,
+        ))
+    });
+    graph.edges.dedup_by(|left, right| {
+        left.contract == right.contract
+            && left.producer == right.producer
+            && left.consumer == right.consumer
+    });
+    Ok(graph)
+}
+
+fn add_component_node(
+    graph: &mut Topology,
+    seen: &mut BTreeSet<String>,
+    components: &BTreeMap<&str, &ComponentManifest>,
+    component_id: &str,
+) -> anyhow::Result<()> {
+    if !seen.insert(component_id.into()) {
+        return Ok(());
+    }
+    let component = components
+        .get(component_id)
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("missing component `{component_id}`"))?;
+    graph.nodes.push(TopologyNode {
+        id: component.id.clone(),
+        kind: "component".into(),
+        detail: serde_json::to_value(component)?,
+    });
+    Ok(())
+}
+
+fn system_node(system: &SystemManifest) -> anyhow::Result<TopologyNode> {
+    Ok(TopologyNode {
         id: system.id.clone(),
         kind: "system".into(),
         detail: serde_json::to_value(system)?,
-    });
-    for contract in &system.external_inputs {
-        let id = format!("input:{contract}");
-        builder
-            .nodes
-            .push(boundary(&id, "external_input", contract));
-        add(&mut builder.producers, contract, &id);
-    }
-    for contract in &system.external_outputs {
-        let id = format!("output:{contract}");
-        builder
-            .nodes
-            .push(boundary(&id, "external_output", contract));
-        add(&mut builder.consumers, contract, &id);
-    }
-    for binding in &system.components {
-        let component = components
-            .get(binding.component.as_str())
-            .copied()
-            .ok_or_else(|| anyhow::anyhow!("missing bound component `{}`", binding.component))?;
-        builder.component(component)?;
-    }
-    Ok(builder.finish())
-}
-
-#[derive(Default)]
-struct GraphBuilder {
-    nodes: Vec<TopologyNode>,
-    producers: BTreeMap<String, Vec<String>>,
-    consumers: BTreeMap<String, Vec<String>>,
-    resources: Vec<ResourceOwner>,
-}
-impl GraphBuilder {
-    fn component(&mut self, c: &ComponentManifest) -> anyhow::Result<()> {
-        let kind = c.component_type.folder().trim_end_matches('s');
-        self.nodes.push(TopologyNode {
-            id: c.id.clone(),
-            kind: kind.into(),
-            detail: serde_json::to_value(c)?,
-        });
-        for contract in &c.emits {
-            add(&mut self.producers, contract, &c.id)
-        }
-        for contract in &c.accepts {
-            add(&mut self.consumers, contract, &c.id)
-        }
-        for resource in &c.writes {
-            self.resources.push(ResourceOwner {
-                resource: resource.clone(),
-                owner_id: c.id.clone(),
-                owner_kind: kind.into(),
-            });
-        }
-        Ok(())
-    }
-    fn finish(self) -> Topology {
-        let mut edges = Vec::new();
-        for (contract, producers) in self.producers {
-            if let Some(consumers) = self.consumers.get(&contract) {
-                for producer in producers {
-                    for consumer in consumers {
-                        edges.push(TopologyEdge {
-                            contract: contract.clone(),
-                            producer: producer.clone(),
-                            consumer: consumer.clone(),
-                        });
-                    }
-                }
-            }
-        }
-        Topology {
-            nodes: self.nodes,
-            edges,
-            resources: self.resources,
-        }
-    }
-}
-fn add(map: &mut BTreeMap<String, Vec<String>>, contract: &str, node: &str) {
-    map.entry(contract.into()).or_default().push(node.into())
-}
-fn boundary(id: &str, kind: &str, contract: &str) -> TopologyNode {
-    TopologyNode {
-        id: id.into(),
-        kind: kind.into(),
-        detail: serde_json::json!({"contract":contract}),
-    }
+    })
 }

@@ -7,7 +7,7 @@ use crate::{
     proto::{domain::VirlangSubmission, error::ControlPlaneError},
 };
 
-struct DeploymentTramRow<'a> {
+struct DeploymentRunnerRow<'a> {
     id: &'a str,
     kind: &'a str,
     minimum_replicas: i32,
@@ -20,7 +20,7 @@ struct DeploymentTramRow<'a> {
     plan_digest: Option<&'a str>,
 }
 
-pub async fn insert_system_deployment(
+pub async fn insert_world_deployment(
     transaction: &mut PgTransaction<'_>,
     submission: &VirlangSubmission,
     digest: &str,
@@ -29,28 +29,28 @@ pub async fn insert_system_deployment(
     sqlx::query(sql::INSERT_SYSTEM_DEPLOYMENT)
         .bind(deployment.deployment_id)
         .bind(digest)
-        .bind(&deployment.system_id)
+        .bind(&deployment.world_id)
         .bind(submission.tenant_id.as_deref().unwrap_or("system"))
         .execute(&mut **transaction)
         .await?;
 
-    for tram in &deployment.trams {
-        let (input_subject, output_subject) = subjects(&tram.plan)?;
-        insert_tram(
+    for runner in &deployment.runners {
+        let (input_subject, output_subject) = subjects(&runner.plan)?;
+        insert_runner(
             transaction,
             deployment.deployment_id,
             digest,
-            DeploymentTramRow {
-                id: &tram.plan.tram_id,
-                kind: "tram",
-                minimum_replicas: tram.minimum_replicas as i32,
-                maximum_replicas: tram.maximum_replicas as i32,
-                desired_replicas: tram.desired_replicas as i32,
+            DeploymentRunnerRow {
+                id: &runner.plan.tram_id,
+                kind: "ecs_system_runner",
+                minimum_replicas: runner.minimum_replicas as i32,
+                maximum_replicas: runner.maximum_replicas as i32,
+                desired_replicas: runner.desired_replicas as i32,
                 input_subject: Some(input_subject),
                 output_subject: Some(output_subject),
-                plan_bucket: Some(tram.object.bucket()),
-                plan_key: Some(tram.object.object_key()),
-                plan_digest: Some(tram.object.digest().hex()),
+                plan_bucket: Some(runner.object.bucket()),
+                plan_key: Some(runner.object.object_key()),
+                plan_digest: Some(runner.object.digest().hex()),
             },
         )
         .await?;
@@ -59,32 +59,32 @@ pub async fn insert_system_deployment(
     Ok(())
 }
 
-async fn insert_tram(
+async fn insert_runner(
     transaction: &mut PgTransaction<'_>,
     deployment_id: Uuid,
     digest: &str,
-    tram: DeploymentTramRow<'_>,
+    runner: DeploymentRunnerRow<'_>,
 ) -> Result<(), ControlPlaneError> {
     sqlx::query(sql::INSERT_DEPLOYMENT_WORKER)
         .bind(deployment_id)
         .bind(digest)
-        .bind(tram.id)
-        .bind(tram.kind)
-        .bind(tram.minimum_replicas)
-        .bind(tram.maximum_replicas)
-        .bind(tram.desired_replicas)
-        .bind(tram.input_subject)
-        .bind(tram.output_subject)
-        .bind(tram.plan_bucket)
-        .bind(tram.plan_key)
-        .bind(tram.plan_digest)
+        .bind(runner.id)
+        .bind(runner.kind)
+        .bind(runner.minimum_replicas)
+        .bind(runner.maximum_replicas)
+        .bind(runner.desired_replicas)
+        .bind(runner.input_subject)
+        .bind(runner.output_subject)
+        .bind(runner.plan_bucket)
+        .bind(runner.plan_key)
+        .bind(runner.plan_digest)
         .bind("planned")
         .execute(&mut **transaction)
         .await?;
     Ok(())
 }
 
-fn subjects(plan: &valle_core::plans::TramPlan) -> Result<(&str, &str), ControlPlaneError> {
+fn subjects(plan: &valle_core::plans::SystemRunnerPlan) -> Result<(&str, &str), ControlPlaneError> {
     use valle_core::plans::{InputTransport, OutputTransport};
     let input = match &plan.transport.input {
         InputTransport::Nats { subject, .. } => subject,

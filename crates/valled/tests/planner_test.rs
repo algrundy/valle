@@ -1,9 +1,6 @@
-use valle_core::{
-    components::{ComponentType, HostCapability},
-    plans::InputTransport,
-};
-use valled::deploy::{deploy_config::DeploymentConfig, planner};
 use valang::{CompileOptions, LanguageProfile};
+use valle_core::{components::HostCapability, plans::InputTransport};
+use valled::deploy::{deploy_config::DeploymentConfig, planner};
 
 fn config() -> DeploymentConfig {
     DeploymentConfig {
@@ -17,125 +14,108 @@ fn config() -> DeploymentConfig {
     }
 }
 
-// #[test]
-// fn compiles_directly_to_deployment_plans() -> anyhow::Result<()> {
-//     let source = include_str!("../../virlang/examples/municipal-finance.vir");
-//     let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::valle))?;
-//     let deployments = planner::compile("stored-manifest-digest", &manifest, &config())?;
-//     let deployment = &deployments[0];
-
-//     assert_eq!(deployments.len(), 1);
-//     assert_eq!(deployment.system_id, "municipal-finance");
-//     assert_eq!(deployment.manifest_digest, "stored-manifest-digest");
-//     assert_eq!(deployment.trams.len(), 3);
-//     assert!(
-//         deployment
-//             .trams
-//             .iter()
-//             .flat_map(|tram| &tram.plan.bindings)
-//             .any(|binding| binding.id == "compile-municipal-facts"
-//                 && binding.component_type == ComponentType::Fact)
-//     );
-//     Ok(())
-// }
-
 #[test]
-fn compatible_components_share_one_deployed_tram() -> anyhow::Result<()> {
+fn compatible_systems_share_one_runner_and_keep_ecs_queries() -> anyhow::Result<()> {
     let source = r#"
-component first {
- type: worker
- implements: valle:vact@1.0.0
+component raw { version: 1.0.0
+ schema: valle:raw@1 }
+component normalized { version: 1.0.0
+ schema: valle:normalized@1 }
+component candidate { version: 1.0.0
+ schema: valle:candidate@1 }
+system first {
  version: 1.0.0
- accepts: [document.raw]
- emits: [document.normalized]
- tram: documents
+ implements: valle:first@1.0.0
+ all: [raw]
+ changed: [raw]
+ reads: [raw]
+ writes: [normalized]
+ runner: documents
 }
-component second {
- type: worker
- implements: valle:vact@1.0.0
+system second {
  version: 1.0.0
- accepts: [document.normalized]
- emits: [fact.candidate]
- tram: documents
+ implements: valle:second@1.0.0
+ all: [normalized]
+ reads: [normalized]
+ writes: [candidate]
+ runner: documents
 }
-system demo {
+world demo {
  version: 1.0.0
- components: [workers/first@1.0.0, workers/second@1.0.0]
+ systems: [first@1.0.0, second@1.0.0]
 }
 "#;
-    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::valle))?;
+    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle))?;
     let deployments = planner::compile("digest", &manifest, &config())?;
-    let deployment = &deployments[0];
-    let tram = &deployment.trams[0];
-
-    assert_eq!(deployment.trams.len(), 1);
-    assert_eq!(tram.plan.bindings.len(), 2);
+    let runner = &deployments[0].runners[0];
+    assert_eq!(deployments[0].runners.len(), 1);
+    assert_eq!(runner.plan.bindings.len(), 2);
+    assert_eq!(runner.plan.ecs_systems.len(), 2);
     assert!(
-        matches!(&tram.plan.transport.input, InputTransport::Nats { subject, .. } if subject == "valle.systems.demo.documents.jobs")
+        runner.plan.ecs_systems[0]
+            .query
+            .changed
+            .iter()
+            .any(|id| id.as_str() == "raw")
     );
+    assert!(matches!(
+        &runner.plan.transport.input,
+        InputTransport::Nats { subject, .. } if subject == "valle.worlds.demo.documents.runs"
+    ));
     Ok(())
 }
 
-
-
 #[test]
-fn creates_one_deployment_for_each_system() -> anyhow::Result<()> {
+fn creates_one_deployment_for_each_world() -> anyhow::Result<()> {
     let source = r#"
-component shared {
- type: worker
- implements: valle:vact@1.0.0
+component shared { version: 1.0.0
+ schema: valle:shared@1 }
+system run-shared {
  version: 1.0.0
- accepts: [document.raw]
- emits: [document.normalized]
+ implements: valle:shared-system@1.0.0
+ all: [shared]
+ reads: [shared]
+ writes: [shared]
 }
-
-system alpha {
- version: 1.0.0
- components: [workers/shared@1.0.0]
-}
-system beta {
- version: 1.0.0
- components: [workers/shared@1.0.0]
-}
+world alpha { version: 1.0.0
+ systems: [run-shared@1.0.0] }
+world beta { version: 1.0.0
+ systems: [run-shared@1.0.0] }
 "#;
-    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::valle))?;
+    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle))?;
     let deployments = planner::compile("digest", &manifest, &config())?;
-
     assert_eq!(deployments.len(), 2);
-    assert_eq!(deployments[0].system_id, "alpha");
-    assert_eq!(deployments[1].system_id, "beta");
+    assert_eq!(deployments[0].world_id, "alpha");
+    assert_eq!(deployments[1].world_id, "beta");
     assert_ne!(
-        deployments[0].trams[0].object.object_key(),
-        deployments[1].trams[0].object.object_key()
+        deployments[0].runners[0].object.object_key(),
+        deployments[1].runners[0].object.object_key()
     );
-    assert!(matches!(
-        &deployments[1].trams[0].plan.transport.input,
-        InputTransport::Nats { subject, .. }
-            if subject == "valle.systems.beta.shared.jobs"
-    ));
     Ok(())
 }
 
 #[test]
 fn database_clients_are_opt_in_and_read_only() -> anyhow::Result<()> {
     let source = r#"
-component reader {
- type: worker
- implements: valle:vact@1.0.0
+component request { version: 1.0.0
+ schema: valle:request@1 }
+component rows { version: 1.0.0
+ schema: valle:rows@1 }
+system reader {
  version: 1.0.0
- accepts: [request.query]
- emits: [result.rows]
+ implements: valle:reader@1.0.0
+ all: [request]
+ reads: [request]
+ writes: [rows]
  clickhouse: readonly
  postgres: none
 }
-system analytics {
- version: 1.0.0
- components: [workers/reader@1.0.0]
-}
+world analytics { version: 1.0.0
+ systems: [reader@1.0.0] }
 "#;
-    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::valle))?;
+    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle))?;
     let deployments = planner::compile("digest", &manifest, &config())?;
-    let binding = &deployments[0].trams[0].plan.bindings[0];
+    let binding = &deployments[0].runners[0].plan.bindings[0];
     assert!(
         binding
             .capabilities

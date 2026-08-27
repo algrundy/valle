@@ -2,11 +2,11 @@ use std::collections::BTreeSet;
 
 use sqlx::PgTransaction;
 use uuid::Uuid;
-use valang::VirlangManifest;
+use valang::ValangManifest;
 
 use crate::{
     data::pgsql::{
-        component_plans::activate_component_plans, deploy::insert_system_deployment,
+        component_plans::activate_system_plans, deploy::insert_world_deployment,
         postgres::PostgresRepository, sql,
     },
     deploy::{deploy_config::DeploymentPlan, graph::topology},
@@ -22,19 +22,19 @@ struct ManifestRecord {
 }
 
 impl ManifestRecord {
-    fn new(source: &str, manifest: &VirlangManifest) -> Result<Self, ControlPlaneError> {
-        if manifest.systems.is_empty() {
+    fn new(source: &str, manifest: &ValangManifest) -> Result<Self, ControlPlaneError> {
+        if manifest.worlds.is_empty() {
             return Err(ControlPlaneError::Invalid(
-                "source contains no system".into(),
+                "source contains no world".into(),
             ));
         }
         let bytes = serde_json::to_vec(manifest)?;
         Ok(Self {
             digest: blake3::hash(&bytes).to_hex().to_string(),
             system_ids: manifest
-                .systems
+                .worlds
                 .iter()
-                .map(|system| system.id.clone())
+                .map(|world| world.id.clone())
                 .collect(),
             source_digest: blake3::hash(source.as_bytes()).to_hex().to_string(),
             source_size: source.len() as i64,
@@ -47,7 +47,7 @@ impl PostgresRepository {
     pub async fn component_manifest(
         &self,
         source: &str,
-        manifest: &VirlangManifest,
+        manifest: &ValangManifest,
     ) -> Result<String, ControlPlaneError> {
         let record = ManifestRecord::new(source, manifest)?;
         let mut transaction = self.pool.begin().await?;
@@ -61,7 +61,7 @@ impl PostgresRepository {
             .execute(&mut *transaction)
             .await?;
         for (ordinal, system_id) in record.system_ids.iter().enumerate() {
-            sqlx::query(sql::INSERT_MANIFEST_system)
+            sqlx::query(sql::INSERT_MANIFEST_SYSTEM)
                 .bind(&record.digest)
                 .bind(system_id)
                 .bind(ordinal as i32)
@@ -76,18 +76,18 @@ impl PostgresRepository {
         &self,
         submission: &VirlangSubmission,
         digest: &str,
-        manifest: &VirlangManifest,
+        manifest: &ValangManifest,
         deployments: &[DeploymentPlan],
     ) -> Result<(), ControlPlaneError> {
         validate_deployments(digest, manifest, deployments)?;
         let mut transaction = self.pool.begin().await?;
-        for system in &manifest.systems {
-            let graph = topology(manifest, system)?;
-            insert_topology(&mut transaction, digest, &system.id, graph).await?;
+        for world in &manifest.worlds {
+            let graph = topology(manifest, world)?;
+            insert_topology(&mut transaction, digest, &world.id, graph).await?;
         }
         for deployment in deployments {
-            insert_system_deployment(&mut transaction, submission, digest, deployment).await?;
-            activate_component_plans(&mut transaction, deployment).await?;
+            insert_world_deployment(&mut transaction, submission, digest, deployment).await?;
+            activate_system_plans(&mut transaction, deployment).await?;
         }
         finish_activation(&mut transaction, submission.id, digest).await?;
         transaction.commit().await?;
@@ -173,17 +173,17 @@ async fn finish_activation(
 
 fn validate_deployments(
     digest: &str,
-    manifest: &VirlangManifest,
+    manifest: &ValangManifest,
     deployments: &[DeploymentPlan],
 ) -> Result<(), ControlPlaneError> {
     let expected = manifest
-        .systems
+        .worlds
         .iter()
-        .map(|system| system.id.as_str())
+        .map(|world| world.id.as_str())
         .collect::<BTreeSet<_>>();
     if expected.is_empty() {
         return Err(ControlPlaneError::Invalid(
-            "source contains no system".into(),
+            "source contains no world".into(),
         ));
     }
 
@@ -191,36 +191,36 @@ fn validate_deployments(
     for deployment in deployments {
         if deployment.manifest_digest != digest {
             return Err(ControlPlaneError::Invalid(format!(
-                "deployment for system `{}` references the wrong manifest",
-                deployment.system_id
+                "deployment for world `{}` references the wrong manifest",
+                deployment.world_id
             )));
         }
-        if !expected.contains(deployment.system_id.as_str()) {
+        if !expected.contains(deployment.world_id.as_str()) {
             return Err(ControlPlaneError::Invalid(format!(
-                "deployment references unknown system `{}`",
-                deployment.system_id
+                "deployment references unknown world `{}`",
+                deployment.world_id
             )));
         }
-        if !actual.insert(deployment.system_id.as_str()) {
+        if !actual.insert(deployment.world_id.as_str()) {
             return Err(ControlPlaneError::Invalid(format!(
-                "duplicate deployment for system `{}`",
-                deployment.system_id
+                "duplicate deployment for world `{}`",
+                deployment.world_id
             )));
         }
         if deployment
-            .trams
+            .runners
             .iter()
-            .any(|tram| tram.plan.system_id != deployment.system_id)
+            .any(|runner| runner.plan.system_id != deployment.world_id)
         {
             return Err(ControlPlaneError::Invalid(format!(
-                "deployment for system `{}` contains a foreign tram",
-                deployment.system_id
+                "deployment for world `{}` contains a foreign runner",
+                deployment.world_id
             )));
         }
     }
     if actual != expected {
         return Err(ControlPlaneError::Invalid(
-            "deployments do not cover every manifest system".into(),
+            "deployments do not cover every manifest world".into(),
         ));
     }
     Ok(())
@@ -234,22 +234,33 @@ mod tests {
     use crate::deploy::{deploy_config::DeploymentConfig, planner};
 
     #[test]
-    fn activation_requires_exactly_one_deployment_per_system() -> anyhow::Result<()> {
+    fn activation_requires_exactly_one_deployment_per_world() -> anyhow::Result<()> {
         let source = r#"
 component shared {
- type: worker
- implements: valle:vact@1.0.0
  version: 1.0.0
- accepts: [document.raw]
- emits: [document.normalized]
+ schema: valle:shared@1
 }
 system alpha {
  version: 1.0.0
- components: [workers/shared@1.0.0]
+ implements: valle:alpha@1.0.0
+ all: [shared]
+ reads: [shared]
+ writes: [shared]
 }
 system beta {
  version: 1.0.0
- components: [workers/shared@1.0.0]
+ implements: valle:beta@1.0.0
+ all: [shared]
+ reads: [shared]
+ writes: [shared]
+}
+world alpha-world {
+ version: 1.0.0
+ systems: [alpha@1.0.0]
+}
+world beta-world {
+ version: 1.0.0
+ systems: [beta@1.0.0]
 }
 "#;
         let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::valle))?;

@@ -8,6 +8,7 @@ pub mod artifacts;
 pub mod audit;
 pub mod components;
 pub mod context;
+pub mod ecs;
 pub mod jobs;
 pub mod objects;
 pub mod plans;

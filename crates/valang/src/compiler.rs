@@ -10,20 +10,30 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LanguageProfile {
-    valle,
+    Valle,
     Felix,
 }
+
+impl LanguageProfile {
+    /// Compatibility constant for the original lowercase public API.
+    #[allow(non_upper_case_globals)]
+    pub const valle: Self = Self::Valle;
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthorPlane {
     System,
+    Query,
     Workspace,
 }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompileOptions {
     pub profile: LanguageProfile,
     pub author_plane: AuthorPlane,
 }
+
 impl CompileOptions {
     pub const fn system(profile: LanguageProfile) -> Self {
         Self {
@@ -31,6 +41,14 @@ impl CompileOptions {
             author_plane: AuthorPlane::System,
         }
     }
+
+    pub const fn query(profile: LanguageProfile) -> Self {
+        Self {
+            profile,
+            author_plane: AuthorPlane::Query,
+        }
+    }
+
     pub const fn workspace(profile: LanguageProfile) -> Self {
         Self {
             profile,
@@ -39,15 +57,19 @@ impl CompileOptions {
     }
 }
 
-pub fn compile(source: &str, options: CompileOptions) -> Result<VirlangManifest, CompileError> {
+pub fn compile(source: &str, options: CompileOptions) -> Result<ValangManifest, CompileError> {
     let parsed = parse(source)?;
     validate(&parsed.declarations, source, options.author_plane)?;
     let mut components = Vec::new();
     let mut systems = Vec::new();
-    for d in &parsed.declarations {
-        match d.kind.as_str() {
-            "component" => components.push(lower_component(d, source)?),
-            "system" => systems.push(lower_system(d, source)?),
+    let mut worlds = Vec::new();
+    let mut queries = Vec::new();
+    for declaration in &parsed.declarations {
+        match declaration.kind.as_str() {
+            "component" => components.push(lower_component(declaration, source)?),
+            "system" => systems.push(lower_system(declaration, source)?),
+            "world" => worlds.push(lower_world(declaration, source)?),
+            "query" => queries.push(lower_query(declaration, source)?),
             _ => unreachable!(),
         }
     }
@@ -59,9 +81,13 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<VirlangManifest,
         &source_digest,
         &components,
         &systems,
+        &worlds,
+        &queries,
     ))
-    .map_err(|e| CompileError::new(format!("could not serialize manifest: {e}"), source, 0))?;
-    Ok(VirlangManifest {
+    .map_err(|error| {
+        CompileError::new(format!("could not serialize manifest: {error}"), source, 0)
+    })?;
+    Ok(ValangManifest {
         schema_version: MANIFEST_SCHEMA_VERSION,
         profile: options.profile,
         author_plane: options.author_plane,
@@ -69,147 +95,292 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<VirlangManifest,
         manifest_digest: digest(&unsigned),
         components,
         systems,
+        worlds,
+        queries,
     })
 }
 
-fn lower_component(d: &ParsedDeclaration, source: &str) -> Result<ComponentManifest, CompileError> {
-    let component_type = match opt(d, "type").unwrap_or("worker") {
-        "worker" => ComponentType::Worker,
-        "fact" => ComponentType::Fact,
-        "authority" => ComponentType::Authority,
-        "projection" => ComponentType::Projection,
-        v => return err(d, source, format!("unsupported component type `{v}`")),
+fn lower_component(
+    declaration: &ParsedDeclaration,
+    source: &str,
+) -> Result<ComponentManifest, CompileError> {
+    let version = req(declaration, "version", source)?.to_owned();
+    let schema = req(declaration, "schema", source)?.to_owned();
+    let storage = match opt(declaration, "storage").unwrap_or("durable") {
+        "hot" => ComponentStorage::Hot,
+        "durable" => ComponentStorage::Durable,
+        "blob-reference" | "blob_reference" => ComponentStorage::BlobReference,
+        value => {
+            return err(
+                declaration,
+                source,
+                format!("unsupported component storage `{value}`"),
+            );
+        }
     };
-    let version = req(d, "version", source)?.to_owned();
-    let implementation = req(d, "implements", source)?.to_owned();
-    let accepts = list(opt(d, "accepts"));
-    let emits = list(opt(d, "emits"));
-    let reads = list(opt(d, "reads"));
-    let writes = list(opt(d, "writes"));
-    let configuration = extras(d, "component");
+    let configuration = extras(declaration, "component");
     let encoded = serde_json::to_vec(&(
-        &d.name,
-        component_type,
+        &declaration.name,
         &version,
-        &implementation,
-        &accepts,
-        &emits,
-        &reads,
-        &writes,
+        &schema,
+        storage,
         &configuration,
     ))
     .unwrap();
     Ok(ComponentManifest {
-        id: d.name.clone(),
-        component_type,
+        id: declaration.name.clone(),
         version,
-        implementation,
-        abi: opt(d, "abi").map(str::to_owned),
-        accepts,
-        emits,
-        reads,
-        writes,
+        schema,
+        storage,
         configuration,
         digest: digest(&encoded),
-        source_location: d.location,
+        source_location: declaration.location,
     })
 }
-fn lower_system(d: &ParsedDeclaration, source: &str) -> Result<systemManifest, CompileError> {
-    let system_type = match opt(d, "type").unwrap_or("processing") {
-        "processing" => systemType::Processing,
-        "enrichment" => systemType::Enrichment,
-        "projection" => systemType::Projection,
-        v => return err(d, source, format!("unsupported system type `{v}`")),
-    };
-    let version = req(d, "version", source)?.to_owned();
-    let scope = match opt(d, "scope").unwrap_or("tenant") {
-        "public" => Scope::Public,
-        "tenant" => Scope::Tenant,
-        "public-or-tenant" | "public_or_tenant" => Scope::PublicOrTenant,
-        v => return err(d, source, format!("unsupported scope `{v}`")),
-    };
-    let mut components = Vec::new();
-    for value in list(opt(d, "components")) {
-        let (path, version) = value.rsplit_once('@').ok_or_else(|| {
-            CompileError::new(
-                "component bindings require `folder/name@version`",
-                source,
-                d.location.offset,
-            )
-        })?;
-        let (folder, component) = path.split_once('/').ok_or_else(|| {
-            CompileError::new(
-                "component bindings require a typed folder",
-                source,
-                d.location.offset,
-            )
-        })?;
-        components.push(ComponentBinding {
-            folder: folder.into(),
-            component: component.into(),
-            version: version.into(),
-        });
-    }
-    let document_types = list(opt(d, "document_types"));
-    let external_inputs = list(opt(d, "external_inputs"));
-    let external_outputs = list(opt(d, "external_outputs"));
-    let configuration = extras(d, "system");
+
+fn lower_system(
+    declaration: &ParsedDeclaration,
+    source: &str,
+) -> Result<SystemManifest, CompileError> {
+    let version = req(declaration, "version", source)?.to_owned();
+    let implementation = req(declaration, "implements", source)?.to_owned();
+    let query = component_query(declaration);
+    let reads = list(opt(declaration, "reads"));
+    let writes = list(opt(declaration, "writes"));
+    let runner = opt(declaration, "runner")
+        .unwrap_or(&declaration.name)
+        .to_owned();
+    let configuration = extras(declaration, "system");
     let encoded = serde_json::to_vec(&(
-        &d.name,
-        system_type,
+        &declaration.name,
         &version,
-        &components,
-        &document_types,
-        &external_inputs,
-        &external_outputs,
-        scope,
+        &implementation,
+        &query,
+        &reads,
+        &writes,
+        &runner,
         &configuration,
     ))
     .unwrap();
-    Ok(systemManifest {
-        id: d.name.clone(),
-        system_type,
+    Ok(SystemManifest {
+        id: declaration.name.clone(),
         version,
-        components,
-        document_types,
-        external_inputs,
-        external_outputs,
+        implementation,
+        abi: opt(declaration, "abi").map(str::to_owned),
+        query,
+        reads,
+        writes,
+        runner,
+        configuration,
+        digest: digest(&encoded),
+        source_location: declaration.location,
+    })
+}
+
+fn lower_world(
+    declaration: &ParsedDeclaration,
+    source: &str,
+) -> Result<WorldManifest, CompileError> {
+    let version = req(declaration, "version", source)?.to_owned();
+    let scope = match opt(declaration, "scope").unwrap_or("tenant") {
+        "public" => Scope::Public,
+        "tenant" => Scope::Tenant,
+        "public-or-tenant" | "public_or_tenant" => Scope::PublicOrTenant,
+        value => return err(declaration, source, format!("unsupported scope `{value}")),
+    };
+    let systems = list(opt(declaration, "systems"))
+        .into_iter()
+        .map(|value| {
+            let (system, version) = value.rsplit_once('@').ok_or_else(|| {
+                CompileError::new(
+                    "system bindings require `name@version`",
+                    source,
+                    declaration.location.offset,
+                )
+            })?;
+            Ok(SystemBinding {
+                system: system.into(),
+                version: version.into(),
+            })
+        })
+        .collect::<Result<Vec<_>, CompileError>>()?;
+    let configuration = extras(declaration, "world");
+    let encoded =
+        serde_json::to_vec(&(&declaration.name, &version, &systems, scope, &configuration))
+            .unwrap();
+    Ok(WorldManifest {
+        id: declaration.name.clone(),
+        version,
+        systems,
         scope,
         configuration,
         digest: digest(&encoded),
-        source_location: d.location,
+        source_location: declaration.location,
     })
 }
-fn req<'a>(d: &'a ParsedDeclaration, n: &str, s: &str) -> Result<&'a str, CompileError> {
-    opt(d, n).ok_or_else(|| {
+
+fn lower_query(
+    declaration: &ParsedDeclaration,
+    source: &str,
+) -> Result<QueryManifest, CompileError> {
+    let world = req(declaration, "world", source)?.to_owned();
+    let components = component_query(declaration);
+    let predicates = list(opt(declaration, "where"))
+        .into_iter()
+        .map(|value| parse_predicate(declaration, source, &value))
+        .collect::<Result<Vec<_>, _>>()?;
+    let order_by = list(opt(declaration, "order_by"))
+        .into_iter()
+        .map(|value| parse_order(declaration, source, &value))
+        .collect::<Result<Vec<_>, _>>()?;
+    let select = list(opt(declaration, "select"));
+    let limit = opt(declaration, "limit")
+        .unwrap_or("100")
+        .parse::<u32>()
+        .map_err(|_| {
+            CompileError::new(
+                "query limit must be an integer",
+                source,
+                declaration.location.offset,
+            )
+        })?;
+    let encoded = serde_json::to_vec(&(
+        &declaration.name,
+        &world,
+        &components,
+        &predicates,
+        &select,
+        &order_by,
+        limit,
+    ))
+    .unwrap();
+    Ok(QueryManifest {
+        id: declaration.name.clone(),
+        world,
+        components,
+        predicates,
+        select,
+        order_by,
+        limit,
+        digest: digest(&encoded),
+        source_location: declaration.location,
+    })
+}
+
+fn component_query(declaration: &ParsedDeclaration) -> ComponentQueryManifest {
+    ComponentQueryManifest {
+        all: list(opt(declaration, "all")),
+        any: list(opt(declaration, "any")),
+        none: list(opt(declaration, "none")),
+        changed: list(opt(declaration, "changed")),
+    }
+}
+
+fn parse_predicate(
+    declaration: &ParsedDeclaration,
+    source: &str,
+    value: &str,
+) -> Result<QueryPredicate, CompileError> {
+    let mut parts = value.splitn(4, '|');
+    let component = parts.next().unwrap_or_default();
+    let field = parts.next().unwrap_or_default();
+    let operator = parts.next().and_then(QueryOperator::parse);
+    let operand = parts.next().unwrap_or_default();
+    if component.is_empty() || field.is_empty() || operator.is_none() || operand.is_empty() {
+        return err(
+            declaration,
+            source,
+            "query predicates require `component|field|operator|value`".into(),
+        );
+    }
+    Ok(QueryPredicate {
+        component: component.into(),
+        field: field.into(),
+        operator: operator.unwrap(),
+        value: operand.into(),
+    })
+}
+
+fn parse_order(
+    declaration: &ParsedDeclaration,
+    source: &str,
+    value: &str,
+) -> Result<QueryOrder, CompileError> {
+    let (field, direction) = value.rsplit_once('|').ok_or_else(|| {
         CompileError::new(
-            format!("`{}` requires field `{n}`", d.kind),
-            s,
-            d.location.offset,
+            "query ordering requires `field|asc` or `field|desc`",
+            source,
+            declaration.location.offset,
+        )
+    })?;
+    let direction = match direction {
+        "asc" => SortDirection::Ascending,
+        "desc" => SortDirection::Descending,
+        _ => {
+            return err(
+                declaration,
+                source,
+                "query ordering direction must be `asc` or `desc`".into(),
+            );
+        }
+    };
+    Ok(QueryOrder {
+        field: field.into(),
+        direction,
+    })
+}
+
+fn req<'a>(
+    declaration: &'a ParsedDeclaration,
+    name: &str,
+    source: &str,
+) -> Result<&'a str, CompileError> {
+    opt(declaration, name).ok_or_else(|| {
+        CompileError::new(
+            format!("`{}` requires field `{name}`", declaration.kind),
+            source,
+            declaration.location.offset,
         )
     })
 }
-fn opt<'a>(d: &'a ParsedDeclaration, n: &str) -> Option<&'a str> {
-    d.fields.get(n).map(|v| v.trim().trim_matches('"'))
+
+fn opt<'a>(declaration: &'a ParsedDeclaration, name: &str) -> Option<&'a str> {
+    declaration
+        .fields
+        .get(name)
+        .map(|value| value.trim().trim_matches('"'))
 }
-fn list(v: Option<&str>) -> Vec<String> {
-    v.unwrap_or("")
+
+pub(crate) fn list(value: Option<&str>) -> Vec<String> {
+    value
+        .unwrap_or("")
         .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
         .split(',')
-        .map(|x| x.trim().trim_matches('"').to_owned())
-        .filter(|x| !x.is_empty())
+        .map(|entry| entry.trim().trim_matches('"').to_owned())
+        .filter(|entry| !entry.is_empty())
         .collect()
 }
-fn extras(d: &ParsedDeclaration, kind: &str) -> BTreeMap<String, String> {
+
+fn extras(declaration: &ParsedDeclaration, kind: &str) -> BTreeMap<String, String> {
     let known = known_fields(kind);
-    d.fields
+    declaration
+        .fields
         .iter()
-        .filter(|(k, _)| !known.contains(k.as_str()))
-        .map(|(k, v)| (k.clone(), v.clone()))
+        .filter(|(key, _)| !known.contains(key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
         .collect()
 }
-fn err<T>(d: &ParsedDeclaration, s: &str, m: String) -> Result<T, CompileError> {
-    Err(CompileError::new(m, s, d.location.offset))
+
+fn err<T>(
+    declaration: &ParsedDeclaration,
+    source: &str,
+    message: String,
+) -> Result<T, CompileError> {
+    Err(CompileError::new(
+        message,
+        source,
+        declaration.location.offset,
+    ))
 }

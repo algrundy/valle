@@ -51,16 +51,16 @@ impl ControlPlane {
         &self,
         request: ScheduleRequest,
     ) -> Result<DispatchJob, ControlPlaneError> {
+        validate_subject_segment("world", &request.world_id)?;
         validate_subject_segment("system", &request.system_id)?;
-        validate_subject_segment("component", &request.component_id)?;
 
         let component_plan = self
             .repository
-            .resolve_active_component_plan(&request.system_id, &request.component_id)
+            .resolve_active_system_plan(&request.world_id, &request.system_id)
             .await?;
 
         let binding = component_plan
-            .binding(&request.component_id)
+            .binding(&request.system_id)
             .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
 
         let release = self
@@ -110,7 +110,7 @@ fn build_authorized_job(
     release: &ComponentRelease,
 ) -> Result<Job, ControlPlaneError> {
     let binding = component_plan
-        .binding(&request.component_id)
+        .binding(&request.system_id)
         .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
 
     if release.component_id != release.descriptor.component_id.as_str()
@@ -229,6 +229,7 @@ mod tests {
                     maximum_output_bytes: 1024 * 1024,
                 },
             }],
+            ecs_systems: vec![],
             transport: TransportPlan {
                 input: InputTransport::Local,
                 output: OutputTransport::Stdout,
@@ -253,8 +254,8 @@ mod tests {
     fn request() -> anyhow::Result<ScheduleRequest> {
         Ok(ScheduleRequest {
             execution: ExecutionContext::public("execution-1", "trace-1"),
-            system_id: "csv-transform".into(),
-            component_id: "valle.csv-to-json".into(),
+            world_id: "csv-transform".into(),
+            system_id: "valle.csv-to-json".into(),
             inputs: vec![],
             idempotency_key: "csv-test-1".into(),
         })
@@ -267,8 +268,8 @@ mod tests {
         // field again, since nothing here reads one.
         let _ = ScheduleRequest {
             execution: ExecutionContext::public("e", "t"),
+            world_id: "w".into(),
             system_id: "s".into(),
-            component_id: "c".into(),
             inputs: vec![],
             idempotency_key: "i".into(),
         };
@@ -301,7 +302,7 @@ mod tests {
     fn scheduling_against_an_unknown_binding_is_rejected() -> anyhow::Result<()> {
         let plan = component_plan()?;
         let mut request = request()?;
-        request.component_id = "does-not-exist".into();
+        request.system_id = "does-not-exist".into();
         let release = release(BTreeSet::new())?;
 
         let error = build_authorized_job(&plan, &request, Uuid::nil(), &release)
