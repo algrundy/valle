@@ -3,7 +3,7 @@ use valle_core::{
     plans::InputTransport,
 };
 use valled::deploy::{deploy_config::DeploymentConfig, planner};
-use virlang::{CompileOptions, LanguageProfile};
+use valang::{CompileOptions, LanguageProfile};
 
 fn config() -> DeploymentConfig {
     DeploymentConfig {
@@ -98,7 +98,7 @@ subsystem beta {
  components: [workers/shared@1.0.0]
 }
 "#;
-    let manifest = virlang::compile(source, CompileOptions::system(LanguageProfile::valle))?;
+    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::valle))?;
     let deployments = planner::compile("digest", &manifest, &config())?;
 
     assert_eq!(deployments.len(), 2);
