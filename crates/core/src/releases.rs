@@ -40,15 +40,13 @@ impl ComponentRelease {
         self.descriptor_ref.validate()?;
 
         anyhow::ensure!(
-            self.descriptor_ref.payload_kind
-                == COMPONENT_DESCRIPTOR_PAYLOAD_KIND,
+            self.descriptor_ref.payload_kind == COMPONENT_DESCRIPTOR_PAYLOAD_KIND,
             "release descriptor has unsupported payload kind `{}`",
             self.descriptor_ref.payload_kind
         );
 
         anyhow::ensure!(
-            self.descriptor_ref.schema_version
-                == COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
+            self.descriptor_ref.schema_version == COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
             "release descriptor has unsupported schema version `{}`",
             self.descriptor_ref.schema_version
         );
@@ -67,9 +65,7 @@ impl ComponentRelease {
 /// The signature intentionally excludes the `signature` field itself. It binds
 /// the payload type, schema version, immutable descriptor object identity, and
 /// signing key identity.
-pub fn descriptor_signature_payload(
-    reference: &SignedObjectRef,
-) -> anyhow::Result<Vec<u8>> {
+pub fn descriptor_signature_payload(reference: &SignedObjectRef) -> anyhow::Result<Vec<u8>> {
     #[derive(Serialize)]
     struct SignaturePayload<'a> {
         payload_kind: &'a str,
@@ -92,9 +88,7 @@ pub fn descriptor_signature_payload(
 mod tests {
     use super::*;
     use crate::{
-        components::{
-            AbiVersion, ComponentId, ComponentVersion, ContractId,
-        },
+        components::{AbiVersion, ComponentId, ComponentVersion, ContractId},
         objects::{ContentDigest, DigestAlgorithm},
     };
     use std::collections::BTreeSet;
@@ -152,12 +146,8 @@ mod tests {
             version: ComponentVersion::declared("1.0.0")?,
             abi: AbiVersion::declared("virgil:vact@1.0.0")?,
             artifact: component_object()?,
-            accepts: BTreeSet::from([
-                ContractId::declared("valle.ecs.system-input.v1")?,
-            ]),
-            emits: BTreeSet::from([
-                ContractId::declared("valle.ecs.command-buffer.v1")?,
-            ]),
+            accepts: BTreeSet::from([ContractId::declared("valle.ecs.system-input.v1")?]),
+            emits: BTreeSet::from([ContractId::declared("valle.ecs.command-buffer.v1")?]),
             required_capabilities: BTreeSet::new(),
             default_limits: None,
         };
@@ -166,10 +156,8 @@ mod tests {
             component_id: "different".to_owned(),
             version: "1.0.0".to_owned(),
             descriptor_ref: SignedObjectRef {
-                payload_kind:
-                    COMPONENT_DESCRIPTOR_PAYLOAD_KIND.to_owned(),
-                schema_version:
-                    COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
+                payload_kind: COMPONENT_DESCRIPTOR_PAYLOAD_KIND.to_owned(),
+                schema_version: COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
                 object: descriptor_object()?,
                 signing_key_id: "development".to_owned(),
                 signature: vec![1; 64],

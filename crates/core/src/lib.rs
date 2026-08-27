@@ -13,6 +13,6 @@ pub mod jobs;
 pub mod objects;
 pub mod plans;
 pub mod policy;
+pub mod releases;
 pub mod runtime;
 pub mod transport;
-pub mod releases;

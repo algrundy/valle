@@ -2,7 +2,11 @@ use sqlx::{PgTransaction, Row};
 use valle_core::plans::TramPlan;
 
 use crate::{
-    data::pgsql::{postgres::PostgresRepository, queries::{insert::UPSERT_ACTIVE_ECS_SYSTEM_PLAN, select::SELECT_ACTIVE_ECS_SYSTEM_PLAN}}, proto::{deploy::DeploymentPlan, error::ControlPlaneError},
+    data::pgsql::{
+        postgres::PostgresRepository,
+        queries::{insert::UPSERT_ACTIVE_ECS_SYSTEM_PLAN, select::SELECT_ACTIVE_ECS_SYSTEM_PLAN},
+    },
+    proto::{deploy::DeploymentPlan, error::ControlPlaneError},
 };
 
 /// Stores the immutable runner and ECS authority for each system bound to a world.

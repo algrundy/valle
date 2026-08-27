@@ -2,11 +2,9 @@ use std::collections::BTreeSet;
 use valle_core::{
     components::{AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId},
     objects::{ContentDigest, ObjectRef, SignedObjectRef},
+    releases::ComponentRelease,
 };
-use valled::{
-    proto::domain::ComponentRelease,
-    service::aux::{validate_release, validate_subject_segment},
-};
+use valled::service::aux::validate_subject_segment;
 
 fn object(key: &str, media_type: &str) -> ObjectRef {
     ObjectRef::immutable(
@@ -50,7 +48,7 @@ fn release() -> ComponentRelease {
 
 #[test]
 fn accepts_vact_component_identity() {
-    assert!(validate_release(&release()).is_ok());
+    assert!(release().validate().is_ok());
 }
 
 #[test]
@@ -63,5 +61,5 @@ fn rejects_subject_injection() {
 fn rejects_release_identity_mismatch() {
     let mut release = release();
     release.version = "0.2.0".to_owned();
-    assert!(validate_release(&release).is_err());
+    assert!(release.validate().is_err());
 }

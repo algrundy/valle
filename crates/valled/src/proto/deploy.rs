@@ -23,7 +23,6 @@ pub struct DeployedRunner {
     pub desired_replicas: u32,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainerSpec {
     pub image: String,

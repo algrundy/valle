@@ -1,10 +1,13 @@
 use object_store::memory::InMemory;
 use std::sync::Arc;
 use valang::{CompileOptions, LanguageProfile};
-use valled::{deploy::{
-    actuate::Deployer,
-    kubernetes::{KubernetesConfig, render},
-}, proto::deploy::DeploymentConfig};
+use valled::{
+    deploy::{
+        actuate::Deployer,
+        kubernetes::{KubernetesConfig, render},
+    },
+    proto::deploy::DeploymentConfig,
+};
 
 #[tokio::test]
 async fn virlang_lowers_to_actionable_k3s_deployments() -> anyhow::Result<()> {

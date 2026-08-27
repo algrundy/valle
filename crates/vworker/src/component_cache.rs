@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use valle_core::runtime::RuntimeComponent;
+use valle_core::runtime::CompiledVactComponent;
 
 pub(crate) struct CompiledComponentCache {
     maximum_bytes: u64,
@@ -10,7 +10,7 @@ pub(crate) struct CompiledComponentCache {
 }
 
 struct Entry {
-    component: Arc<RuntimeComponent>,
+    component: Arc<CompiledVactComponent>,
     weight_bytes: u64,
     last_used: u64,
 }
@@ -25,7 +25,7 @@ impl CompiledComponentCache {
         }
     }
 
-    pub(crate) fn get(&mut self, digest: &str) -> Option<Arc<RuntimeComponent>> {
+    pub(crate) fn get(&mut self, digest: &str) -> Option<Arc<CompiledVactComponent>> {
         self.clock = self.clock.saturating_add(1);
         let entry = self.entries.get_mut(digest)?;
         entry.last_used = self.clock;
@@ -40,7 +40,7 @@ impl CompiledComponentCache {
         &mut self,
         digest: String,
         weight_bytes: u64,
-        component: Arc<RuntimeComponent>,
+        component: Arc<CompiledVactComponent>,
     ) -> bool {
         if weight_bytes == 0 || weight_bytes > self.maximum_bytes {
             return false;

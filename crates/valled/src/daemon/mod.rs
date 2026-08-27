@@ -108,7 +108,7 @@ impl VDaemon {
                 .await?;
             return Ok(());
         }
-        
+
         let profile = match submission.profile.as_str() {
             "valle" => LanguageProfile::Valle,
             "felix" => LanguageProfile::Felix,

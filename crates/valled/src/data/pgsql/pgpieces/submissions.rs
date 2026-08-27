@@ -1,7 +1,11 @@
 use uuid::Uuid;
 
 use crate::{
-    data::pgsql::{postgres::PostgresRepository, queries::update::{CLAIM_SUBMISSIONS, COMPLETE_SUBMISSION, REJECT_SUBMISSION}}, proto::{domain::ValangSubmission, error::ControlPlaneError},
+    data::pgsql::{
+        postgres::PostgresRepository,
+        queries::update::{CLAIM_SUBMISSIONS, COMPLETE_SUBMISSION, REJECT_SUBMISSION},
+    },
+    proto::{domain::ValangSubmission, error::ControlPlaneError},
 };
 
 impl PostgresRepository {

@@ -32,7 +32,6 @@ VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT DO NOTHING
 "#;
 
-
 pub const INSERT_SYSTEM_DEPLOYMENT: &str = r#"
 INSERT INTO system_deployments
     (id, manifest_digest, system_id, tenant_id, target_cohort, status)

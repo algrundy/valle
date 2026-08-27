@@ -1,5 +1,5 @@
-pub mod pgpieces;
 mod manifest;
+pub mod pgpieces;
 
 pub mod postgres;
 

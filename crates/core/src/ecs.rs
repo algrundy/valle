@@ -11,6 +11,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::objects::validate_token;
 
+/// Vact input contract used when a system processes a host-selected world
+/// snapshot. The generic `Job` carries the object reference and release.
+pub const ECS_SYSTEM_INPUT_CONTRACT: &str = "valle.ecs.system-input.v1";
+
+/// Vact output contract containing mutations proposed by an ECS system.
+pub const ECS_COMMAND_BUFFER_CONTRACT: &str = "valle.ecs.command-buffer.v1";
+
 macro_rules! ecs_id {
     ($name:ident, $label:literal) => {
         #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -198,6 +205,48 @@ pub struct TramSnapshot {
     pub tram_id: TramId,
     pub generation: u64,
     pub components: BTreeMap<ComponentTypeId, StoredComponent>,
+}
+
+/// Typed contents of the input object referenced by a normal Vact `Job`.
+/// Queries remain with the world owner; the WASM guest receives only matches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemInput {
+    pub schema_version: u32,
+    pub world_id: WorldId,
+    pub system_id: SystemId,
+    pub input_revision: u64,
+    pub changed_after: u64,
+    pub trams: Vec<TramSnapshot>,
+}
+
+impl SystemInput {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.schema_version > 0,
+            "system input schema version must be positive"
+        );
+        anyhow::ensure!(
+            self.changed_after <= self.input_revision,
+            "change cursor is ahead of input revision"
+        );
+        anyhow::ensure!(!self.trams.is_empty(), "system input contains no trams");
+
+        let mut seen = BTreeSet::new();
+        for tram in &self.trams {
+            anyhow::ensure!(tram.generation > 0, "tram generation must be positive");
+            anyhow::ensure!(
+                seen.insert(&tram.tram_id),
+                "system input contains a duplicate tram"
+            );
+            anyhow::ensure!(
+                tram.components
+                    .values()
+                    .all(|component| component.revision <= self.input_revision),
+                "system input contains a component newer than its world revision"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

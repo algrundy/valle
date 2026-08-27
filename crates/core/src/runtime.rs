@@ -7,13 +7,12 @@ use crate::{
     artifacts::VerifiedArtifact,
     components::{ComponentDescriptor, ContractId},
     context::ExecutionContext,
-    ecs::{CommandBuffer, SystemContract},
-    jobs::{InvocationLimits, SystemRunJob},
+    jobs::InvocationLimits,
 };
 
-/// Engine-owned executable state. Core treats it as opaque; the engine that
-/// creates it is also responsible for interpreting it during execution.
-pub type RuntimeComponent = dyn Any + Send + Sync;
+/// Runtime-owned compiled Vact state. Core keeps it opaque; the runtime that
+/// creates it is also responsible for executing it.
+pub type CompiledVactComponent = dyn Any + Send + Sync;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentOutput {
@@ -30,12 +29,12 @@ pub struct ComponentFailure {
 }
 
 #[async_trait]
-pub trait ComponentEngine: Send + Sync {
+pub trait VactRuntime: Send + Sync {
     async fn compile(
         &self,
         descriptor: &ComponentDescriptor,
         component: &VerifiedArtifact,
-    ) -> anyhow::Result<Arc<RuntimeComponent>>;
+    ) -> anyhow::Result<Arc<CompiledVactComponent>>;
 
     /// `limits` are the effective limits already computed by
     /// `ComponentBinding::authorize_descriptor` (the binding tightened, or
@@ -45,24 +44,10 @@ pub trait ComponentEngine: Send + Sync {
     /// separate capability parameter is needed here.
     async fn execute(
         &self,
-        component: Arc<RuntimeComponent>,
+        component: Arc<CompiledVactComponent>,
         inputs: &[VerifiedArtifact],
         descriptor: &ComponentDescriptor,
         limits: &InvocationLimits,
         execution: &ExecutionContext,
     ) -> Result<Vec<ComponentOutput>, ComponentFailure>;
-}
-
-/// ECS v3 execution boundary. The host resolves composition queries and owns
-/// all state; the guest system sees a snapshot batch and can only propose a
-/// command buffer for the host to validate and commit.
-#[async_trait]
-pub trait WasmSystemRuntime: Send + Sync {
-    async fn execute_system(
-        &self,
-        compiled_system: Arc<RuntimeComponent>,
-        contract: &SystemContract,
-        run: &SystemRunJob,
-        limits: &InvocationLimits,
-    ) -> Result<CommandBuffer, ComponentFailure>;
 }

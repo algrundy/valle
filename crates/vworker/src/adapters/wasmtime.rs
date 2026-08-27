@@ -1,26 +1,16 @@
-/// The ABI is explicit because the current Vact CSV proof and the production
-/// handle-based world are not wire-compatible.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VactAbi {
-    DemoV0_1,
-    ComponentV1,
-}
-
 pub struct WasmtimeVactEngine {
     engine: wasmtime::Engine,
-    abi: VactAbi,
     data: Arc<DataClients>,
 }
 
 impl WasmtimeVactEngine {
-    pub fn new(abi: VactAbi) -> anyhow::Result<Self> {
+    pub fn new() -> anyhow::Result<Self> {
         let mut config = wasmtime::Config::new();
         config.wasm_component_model(true);
         config.consume_fuel(true);
         config.epoch_interruption(true);
         Ok(Self {
             engine: wasmtime::Engine::new(&config)?,
-            abi,
             data: Arc::new(DataClients::default()),
         })
     }
@@ -33,26 +23,22 @@ impl WasmtimeVactEngine {
     pub fn engine(&self) -> &wasmtime::Engine {
         &self.engine
     }
-
-    pub fn abi(&self) -> VactAbi {
-        self.abi
-    }
 }
 
 #[async_trait]
-impl ComponentEngine for WasmtimeVactEngine {
+impl VactRuntime for WasmtimeVactEngine {
     async fn compile(
         &self,
         _descriptor: &ComponentDescriptor,
         component: &VerifiedArtifact,
-    ) -> anyhow::Result<Arc<RuntimeComponent>> {
+    ) -> anyhow::Result<Arc<CompiledVactComponent>> {
         let compiled = wasmtime::component::Component::from_file(&self.engine, component.path())?;
         Ok(Arc::new(compiled))
     }
 
     async fn execute(
         &self,
-        component: Arc<RuntimeComponent>,
+        component: Arc<CompiledVactComponent>,
         _inputs: &[VerifiedArtifact],
         descriptor: &ComponentDescriptor,
         _limits: &InvocationLimits,
@@ -92,12 +78,7 @@ impl ComponentEngine for WasmtimeVactEngine {
 
         Err(failure(
             "vact_abi_not_linked",
-            match self.abi {
-                VactAbi::DemoV0_1 => "the demo Vact WIT bindings are not present in this crate",
-                VactAbi::ComponentV1 => {
-                    "component-v1 WIT must be selected before invocation can be linked"
-                }
-            },
+            "the vact-host component-v1 bindings are not linked",
         ))
     }
 }
@@ -117,7 +98,7 @@ use valle_core::{
     components::ComponentDescriptor,
     context::ExecutionContext,
     jobs::InvocationLimits,
-    runtime::{ComponentEngine, ComponentFailure, ComponentOutput, RuntimeComponent},
+    runtime::{CompiledVactComponent, ComponentFailure, ComponentOutput, VactRuntime},
 };
 
 use super::DataClients;

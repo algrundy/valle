@@ -1,7 +1,11 @@
 use uuid::Uuid;
 
 use crate::{
-    data::pgsql::{postgres::PostgresRepository, queries::insert::{INSERT_DISPATCH, INSERT_JOB}}, proto::{domain::DispatchJob, error::ControlPlaneError},
+    data::pgsql::{
+        postgres::PostgresRepository,
+        queries::insert::{INSERT_DISPATCH, INSERT_JOB},
+    },
+    proto::{domain::DispatchJob, error::ControlPlaneError},
 };
 
 impl PostgresRepository {

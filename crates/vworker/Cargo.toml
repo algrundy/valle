@@ -26,5 +26,4 @@ futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 sha2 = "0.10"
 sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "json"] }
-wasmtime = { version = "37", features = ["component-model"] }
-wasmtime-wasi = "37"
+wasmtime = { version = "47", features = ["component-model"] }

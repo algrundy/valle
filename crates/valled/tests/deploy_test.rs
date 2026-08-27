@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use object_store::{ObjectStoreExt, memory::InMemory, path::Path};
 use valang::{CompileOptions, LanguageProfile};
-use valled::{deploy::{actuate::Deployer, names::resource_name}, proto::deploy::DeploymentConfig};
+use valled::{
+    deploy::{actuate::Deployer, names::resource_name},
+    proto::deploy::DeploymentConfig,
+};
 
 const SOURCE: &str = r#"
 component extract {

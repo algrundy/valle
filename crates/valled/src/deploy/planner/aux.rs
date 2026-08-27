@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
-use uuid::Uuid;
-use valang::{Scope, SystemManifest, ValangManifest, WorldManifest};
+use valang::{Scope, SystemManifest, WorldManifest};
 use valle_core::{
     audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
     components::{ComponentId, ComponentType, ComponentVersion, ContractId, HostCapability},
@@ -14,9 +13,7 @@ use valle_core::{
     },
 };
 
-use crate::proto::deploy::{
-    ContainerSpec, DeployedRunner, DeploymentConfig, DeploymentPlan,
-};
+use crate::proto::deploy::DeployedRunner;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -184,7 +181,11 @@ pub fn audit(world: &str, runner: &str, system: &SystemManifest) -> anyhow::Resu
     })
 }
 
-pub fn configured_number(system: &SystemManifest, field: &str, default: u32) -> anyhow::Result<u32> {
+pub fn configured_number(
+    system: &SystemManifest,
+    field: &str,
+    default: u32,
+) -> anyhow::Result<u32> {
     let Some(value) = system.configuration.get(field) else {
         return Ok(default);
     };

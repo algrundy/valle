@@ -4,17 +4,15 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use uuid::Uuid;
-use valle_core::{
-    jobs::Job,
-    plans::{InputTransport, TramPlan},
-    transport::WorkEnvelope,
-};
+use valle_core::{plans::InputTransport, releases::ComponentRelease, transport::WorkEnvelope};
 
 use crate::{
-    data::pgsql::postgres::PostgresRepository, proto::{
-        domain::{ComponentRelease, DispatchJob, ScheduleRequest},
+    data::pgsql::postgres::PostgresRepository,
+    proto::{
+        domain::{DispatchJob, ScheduleRequest},
         error::ControlPlaneError,
-    }, service::aux::{build_authorized_job, validate_release, validate_subject_segment},
+    },
+    service::aux::{build_authorized_job, validate_subject_segment},
 };
 
 pub struct ControlPlane {
@@ -30,7 +28,9 @@ impl ControlPlane {
         &self,
         release: &ComponentRelease,
     ) -> Result<(), ControlPlaneError> {
-        validate_release(release)?;
+        release
+            .validate()
+            .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
         self.repository.register_release(release).await
     }
 
@@ -96,7 +96,6 @@ impl ControlPlane {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -111,7 +110,7 @@ mod tests {
         jobs::InvocationLimits,
         objects::{ContentDigest, ObjectRef, SignedObjectRef},
         plans::{
-            ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan,
+            ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TramPlan,
             TransportPlan, WorkerPlan,
         },
     };

@@ -1,11 +1,16 @@
 use sqlx::Row;
+use valle_core::releases::ComponentRelease;
 
 use crate::{
     data::pgsql::{
-        postgres::PostgresRepository, queries::{
-            insert::REGISTER_RELEASE, select::{RELEASE_EXISTS, RESOLVE_RELEASE}, 
-            update::{ACTIVATE_RELEASE, DEACTIVATE_RELEASES}}}, 
-            proto::{domain::ComponentRelease, error::ControlPlaneError},
+        postgres::PostgresRepository,
+        queries::{
+            insert::REGISTER_RELEASE,
+            select::{RELEASE_EXISTS, RESOLVE_RELEASE},
+            update::{ACTIVATE_RELEASE, DEACTIVATE_RELEASES},
+        },
+    },
+    proto::error::ControlPlaneError,
 };
 
 impl PostgresRepository {

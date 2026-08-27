@@ -1,21 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use valle_core::{
-    components::ComponentDescriptor, context::ExecutionContext, jobs::TypedObjectRef,
-    objects::SignedObjectRef, transport::WorkEnvelope,
-};
-
-/// An immutable catalog entry created from a Vact release. The descriptor is
-/// embedded for typed resolution while `descriptor_ref` preserves the exact
-/// signed evidence the worker must retrieve and verify.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComponentRelease {
-    pub component_id: String,
-    pub version: String,
-    pub descriptor_ref: SignedObjectRef,
-    pub descriptor: ComponentDescriptor,
-}
+use valle_core::{context::ExecutionContext, jobs::TypedObjectRef, transport::WorkEnvelope};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DispatchJob {

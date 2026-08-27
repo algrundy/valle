@@ -5,7 +5,8 @@ use uuid::Uuid;
 use valang::ValangManifest;
 
 use crate::{
-    data::pgsql::queries::{self, update::{ACTIVATE_MANIFEST, COMPLETE_SUBMISSION}}, proto::{deploy::DeploymentPlan, error::ControlPlaneError},
+    data::pgsql::queries::update::{ACTIVATE_MANIFEST, COMPLETE_SUBMISSION},
+    proto::{deploy::DeploymentPlan, error::ControlPlaneError},
 };
 
 pub async fn finish_activation(

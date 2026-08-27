@@ -2,8 +2,8 @@ use sqlx::PgTransaction;
 use uuid::Uuid;
 
 use crate::{
-
-    data::pgsql::queries::insert::{INSERT_DEPLOYMENT_WORKER, INSERT_SYSTEM_DEPLOYMENT}, proto::{deploy::DeploymentPlan, domain::ValangSubmission, error::ControlPlaneError},
+    data::pgsql::queries::insert::{INSERT_DEPLOYMENT_WORKER, INSERT_SYSTEM_DEPLOYMENT},
+    proto::{deploy::DeploymentPlan, domain::ValangSubmission, error::ControlPlaneError},
 };
 
 struct DeploymentRunnerRow<'a> {

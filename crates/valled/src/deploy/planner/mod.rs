@@ -1,18 +1,11 @@
-mod aux; 
-
-
+mod aux;
 
 use uuid::Uuid;
 use valang::ValangManifest;
 use valle_core::plans::TramPlan;
 
-
-use crate::deploy::{planner::aux::{configured_number, deployed_runner, runner}};
-use crate::proto::deploy::{
-    ContainerSpec, DeploymentConfig, DeploymentPlan,
-};
-
-const MIB: u64 = 1024 * 1024;
+use crate::deploy::planner::aux::{configured_number, deployed_runner, runner};
+use crate::proto::deploy::{ContainerSpec, DeploymentConfig, DeploymentPlan};
 
 /// Lowers every authored ECS world into independently scalable system runners.
 /// `TramPlan` is retained as the compatibility wire name for a runner plan;

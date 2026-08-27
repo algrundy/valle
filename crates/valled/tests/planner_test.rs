@@ -2,7 +2,6 @@ use valang::{CompileOptions, LanguageProfile};
 use valle_core::{components::HostCapability, plans::InputTransport};
 use valled::{deploy::planner, proto::deploy::DeploymentConfig};
 
-
 fn config() -> DeploymentConfig {
     DeploymentConfig {
         worker_image: "registry.local/vworker:dev".into(),

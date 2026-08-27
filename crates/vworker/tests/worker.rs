@@ -22,7 +22,7 @@ use valle_core::{
     objects::{ContentDigest, ObjectRef, SignedObjectRef},
     plans::{ComponentBinding, TramPlan},
     policy::ExecutionAuthorizer,
-    runtime::{ComponentEngine, ComponentFailure, ComponentOutput, RuntimeComponent},
+    runtime::{CompiledVactComponent, ComponentFailure, ComponentOutput, VactRuntime},
     transport::{Delivery, FailureDisposition, ResultPublisher, WorkSource},
 };
 use vworker::{Worker, WorkerConfig};
@@ -105,18 +105,18 @@ struct Compiled;
 struct Engine;
 
 #[async_trait]
-impl ComponentEngine for Engine {
+impl VactRuntime for Engine {
     async fn compile(
         &self,
         _descriptor: &ComponentDescriptor,
         _component: &VerifiedArtifact,
-    ) -> anyhow::Result<Arc<RuntimeComponent>> {
+    ) -> anyhow::Result<Arc<CompiledVactComponent>> {
         Ok(Arc::new(Compiled))
     }
 
     async fn execute(
         &self,
-        _component: Arc<RuntimeComponent>,
+        _component: Arc<CompiledVactComponent>,
         _inputs: &[VerifiedArtifact],
         _descriptor: &ComponentDescriptor,
         _limits: &InvocationLimits,

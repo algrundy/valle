@@ -1,13 +1,15 @@
 use uuid::Uuid;
 
 use crate::{
-    data::pgsql::{
-        queries::update::{CLAIM_CONTROL_OUTBOX, CLAIM_DISPATCH_OUTBOX, MARK_CONTROL_PUBLISHED, MARK_DISPATCH_PUBLISHED, RELEASE_CONTROL_CLAIM, RELEASE_DISPATCH_CLAIM}}, 
-        data::pgsql::postgres::PostgresRepository,
-        proto::{
+    data::pgsql::postgres::PostgresRepository,
+    data::pgsql::queries::update::{
+        CLAIM_CONTROL_OUTBOX, CLAIM_DISPATCH_OUTBOX, MARK_CONTROL_PUBLISHED,
+        MARK_DISPATCH_PUBLISHED, RELEASE_CONTROL_CLAIM, RELEASE_DISPATCH_CLAIM,
+    },
+    proto::{
         domain::{OutboxMessage, OutboxSource},
         error::ControlPlaneError,
-    }, 
+    },
 };
 
 impl OutboxSource {
@@ -94,13 +96,7 @@ mod tests {
             OutboxSource::Control.published_sql(),
             MARK_CONTROL_PUBLISHED
         );
-        assert_eq!(
-            OutboxSource::Dispatch.release_sql(),
-            RELEASE_DISPATCH_CLAIM
-        );
-        assert_eq!(
-            OutboxSource::Control.release_sql(),
-            RELEASE_CONTROL_CLAIM
-        );
+        assert_eq!(OutboxSource::Dispatch.release_sql(), RELEASE_DISPATCH_CLAIM);
+        assert_eq!(OutboxSource::Control.release_sql(), RELEASE_CONTROL_CLAIM);
     }
 }

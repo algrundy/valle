@@ -1,10 +1,16 @@
 use std::collections::BTreeSet;
 
 use core::ecs::{
-    CommandBuffer, ComponentQuery, ComponentTypeId, EcsWorld, StoredComponent, SystemAccess,
-    SystemContract, SystemId, TramId, WorldCommand, WorldId,
+    CommandBuffer, ComponentQuery, ComponentTypeId, ECS_SYSTEM_INPUT_CONTRACT, EcsWorld,
+    StoredComponent, SystemAccess, SystemContract, SystemId, SystemInput, TramId, WorldCommand,
+    WorldId,
 };
-use core::{context::ExecutionContext, jobs::SystemRunJob};
+use core::{
+    components::ContractId,
+    context::ExecutionContext,
+    jobs::{Job, TypedObjectRef},
+    objects::{ContentDigest, ObjectRef, SignedObjectRef},
+};
 
 fn id(value: &str) -> ComponentTypeId {
     ComponentTypeId::declared(value).unwrap()
@@ -118,7 +124,7 @@ fn command_buffers_are_atomic_authorized_and_idempotent() -> anyhow::Result<()> 
 }
 
 #[test]
-fn distributed_system_run_carries_snapshots_not_query_ast() -> anyhow::Result<()> {
+fn vact_system_input_carries_snapshots_not_query_ast() -> anyhow::Result<()> {
     let system = movement_system();
     let world_id = WorldId::declared("fleet")?;
     let tram_id = TramId::declared("tram-9")?;
@@ -139,18 +145,55 @@ fn distributed_system_run_carries_snapshots_not_query_ast() -> anyhow::Result<()
         generation: 1,
         components: Default::default(),
     }];
-    let run = SystemRunJob {
+    let input = SystemInput {
         schema_version: 1,
-        id: "run-9".into(),
-        idempotency_key: "run-9-at-1".into(),
-        execution: ExecutionContext::public("execution-9", "trace-9"),
         world_id,
         system_id: system.id,
-        runner_id: "realtime".into(),
         input_revision: world.revision(),
         changed_after: 0,
         trams: snapshots,
+    };
+    input.validate()?;
+    let encoded = serde_json::to_value(input)?;
+    assert!(encoded.get("query").is_none());
+    assert!(encoded.get("trams").is_some());
+
+    let snapshot = ObjectRef::immutable(
+        "primary",
+        "valle-inputs",
+        "ecs/run-9.json",
+        ContentDigest::blake3("a".repeat(64))?,
+        128,
+        "application/json",
+    )?;
+    let descriptor = SignedObjectRef {
+        payload_kind: "component_descriptor".into(),
+        schema_version: 1,
+        object: ObjectRef::immutable(
+            "primary",
+            "valle-components",
+            "descriptors/advance.json",
+            ContentDigest::blake3("b".repeat(64))?,
+            128,
+            "application/json",
+        )?,
+        signing_key_id: "development".into(),
+        signature: vec![1],
+    };
+    let job = Job {
+        schema_version: 2,
+        id: "run-9".into(),
+        idempotency_key: "run-9-at-1".into(),
+        execution: ExecutionContext::public("execution-9", "trace-9"),
+        binding_id: "advance".into(),
+        descriptor_ref: descriptor,
+        inputs: vec![TypedObjectRef {
+            contract: ContractId::declared(ECS_SYSTEM_INPUT_CONTRACT)?,
+            object: snapshot,
+        }],
         attempt: 0,
     };
-    run.validate()
+    job.validate()?;
+    assert_eq!(job.inputs[0].contract.as_str(), ECS_SYSTEM_INPUT_CONTRACT);
+    Ok(())
 }

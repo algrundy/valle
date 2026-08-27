@@ -16,7 +16,7 @@ use valle_core::{
     jobs::{InvocationLimits, Job},
     plans::{ComponentBinding, TramPlan},
     policy::ExecutionAuthorizer,
-    runtime::{ComponentEngine, ComponentOutput},
+    runtime::{ComponentOutput, VactRuntime},
     transport::{Delivery, FailureDisposition, ResultPublisher, WorkSource},
 };
 
@@ -52,7 +52,7 @@ pub struct Worker {
     source: Arc<dyn WorkSource>,
     artifacts: Arc<dyn ArtifactResolver>,
     components: Mutex<CompiledComponentCache>,
-    engine: Arc<dyn ComponentEngine>,
+    engine: Arc<dyn VactRuntime>,
     authorizer: Arc<dyn ExecutionAuthorizer>,
     publisher: Arc<dyn ResultPublisher>,
     audit_sink: Arc<dyn AuditSink>,
@@ -68,7 +68,7 @@ impl Worker {
         tram: Arc<TramPlan>,
         source: Arc<dyn WorkSource>,
         artifacts: Arc<dyn ArtifactResolver>,
-        engine: Arc<dyn ComponentEngine>,
+        engine: Arc<dyn VactRuntime>,
         authorizer: Arc<dyn ExecutionAuthorizer>,
         publisher: Arc<dyn ResultPublisher>,
         audit_sink: Arc<dyn AuditSink>,

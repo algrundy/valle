@@ -5,9 +5,20 @@ use uuid::Uuid;
 use valang::ValangManifest;
 
 use crate::{
-    data::pgsql::{ manifest::aux::{finish_activation, validate_deployments}, pgpieces::{deploy::insert_world_deployment, system_plans::activate_system_plans}, postgres::PostgresRepository, queries::{
-        insert::{INSERT_EDGE, INSERT_MANIFEST, INSERT_MANIFEST_SYSTEM, INSERT_NODE, INSERT_RESOURCE_OWNER}, 
-        update::{FAIL_MANIFEST_DEPLOYMENT, REJECT_SUBMISSION}}}, deploy::graph::topology, proto::{deploy::DeploymentPlan, domain::ValangSubmission, error::ControlPlaneError},
+    data::pgsql::{
+        manifest::aux::{finish_activation, validate_deployments},
+        pgpieces::{deploy::insert_world_deployment, system_plans::activate_system_plans},
+        postgres::PostgresRepository,
+        queries::{
+            insert::{
+                INSERT_EDGE, INSERT_MANIFEST, INSERT_MANIFEST_SYSTEM, INSERT_NODE,
+                INSERT_RESOURCE_OWNER,
+            },
+            update::{FAIL_MANIFEST_DEPLOYMENT, REJECT_SUBMISSION},
+        },
+    },
+    deploy::graph::topology,
+    proto::{deploy::DeploymentPlan, domain::ValangSubmission, error::ControlPlaneError},
 };
 
 struct ManifestRecord {
