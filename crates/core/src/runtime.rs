@@ -57,10 +57,10 @@ pub trait ComponentEngine: Send + Sync {
 /// all state; the guest system sees a snapshot batch and can only propose a
 /// command buffer for the host to validate and commit.
 #[async_trait]
-pub trait EcsSystemEngine: Send + Sync {
+pub trait WasmSystemRuntime: Send + Sync {
     async fn execute_system(
         &self,
-        component: Arc<RuntimeComponent>,
+        compiled_system: Arc<RuntimeComponent>,
         contract: &SystemContract,
         run: &SystemRunJob,
         limits: &InvocationLimits,

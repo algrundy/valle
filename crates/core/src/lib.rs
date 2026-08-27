@@ -15,3 +15,4 @@ pub mod plans;
 pub mod policy;
 pub mod runtime;
 pub mod transport;
+pub mod releases;
