@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
-use crate::deploy::{deploy_config::DeploymentPlan, names::resource_name};
+use crate::deploy::{names::resource_name};
+use crate::proto::deploy::{DeploymentPlan, DeployedRunner};
 
 #[derive(Debug, Clone)]
 pub struct KubernetesConfig {

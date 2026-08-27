@@ -1,6 +1,7 @@
 use valang::{CompileOptions, LanguageProfile};
 use valle_core::{components::HostCapability, plans::InputTransport};
-use valled::deploy::{deploy_config::DeploymentConfig, planner};
+use valled::{deploy::planner, proto::deploy::DeploymentConfig};
+
 
 fn config() -> DeploymentConfig {
     DeploymentConfig {

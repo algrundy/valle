@@ -2,9 +2,8 @@ use sqlx::PgTransaction;
 use uuid::Uuid;
 
 use crate::{
-    data::pgsql::sql,
-    deploy::deploy_config::DeploymentPlan,
-    proto::{domain::VirlangSubmission, error::ControlPlaneError},
+
+    data::pgsql::queries::insert::{INSERT_DEPLOYMENT_WORKER, INSERT_SYSTEM_DEPLOYMENT}, proto::{deploy::DeploymentPlan, domain::ValangSubmission, error::ControlPlaneError},
 };
 
 struct DeploymentRunnerRow<'a> {
@@ -22,11 +21,11 @@ struct DeploymentRunnerRow<'a> {
 
 pub async fn insert_world_deployment(
     transaction: &mut PgTransaction<'_>,
-    submission: &VirlangSubmission,
+    submission: &ValangSubmission,
     digest: &str,
     deployment: &DeploymentPlan,
 ) -> Result<(), ControlPlaneError> {
-    sqlx::query(sql::INSERT_SYSTEM_DEPLOYMENT)
+    sqlx::query(INSERT_SYSTEM_DEPLOYMENT)
         .bind(deployment.deployment_id)
         .bind(digest)
         .bind(&deployment.world_id)
@@ -65,7 +64,7 @@ async fn insert_runner(
     digest: &str,
     runner: DeploymentRunnerRow<'_>,
 ) -> Result<(), ControlPlaneError> {
-    sqlx::query(sql::INSERT_DEPLOYMENT_WORKER)
+    sqlx::query(INSERT_DEPLOYMENT_WORKER)
         .bind(deployment_id)
         .bind(digest)
         .bind(runner.id)

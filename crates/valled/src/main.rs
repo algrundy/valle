@@ -3,10 +3,7 @@ use std::time::Duration;
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::watch;
 use valled::{
-    daemon::{VDaemon, config::VDaemonConfig},
-    data::pgsql::postgres::PostgresRepository,
-    deploy::{deploy_config::DeploymentConfig, deployer::Deployer},
-    transport::{dispatch::OutboxRelay, ingress::IngressPolicy},
+    daemon::{VDaemon, config::VDaemonConfig}, data::pgsql::postgres::PostgresRepository, deploy::actuate::Deployer, proto::deploy::DeploymentConfig, transport::{dispatch::OutboxRelay, ingress::IngressPolicy},
 };
 
 #[tokio::main]

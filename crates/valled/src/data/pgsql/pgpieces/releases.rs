@@ -1,8 +1,11 @@
 use sqlx::Row;
 
 use crate::{
-    data::pgsql::{postgres::PostgresRepository, sql},
-    proto::{domain::ComponentRelease, error::ControlPlaneError},
+    data::pgsql::{
+        postgres::PostgresRepository, queries::{
+            insert::REGISTER_RELEASE, select::{RELEASE_EXISTS, RESOLVE_RELEASE}, 
+            update::{ACTIVATE_RELEASE, DEACTIVATE_RELEASES}}}, 
+            proto::{domain::ComponentRelease, error::ControlPlaneError},
 };
 
 impl PostgresRepository {
@@ -10,7 +13,7 @@ impl PostgresRepository {
         &self,
         release: &ComponentRelease,
     ) -> Result<(), ControlPlaneError> {
-        let result = sqlx::query(sql::REGISTER_RELEASE)
+        let result = sqlx::query(REGISTER_RELEASE)
             .bind(&release.component_id)
             .bind(&release.version)
             .bind(release.descriptor.abi.as_str())
@@ -32,7 +35,7 @@ impl PostgresRepository {
         version: &str,
     ) -> Result<(), ControlPlaneError> {
         let mut transaction = self.pool.begin().await?;
-        let exists = sqlx::query_scalar::<_, bool>(sql::RELEASE_EXISTS)
+        let exists = sqlx::query_scalar::<_, bool>(RELEASE_EXISTS)
             .bind(component_id)
             .bind(version)
             .fetch_one(&mut *transaction)
@@ -43,11 +46,11 @@ impl PostgresRepository {
                 version: version.into(),
             });
         }
-        sqlx::query(sql::DEACTIVATE_RELEASES)
+        sqlx::query(DEACTIVATE_RELEASES)
             .bind(component_id)
             .execute(&mut *transaction)
             .await?;
-        sqlx::query(sql::ACTIVATE_RELEASE)
+        sqlx::query(ACTIVATE_RELEASE)
             .bind(component_id)
             .bind(version)
             .execute(&mut *transaction)
@@ -61,7 +64,7 @@ impl PostgresRepository {
         component_id: &str,
         version: Option<&str>,
     ) -> Result<ComponentRelease, ControlPlaneError> {
-        let row = sqlx::query(sql::RESOLVE_RELEASE)
+        let row = sqlx::query(RESOLVE_RELEASE)
             .bind(component_id)
             .bind(version)
             .fetch_optional(&self.pool)

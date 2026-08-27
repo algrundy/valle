@@ -67,7 +67,7 @@ impl TryFrom<String> for OutboxSource {
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
-pub struct VirlangSubmission {
+pub struct ValangSubmission {
     pub id: Uuid,
     pub source: String,
     pub source_digest: String,

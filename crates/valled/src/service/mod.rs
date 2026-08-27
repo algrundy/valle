@@ -11,12 +11,10 @@ use valle_core::{
 };
 
 use crate::{
-    data::pgsql::postgres::PostgresRepository,
-    proto::{
+    data::pgsql::postgres::PostgresRepository, proto::{
         domain::{ComponentRelease, DispatchJob, ScheduleRequest},
         error::ControlPlaneError,
-    },
-    service::aux::{validate_release, validate_subject_segment},
+    }, service::aux::{build_authorized_job, validate_release, validate_subject_segment},
 };
 
 pub struct ControlPlane {
@@ -98,51 +96,6 @@ impl ControlPlane {
     }
 }
 
-/// The pure scheduling decision, isolated from Postgres I/O so it can be
-/// exercised directly: given the trusted active component runtime plan and a resolved
-/// release, this is the only place a `Job` gets built. `ScheduleRequest`
-/// carries no capability or limit fields at all, so nothing here can read
-/// authority from the caller — it comes entirely from `component_plan`.
-fn build_authorized_job(
-    component_plan: &TramPlan,
-    request: &ScheduleRequest,
-    dispatch_id: Uuid,
-    release: &ComponentRelease,
-) -> Result<Job, ControlPlaneError> {
-    let binding = component_plan
-        .binding(&request.system_id)
-        .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
-
-    if release.component_id != release.descriptor.component_id.as_str()
-        || release.version != release.descriptor.version.as_str()
-    {
-        return Err(ControlPlaneError::Invalid(
-            "release identity does not match its component descriptor".to_owned(),
-        ));
-    }
-
-    // Defense in depth: the worker is the authoritative enforcer of this
-    // same check at invoke time, against its own pinned plan.
-    binding
-        .authorize_descriptor(&release.descriptor)
-        .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
-
-    let job = Job {
-        schema_version: 2,
-        id: dispatch_id.to_string(),
-        idempotency_key: request.idempotency_key.clone(),
-        execution: request.execution.clone(),
-        binding_id: binding.id.clone(),
-        descriptor_ref: release.descriptor_ref.clone(),
-        inputs: request.inputs.clone(),
-        attempt: 0,
-    };
-
-    job.validate()
-        .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
-
-    Ok(job)
-}
 
 #[cfg(test)]
 mod tests {

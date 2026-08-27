@@ -1,11 +1,13 @@
 use uuid::Uuid;
 
 use crate::{
-    data::pgsql::{postgres::PostgresRepository, sql},
-    proto::{
+    data::pgsql::{
+        queries::update::{CLAIM_CONTROL_OUTBOX, CLAIM_DISPATCH_OUTBOX, MARK_CONTROL_PUBLISHED, MARK_DISPATCH_PUBLISHED, RELEASE_CONTROL_CLAIM, RELEASE_DISPATCH_CLAIM}}, 
+        data::pgsql::postgres::PostgresRepository,
+        proto::{
         domain::{OutboxMessage, OutboxSource},
         error::ControlPlaneError,
-    },
+    }, 
 };
 
 impl OutboxSource {
@@ -13,22 +15,22 @@ impl OutboxSource {
 
     const fn claim_sql(self) -> &'static str {
         match self {
-            Self::Dispatch => sql::CLAIM_DISPATCH_OUTBOX,
-            Self::Control => sql::CLAIM_CONTROL_OUTBOX,
+            Self::Dispatch => CLAIM_DISPATCH_OUTBOX,
+            Self::Control => CLAIM_CONTROL_OUTBOX,
         }
     }
 
     const fn published_sql(self) -> &'static str {
         match self {
-            Self::Dispatch => sql::MARK_DISPATCH_PUBLISHED,
-            Self::Control => sql::MARK_CONTROL_PUBLISHED,
+            Self::Dispatch => MARK_DISPATCH_PUBLISHED,
+            Self::Control => MARK_CONTROL_PUBLISHED,
         }
     }
 
     const fn release_sql(self) -> &'static str {
         match self {
-            Self::Dispatch => sql::RELEASE_DISPATCH_CLAIM,
-            Self::Control => sql::RELEASE_CONTROL_CLAIM,
+            Self::Dispatch => RELEASE_DISPATCH_CLAIM,
+            Self::Control => RELEASE_CONTROL_CLAIM,
         }
     }
 }
@@ -86,19 +88,19 @@ mod tests {
     fn each_source_selects_only_its_own_acknowledgement_queries() {
         assert_eq!(
             OutboxSource::Dispatch.published_sql(),
-            sql::MARK_DISPATCH_PUBLISHED
+            MARK_DISPATCH_PUBLISHED
         );
         assert_eq!(
             OutboxSource::Control.published_sql(),
-            sql::MARK_CONTROL_PUBLISHED
+            MARK_CONTROL_PUBLISHED
         );
         assert_eq!(
             OutboxSource::Dispatch.release_sql(),
-            sql::RELEASE_DISPATCH_CLAIM
+            RELEASE_DISPATCH_CLAIM
         );
         assert_eq!(
             OutboxSource::Control.release_sql(),
-            sql::RELEASE_CONTROL_CLAIM
+            RELEASE_CONTROL_CLAIM
         );
     }
 }

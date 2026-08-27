@@ -5,10 +5,8 @@ use object_store::{
 };
 use valang::ValangManifest;
 
-use crate::deploy::{
-    deploy_config::{DeploymentConfig, DeploymentPlan},
-    planner,
-};
+use crate::deploy::planner;
+use crate::proto::deploy::{DeploymentConfig, DeploymentPlan};
 
 pub struct Deployer {
     config: DeploymentConfig,

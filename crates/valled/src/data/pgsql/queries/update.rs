@@ -1,0 +1,109 @@
+pub const ACTIVATE_MANIFEST: &str =
+    "UPDATE system_manifests SET status='active' WHERE digest=$1 AND status='staged'";
+
+pub const FAIL_MANIFEST_DEPLOYMENT: &str =
+    "UPDATE system_manifests SET status='deployment_failed' WHERE digest=$1 AND status='staged'";
+
+pub const CLAIM_DISPATCH_OUTBOX: &str = r#"
+WITH candidates AS (
+    SELECT id FROM dispatch_outbox
+    WHERE published_at IS NULL
+      AND (claimed_until IS NULL OR claimed_until < now())
+      AND available_at <= now()
+    ORDER BY created_at
+    FOR UPDATE SKIP LOCKED
+    LIMIT $2
+)
+UPDATE dispatch_outbox AS outbox
+SET claimed_by = $1, claimed_until = now() + interval '30 seconds',
+    attempts = attempts + 1
+FROM candidates
+WHERE outbox.id = candidates.id
+RETURNING 'dispatch'::text AS source, outbox.id, outbox.subject, outbox.payload, outbox.attempts
+"#;
+
+pub const CLAIM_CONTROL_OUTBOX: &str = r#"
+WITH candidates AS (
+    SELECT id FROM control_outbox
+    WHERE published_at IS NULL
+      AND (claimed_until IS NULL OR claimed_until < now())
+      AND available_at <= now()
+    ORDER BY created_at
+    FOR UPDATE SKIP LOCKED
+    LIMIT $2
+)
+UPDATE control_outbox AS outbox
+SET claimed_by = $1, claimed_until = now() + interval '30 seconds',
+    attempts = attempts + 1
+FROM candidates
+WHERE outbox.id = candidates.id
+RETURNING 'control'::text AS source, outbox.id, outbox.subject, outbox.payload, outbox.attempts
+"#;
+
+pub const MARK_DISPATCH_PUBLISHED: &str = r#"
+UPDATE dispatch_outbox SET published_at = now(), claimed_by = NULL,
+    claimed_until = NULL WHERE id = $1
+"#;
+
+pub const MARK_CONTROL_PUBLISHED: &str = r#"
+UPDATE control_outbox SET published_at = now(), claimed_by = NULL,
+    claimed_until = NULL WHERE id = $1
+"#;
+
+pub const RELEASE_DISPATCH_CLAIM: &str = r#"
+UPDATE dispatch_outbox
+SET claimed_by = NULL, claimed_until = NULL,
+    available_at = now() + make_interval(secs => LEAST(300, attempts * attempts)),
+    last_error = $2
+WHERE id = $1
+"#;
+
+pub const RELEASE_CONTROL_CLAIM: &str = r#"
+UPDATE control_outbox
+SET claimed_by = NULL, claimed_until = NULL,
+    available_at = now() + make_interval(secs => LEAST(300, attempts * attempts)),
+    last_error = $2
+WHERE id = $1
+"#;
+
+pub const DEACTIVATE_RELEASES: &str =
+    "UPDATE component_releases SET active=false WHERE component_id=$1";
+
+pub const ACTIVATE_RELEASE: &str =
+    "UPDATE component_releases SET active=true WHERE component_id=$1 AND version=$2";
+
+pub const CLAIM_SUBMISSIONS: &str = r#"
+WITH candidates AS (
+    SELECT id
+    FROM virlang_submissions
+    WHERE status = 'pending'
+       OR (status = 'compiling' AND claimed_until < now())
+    ORDER BY created_at
+    FOR UPDATE SKIP LOCKED
+    LIMIT $2
+)
+UPDATE virlang_submissions AS submission
+SET status = 'compiling',
+    claimed_by = $1,
+    claimed_until = now() + interval '30 seconds',
+    attempts = attempts + 1
+FROM candidates
+WHERE submission.id = candidates.id
+RETURNING submission.id, submission.source, submission.source_digest, submission.profile,
+          submission.author_plane, submission.tenant_id,
+          submission.submitted_by
+"#;
+
+pub const COMPLETE_SUBMISSION: &str = r#"
+UPDATE virlang_submissions
+SET status = 'compiled', manifest_digest = $2, diagnostics = NULL,
+    claimed_by = NULL, claimed_until = NULL, completed_at = now()
+WHERE id = $1 AND status = 'compiling'
+"#;
+
+pub const REJECT_SUBMISSION: &str = r#"
+UPDATE virlang_submissions
+SET status = 'rejected', diagnostics = $2,
+    claimed_by = NULL, claimed_until = NULL, completed_at = now()
+WHERE id = $1 AND status = 'compiling'
+"#;

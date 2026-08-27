@@ -14,93 +14,13 @@ use valle_core::{
     },
 };
 
-use crate::deploy::deploy_config::{
+use crate::proto::deploy::{
     ContainerSpec, DeployedRunner, DeploymentConfig, DeploymentPlan,
 };
 
 const MIB: u64 = 1024 * 1024;
 
-/// Lowers every authored ECS world into independently scalable system runners.
-/// `TramPlan` is retained as the compatibility wire name for a runner plan;
-/// domain tram identities never appear in deployment topology.
-pub fn compile(
-    manifest_digest: &str,
-    manifest: &ValangManifest,
-    config: &DeploymentConfig,
-) -> anyhow::Result<Vec<DeploymentPlan>> {
-    anyhow::ensure!(
-        !manifest.worlds.is_empty(),
-        "a deployment requires at least one world"
-    );
-    let mut deployments = Vec::with_capacity(manifest.worlds.len());
-
-    for world in &manifest.worlds {
-        let mut runners = Vec::<(TramPlan, u32, u32)>::new();
-        for declared in &world.systems {
-            let system = manifest
-                .systems
-                .iter()
-                .find(|system| system.id == declared.system)
-                .ok_or_else(|| anyhow::anyhow!("missing system `{}`", declared.system))?;
-            anyhow::ensure!(
-                system.version == declared.version,
-                "system `{}` version does not match its world binding",
-                system.id
-            );
-            let candidate = runner(world, system)?;
-            let minimum_replicas = configured_number(system, "minimum_replicas", 1)?;
-            let maximum_replicas = configured_number(system, "maximum_replicas", minimum_replicas)?;
-            anyhow::ensure!(
-                maximum_replicas >= minimum_replicas,
-                "{} maximum replicas is below its minimum",
-                system.id
-            );
-            if let Some((existing, existing_minimum, existing_maximum)) = runners
-                .iter_mut()
-                .find(|(runner, _, _)| runner.tram_id == system.runner)
-            {
-                anyhow::ensure!(
-                    existing.transport == candidate.transport
-                        && existing.security == candidate.security
-                        && existing.audit == candidate.audit
-                        && existing.worker == candidate.worker
-                        && *existing_minimum == minimum_replicas
-                        && *existing_maximum == maximum_replicas,
-                    "systems grouped into runner `{}` have incompatible runtime policy",
-                    system.runner
-                );
-                existing.bindings.extend(candidate.bindings);
-                existing.ecs_systems.extend(candidate.ecs_systems);
-            } else {
-                runners.push((candidate, minimum_replicas, maximum_replicas));
-            }
-        }
-        anyhow::ensure!(
-            !runners.is_empty(),
-            "world `{}` contains no executable systems",
-            world.id
-        );
-
-        let runners = runners
-            .into_iter()
-            .map(|(plan, minimum, maximum)| {
-                deployed_runner(plan, &config.plan_bucket, minimum, maximum)
-            })
-            .collect::<Result<_, _>>()?;
-        deployments.push(DeploymentPlan {
-            schema_version: 3,
-            deployment_id: Uuid::now_v7(),
-            // Compatibility field: in v3 this carries the world id.
-            world_id: world.id.clone(),
-            manifest_digest: manifest_digest.into(),
-            container: ContainerSpec::vworker(&config.worker_image),
-            runners,
-        });
-    }
-    Ok(deployments)
-}
-
-fn deployed_runner(
+pub fn deployed_runner(
     plan: TramPlan,
     bucket: &str,
     minimum_replicas: u32,
@@ -132,7 +52,7 @@ fn deployed_runner(
     })
 }
 
-fn runner(world: &WorldManifest, system: &SystemManifest) -> anyhow::Result<TramPlan> {
+pub fn runner(world: &WorldManifest, system: &SystemManifest) -> anyhow::Result<TramPlan> {
     let plan = TramPlan {
         schema_version: 3,
         // Compatibility names on the runner wire contract.
@@ -167,7 +87,7 @@ fn runner(world: &WorldManifest, system: &SystemManifest) -> anyhow::Result<Tram
     Ok(plan)
 }
 
-fn binding(system: &SystemManifest) -> anyhow::Result<ComponentBinding> {
+pub fn binding(system: &SystemManifest) -> anyhow::Result<ComponentBinding> {
     let mut capabilities = BTreeSet::from([
         HostCapability::ReadInputObject,
         HostCapability::WriteOutputObject,
@@ -203,7 +123,7 @@ fn binding(system: &SystemManifest) -> anyhow::Result<ComponentBinding> {
     })
 }
 
-fn ecs_system_plan(system: &SystemManifest) -> anyhow::Result<EcsSystemPlan> {
+pub fn ecs_system_plan(system: &SystemManifest) -> anyhow::Result<EcsSystemPlan> {
     Ok(EcsSystemPlan {
         binding_id: system.id.clone(),
         query: ComponentQuery {
@@ -219,15 +139,15 @@ fn ecs_system_plan(system: &SystemManifest) -> anyhow::Result<EcsSystemPlan> {
     })
 }
 
-fn component_ids(values: &[String]) -> anyhow::Result<BTreeSet<ComponentTypeId>> {
+pub fn component_ids(values: &[String]) -> anyhow::Result<BTreeSet<ComponentTypeId>> {
     values.iter().map(ComponentTypeId::declared).collect()
 }
 
-fn contracts(values: &[String]) -> anyhow::Result<BTreeSet<ContractId>> {
+pub fn contracts(values: &[String]) -> anyhow::Result<BTreeSet<ContractId>> {
     values.iter().map(ContractId::declared).collect()
 }
 
-fn grant_read_client(
+pub fn grant_read_client(
     system: &SystemManifest,
     field: &str,
     capability: HostCapability,
@@ -249,7 +169,7 @@ fn grant_read_client(
     }
 }
 
-fn audit(world: &str, runner: &str, system: &SystemManifest) -> anyhow::Result<AuditPlan> {
+pub fn audit(world: &str, runner: &str, system: &SystemManifest) -> anyhow::Result<AuditPlan> {
     let failure_policy = match configured_text(system, "audit_failure").unwrap_or("required") {
         "required" => AuditFailurePolicy::Required,
         "best_effort" => AuditFailurePolicy::BestEffort,
@@ -264,7 +184,7 @@ fn audit(world: &str, runner: &str, system: &SystemManifest) -> anyhow::Result<A
     })
 }
 
-fn configured_number(system: &SystemManifest, field: &str, default: u32) -> anyhow::Result<u32> {
+pub fn configured_number(system: &SystemManifest, field: &str, default: u32) -> anyhow::Result<u32> {
     let Some(value) = system.configuration.get(field) else {
         return Ok(default);
     };
@@ -273,7 +193,7 @@ fn configured_number(system: &SystemManifest, field: &str, default: u32) -> anyh
     Ok(parsed)
 }
 
-fn configured_text<'a>(system: &'a SystemManifest, field: &str) -> Option<&'a str> {
+pub fn configured_text<'a>(system: &'a SystemManifest, field: &str) -> Option<&'a str> {
     system
         .configuration
         .get(field)
