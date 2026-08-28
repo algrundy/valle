@@ -2,5 +2,36 @@
 name = "vnet"
 version = "0.1.0"
 edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "Capture harvester: assembles chunked fetches into WARC records and batches them into Parquet"
 
 [dependencies]
+anyhow = "1"
+async-trait = "0.1"
+blake3 = "1"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+object_store = { version = "0.14", features = ["aws"] }
+valle_core = { package = "core", path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+async-nats = "0.50"
+uuid = { version = "1", features = ["serde", "v7"] }
+warc = "0.4"
+arrow-array = "58"
+arrow-schema = "58"
+parquet = { version = "58", features = ["arrow", "async"] }
+futures-util = "0.3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+# NOTE: `warc` and `parquet`/`arrow-*` move fast upstream. Run `cargo update
+# -p warc -p parquet -p arrow-array -p arrow-schema` after first checkout and
+# skim their changelogs for builder/writer API drift before assuming the
+# call sites in src/warc_record.rs and src/batch.rs are still exact matches.
