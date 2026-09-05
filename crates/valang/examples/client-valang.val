@@ -1,0 +1,39 @@
+query largest-revenues {
+    world: sec-research
+    all: [annual-revenue@1.0.0]
+    where: [annual-revenue.amount-usd|gte|1000000000]
+    select: [
+        annual-revenue.company-cik,
+        annual-revenue.fiscal-year,
+        annual-revenue.amount-usd
+    ]
+    order-by: [annual-revenue.amount-usd|desc]
+    limit: 25
+}
+
+search risk-factors {
+    world: sec-research
+    index: filings-search-index
+    text: "supply chain disruption"
+    filters: [form|eq|10-K]
+    select: [company-cik, accession, section, excerpt]
+    limit: 25
+}
+
+facts correct-annual-revenue {
+    world: sec-research
+    supersede: annual-revenue@1.0.0
+
+    identity: {
+        company-cik: "0000320193"
+        fiscal-year: 2025
+    }
+
+    values: {
+        amount-usd: 416161000000
+        filing-accession: "user-correction"
+    }
+
+    evidence: user:document/83af...
+    reason: "Corrected against the audited filing"
+}
