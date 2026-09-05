@@ -101,15 +101,9 @@ mod tests {
     use std::collections::BTreeSet;
 
     use valle_core::{
-        audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
-        components::{
-            AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId,
-            HostCapability,
-        },
-        context::ExecutionContext,
-        jobs::InvocationLimits,
-        objects::{ContentDigest, ObjectRef, SignedObjectRef},
-        plans::{
+        audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan}, components::{
+            AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId, HostCapability, WIT_CONTRACT_MEDIA_TYPE,
+        }, context::ExecutionContext, jobs::InvocationLimits, objects::{ContentDigest, DigestAlgorithm, ObjectRef, SignedObjectRef}, plans::{
             ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TramPlan,
             TransportPlan, WorkerPlan,
         },
@@ -135,6 +129,14 @@ mod tests {
     }
 
     fn release(capabilities: BTreeSet<HostCapability>) -> anyhow::Result<ComponentRelease> {
+        let wit_contract = ObjectRef::immutable(
+            "primary",
+            "virgil-components",
+            "contracts/blake3/ab/abcdef1234567890.wit",
+            ContentDigest::blake3("a".repeat(64))?,
+            2048,
+            WIT_CONTRACT_MEDIA_TYPE,
+        )?;
         Ok(ComponentRelease {
             component_id: "valle.csv-to-json".into(),
             version: "0.1.0".into(),
@@ -155,6 +157,7 @@ mod tests {
                 emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
                 required_capabilities: capabilities,
                 default_limits: None,
+                wit_contract,
             },
         })
     }

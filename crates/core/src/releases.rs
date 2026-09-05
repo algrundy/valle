@@ -6,7 +6,7 @@ use crate::{
 };
 
 pub const COMPONENT_DESCRIPTOR_PAYLOAD_KIND: &str = "component_descriptor";
-pub const COMPONENT_DESCRIPTOR_SCHEMA_VERSION: u32 = 1;
+pub const COMPONENT_DESCRIPTOR_SCHEMA_VERSION: u32 = 2;
 
 /// An immutable, signed Vact component release.
 ///
@@ -88,8 +88,7 @@ pub fn descriptor_signature_payload(reference: &SignedObjectRef) -> anyhow::Resu
 mod tests {
     use super::*;
     use crate::{
-        components::{AbiVersion, ComponentId, ComponentVersion, ContractId},
-        objects::{ContentDigest, DigestAlgorithm},
+        components::{AbiVersion, ComponentId, ComponentVersion, ContractId, WIT_CONTRACT_MEDIA_TYPE}, objects::{ContentDigest, DigestAlgorithm},
     };
     use std::collections::BTreeSet;
 
@@ -141,6 +140,15 @@ mod tests {
 
     #[test]
     fn release_identity_must_match_descriptor() -> anyhow::Result<()> {
+
+        let wit_contract = ObjectRef::immutable(
+            "primary",
+            "virgil-components",
+            "contracts/blake3/ab/abcdef1234567890.wit",
+            ContentDigest::blake3("a".repeat(64))?,
+            2048,
+            WIT_CONTRACT_MEDIA_TYPE,
+        )?;
         let descriptor = ComponentDescriptor {
             component_id: ComponentId::declared("example")?,
             version: ComponentVersion::declared("1.0.0")?,
@@ -150,6 +158,7 @@ mod tests {
             emits: BTreeSet::from([ContractId::declared("valle.ecs.command-buffer.v1")?]),
             required_capabilities: BTreeSet::new(),
             default_limits: None,
+            wit_contract,
         };
 
         let release = ComponentRelease {

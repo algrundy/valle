@@ -1,19 +1,12 @@
 use std::collections::BTreeSet;
 
 use core::{
-    audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
-    components::{
-        AbiVersion, ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId,
-        HostCapability,
-    },
-    context::ExecutionContext,
-    jobs::{InvocationLimits, Job, TypedObjectRef},
-    objects::{ContentDigest, ObjectRef, SignedObjectRef},
-    plans::{
+    audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan}, components::{
+        AbiVersion, ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId, HostCapability, WIT_CONTRACT_MEDIA_TYPE,
+    }, context::ExecutionContext, jobs::{InvocationLimits, Job, TypedObjectRef}, objects::{ContentDigest, DigestAlgorithm, ObjectRef, SignedObjectRef}, plans::{
         ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TramPlan,
         TransportPlan, WorkerPlan,
-    },
-    transport::WorkEnvelope,
+    }, transport::WorkEnvelope,
 };
 
 fn limits() -> InvocationLimits {
@@ -67,6 +60,14 @@ fn csv_demo_plan() -> anyhow::Result<TramPlan> {
 }
 
 fn descriptor() -> anyhow::Result<ComponentDescriptor> {
+    let wit_contract = ObjectRef::immutable(
+        "primary",
+        "virgil-components",
+        "contracts/blake3/ab/abcdef1234567890.wit",
+        ContentDigest::blake3("a".repeat(64))?,
+        2048,
+        WIT_CONTRACT_MEDIA_TYPE,
+    )?;
     Ok(ComponentDescriptor {
         component_id: ComponentId::declared("valle.csv-to-json")?,
         version: ComponentVersion::declared("0.1.0")?,
@@ -83,6 +84,7 @@ fn descriptor() -> anyhow::Result<ComponentDescriptor> {
         emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
         required_capabilities: BTreeSet::new(),
         default_limits: None,
+        wit_contract,
     })
 }
 

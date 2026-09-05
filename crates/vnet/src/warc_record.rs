@@ -73,14 +73,14 @@ pub fn build_response_record(capture: &AssembledCapture) -> Result<Vec<u8>, Vnet
         .build()
         .map_err(|error| VnetError::WarcAssembly(error.to_string()))?;
 
-    record
-        .into_raw_parts()
-        .map(|(header, body)| {
-            let mut bytes = header.to_string().into_bytes();
-            bytes.extend_from_slice(&body.0);
-            bytes
-        })
-        .map_err(|error| VnetError::WarcAssembly(error.to_string()))
+    let record = record
+        .into_raw_parts();
+    let mut bytes = record.0.to_string().into_bytes();
+    bytes.extend_from_slice(&record.1);
+
+    Ok(bytes)
+
+    
 }
 
 #[cfg(test)]

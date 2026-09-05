@@ -2,5 +2,44 @@
 name = "vgate"
 version = "0.1.0"
 edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
+
+[[bin]]
+name = "vgate"
+path = "src/main.rs"
 
 [dependencies]
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["json"] }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+base64 = "0.22"
+blake3 = "1"
+clap = { version = "4", features = ["derive", "env"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = [
+    "sqlite",
+    "runtime-tokio",
+    "macros",
+    "migrate",
+] }
+subtle = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "fs"] }
+toml = "0.8"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["timeout", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Path is relative to this crate's location. Vact's own Cargo.toml resolves
+# `valle-core` the same way from one directory over (`vact/../valle-lean/...`),
+# so this assumes vgate lives as a sibling of vact and valle-lean:
+#   workspace-root/{vact, vgate, valle-lean, vworker}
+# Adjust the path if vgate ends up somewhere else in the tree.
+valle_core = { package = "core", path = "../core" }
+
+[dev-dependencies]
+tempfile = "3"
