@@ -14,6 +14,15 @@ use crate::{
 /// creates it is also responsible for executing it.
 pub type CompiledVactComponent = dyn Any + Send + Sync;
 
+/// One verified invocation input paired with the contract the scheduler
+/// authorized for it. Keeping these together prevents a runtime from having
+/// to infer a contract from descriptor ordering.
+#[derive(Debug, Clone)]
+pub struct ComponentInput {
+    pub contract: ContractId,
+    pub artifact: VerifiedArtifact,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentOutput {
     pub contract: ContractId,
@@ -34,6 +43,7 @@ pub trait VactRuntime: Send + Sync {
         &self,
         descriptor: &ComponentDescriptor,
         component: &VerifiedArtifact,
+        wit_contract: &VerifiedArtifact,
     ) -> anyhow::Result<Arc<CompiledVactComponent>>;
 
     /// `limits` are the effective limits already computed by
@@ -45,7 +55,8 @@ pub trait VactRuntime: Send + Sync {
     async fn execute(
         &self,
         component: Arc<CompiledVactComponent>,
-        inputs: &[VerifiedArtifact],
+        binding_id: &str,
+        inputs: &[ComponentInput],
         descriptor: &ComponentDescriptor,
         limits: &InvocationLimits,
         execution: &ExecutionContext,

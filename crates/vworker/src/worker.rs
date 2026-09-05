@@ -16,7 +16,7 @@ use valle_core::{
     jobs::{InvocationLimits, Job},
     plans::{ComponentBinding, TramPlan},
     policy::ExecutionAuthorizer,
-    runtime::{ComponentOutput, VactRuntime},
+    runtime::{ComponentInput, ComponentOutput, VactRuntime},
     transport::{Delivery, FailureDisposition, ResultPublisher, WorkSource},
 };
 
@@ -309,6 +309,13 @@ impl Worker {
             .authorize_descriptor(&descriptor)
             .map_err(|error| WorkerError::Unauthorized(error.to_string()))?;
 
+        let wit_contract = self
+            .artifacts
+            .resolve(&descriptor.wit_contract)
+            .await
+            .map_err(|error| WorkerError::Artifact(error.to_string()))?;
+        self.record_object_read(job, &descriptor.wit_contract).await?;
+
         let component = self
             .artifacts
             .resolve(&descriptor.artifact)
@@ -330,24 +337,31 @@ impl Worker {
                 .await
                 .map_err(|error| WorkerError::Artifact(error.to_string()))?;
             self.record_object_read(job, &input.object).await?;
-            inputs.push(artifact);
+            inputs.push(ComponentInput {
+                contract: input.contract.clone(),
+                artifact,
+            });
         }
 
-        let digest = component.digest().hex();
+        let cache_key = format!(
+            "{}:{}",
+            component.digest().hex(),
+            wit_contract.digest().hex()
+        );
         // Serialize cache misses so concurrent deliveries of the same new
         // component cannot trigger a compilation stampede.
         let (compiled, cache_hit) = {
             let mut components = self.components.lock().await;
-            if let Some(compiled) = components.get(digest) {
+            if let Some(compiled) = components.get(&cache_key) {
                 (compiled, true)
             } else {
                 let compiled = self
                     .engine
-                    .compile(&descriptor, &component)
+                    .compile(&descriptor, &component, &wit_contract)
                     .await
                     .map_err(|error| WorkerError::Compilation(error.to_string()))?;
                 components.insert(
-                    digest.to_owned(),
+                    cache_key,
                     component.size_bytes(),
                     Arc::clone(&compiled),
                 );
@@ -379,7 +393,14 @@ impl Worker {
         .await?;
         let outputs = match self
             .engine
-            .execute(compiled, &inputs, &descriptor, &limits, &job.execution)
+            .execute(
+                compiled,
+                &job.binding_id,
+                &inputs,
+                &descriptor,
+                &limits,
+                &job.execution,
+            )
             .await
         {
             Ok(outputs) => outputs,

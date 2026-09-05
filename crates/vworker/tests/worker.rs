@@ -13,7 +13,7 @@ use tokio::sync::Mutex;
 use valle_core::{
     artifacts::{ArtifactResolver, VerifiedArtifact}, audit::{AuditEvent, AuditEventKind, AuditFailurePolicy, AuditSink, WorkerIdentity}, components::{
         AbiVersion, ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId, HostCapability, WIT_CONTRACT_MEDIA_TYPE,
-    }, context::ExecutionContext, jobs::{InvocationLimits, Job, TypedObjectRef}, objects::{ContentDigest, DigestAlgorithm, ObjectRef, SignedObjectRef}, plans::{ComponentBinding, TramPlan}, policy::ExecutionAuthorizer, runtime::{CompiledVactComponent, ComponentFailure, ComponentOutput, VactRuntime}, transport::{Delivery, FailureDisposition, ResultPublisher, WorkSource},
+    }, context::ExecutionContext, jobs::{InvocationLimits, Job, TypedObjectRef}, objects::{ContentDigest, ObjectRef, SignedObjectRef}, plans::{ComponentBinding, TramPlan}, runtime::{CompiledVactComponent, ComponentFailure, ComponentInput, ComponentOutput, VactRuntime}, transport::{Delivery, FailureDisposition, ResultPublisher, WorkSource},
 };
 use vworker::{PinnedPlanAuthorizer, Worker, WorkerConfig};
 
@@ -105,6 +105,7 @@ impl VactRuntime for Engine {
         &self,
         _descriptor: &ComponentDescriptor,
         _component: &VerifiedArtifact,
+        _wit_contract: &VerifiedArtifact,
     ) -> anyhow::Result<Arc<CompiledVactComponent>> {
         Ok(Arc::new(Compiled))
     }
@@ -112,7 +113,8 @@ impl VactRuntime for Engine {
     async fn execute(
         &self,
         _component: Arc<CompiledVactComponent>,
-        _inputs: &[VerifiedArtifact],
+        _binding_id: &str,
+        _inputs: &[ComponentInput],
         _descriptor: &ComponentDescriptor,
         _limits: &InvocationLimits,
         _execution: &ExecutionContext,
@@ -122,22 +124,6 @@ impl VactRuntime for Engine {
             bytes: Bytes::from_static(br#"[{"cik":"123","name":"Acme"}]"#),
             emitted_records: 1,
         }])
-    }
-}
-
-struct Allow;
-
-#[async_trait]
-impl ExecutionAuthorizer for Allow {
-    async fn authorize_job(&self, _job: &Job) -> anyhow::Result<()> {
-        Ok(())
-    }
-    async fn authorize_binding(
-        &self,
-        _job: &Job,
-        _binding: &ComponentBinding,
-    ) -> anyhow::Result<()> {
-        Ok(())
     }
 }
 

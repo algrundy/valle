@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use core::{
     audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan}, components::{
         AbiVersion, ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId, HostCapability, WIT_CONTRACT_MEDIA_TYPE,
-    }, context::ExecutionContext, jobs::{InvocationLimits, Job, TypedObjectRef}, objects::{ContentDigest, DigestAlgorithm, ObjectRef, SignedObjectRef}, plans::{
+    }, context::ExecutionContext, jobs::{InvocationLimits, Job, TypedObjectRef}, objects::{ContentDigest, ObjectRef, SignedObjectRef}, plans::{
         ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TramPlan,
         TransportPlan, WorkerPlan,
     }, transport::WorkEnvelope,

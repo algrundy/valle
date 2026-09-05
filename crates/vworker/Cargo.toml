@@ -13,6 +13,7 @@ bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 object_store = { version = "0.14", features = ["aws"] }
 valle_core = { package = "core", path = "../core" }
+vact-host-bindings = { path = "../../../vact/crates/vact-host-bindings" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

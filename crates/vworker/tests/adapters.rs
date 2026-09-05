@@ -12,7 +12,7 @@ use valle_core::{
     artifacts::{ArtifactResolver, ArtifactStore},
     components::HostCapability,
     objects::{ContentDigest, ObjectRef, SignedObjectRef},
-    releases::descriptor_signature_payload,
+    releases::{COMPONENT_DESCRIPTOR_SCHEMA_VERSION, descriptor_signature_payload},
 };
 use vworker::adapters::{
     CachedArtifactResolver, DataClients, DescriptorKeyring, MinioArtifactStore, MinioObjectStores,
@@ -181,7 +181,7 @@ async fn signed_descriptor_requires_a_trusted_valid_ed25519_signature() -> anyho
     )?;
     let mut signed = SignedObjectRef {
         payload_kind: "component_descriptor".into(),
-        schema_version: 1,
+        schema_version: COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
         object,
         signing_key_id: "release".into(),
         signature: vec![1],
