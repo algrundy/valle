@@ -1,0 +1,48 @@
+# Copy to vgate.toml (or point --config / VGATE_CONFIG at a copy elsewhere)
+# and fill in real values. Nothing in this file format is meant to hold a
+# raw secret: publisher tokens are stored hashed, and signing keys are
+# public keys only. It's safe to commit a filled-in copy of this file to
+# git if that's convenient for you — just don't put a raw bearer token or
+# a signing *secret* key in it.
+
+[server]
+# Local dev default. For anything real, either:
+#   (a) bind a public interface here and set tls_cert/tls_key below, or
+#   (b) put a TLS-terminating reverse proxy (Caddy is the least-effort
+#       option — automatic Let's Encrypt renewal, near-zero config) in
+#       front, bind here to 127.0.0.1, and set allow_http = true.
+# (b) is the one to reach for first if you don't already have a reason to
+# want vgate holding the TLS cert itself.
+bind = "127.0.0.1:8443"
+allow_http = true
+
+# Required unless allow_http = true on a loopback bind.
+# tls_cert = "/etc/vgate/certs/fullchain.pem"
+# tls_key  = "/etc/vgate/certs/privkey.pem"
+
+# SQLite file. Created automatically on first run (directory must exist).
+database_url = "sqlite://./vgate.db"
+
+max_body_bytes = 1048576      # 1 MiB — descriptors are small JSON, not the wasm itself
+request_timeout_seconds = 10
+
+# One entry per caller allowed to publish (vactl running locally, sact as
+# a service, a CI job, ...). Generate the hash with:
+#   vgate hash-token '<the actual token you are handing to that caller>'
+[[publishers]]
+id = "vact-cli-dev"
+token_blake3 = "caa90422612ccc32f523ed9dad3a90ab9d066e0db0980d35b904b4721de673cf"
+
+# [[publishers]]
+# id = "sact-service"
+# token_blake3 = "..."
+
+# One entry per Ed25519 keypair `vactl`/`sact` sign releases with.
+# Generate a pair with `vgate keygen --key-id development`; the secret half
+# goes to the publisher's VACT_SIGNING_SECRET_KEY, the public half goes
+# here. A release signed by a key_id not listed here is rejected outright
+# — this is the actual supply-chain control, independent of the bearer
+# token above.
+[[trusted_signing_keys]]
+key_id = "development"
+public_key_base64 = "KHQMFxAAwM+8HV1NnyjK8KtPX4D2iZOqj4Mo8yxI+sY="

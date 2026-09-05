@@ -103,12 +103,23 @@ pub enum HostCapability {
     MonotonicClock,
 }
 
+
+pub const WIT_CONTRACT_MEDIA_TYPE: &str = "application/wit";
+
+// Keep your existing ID types and HostCapability definitions.
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentDescriptor {
     pub component_id: ComponentId,
     pub version: ComponentVersion,
     pub abi: AbiVersion,
+
+    /// Exact content-addressed WIT package used to build the component.
+    pub wit_contract: ObjectRef,
+
+    /// Exact content-addressed WebAssembly component.
     pub artifact: ObjectRef,
+
     pub accepts: BTreeSet<ContractId>,
     pub emits: BTreeSet<ContractId>,
     pub required_capabilities: BTreeSet<HostCapability>,
@@ -118,17 +129,43 @@ pub struct ComponentDescriptor {
 impl ComponentDescriptor {
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
+            self.wit_contract.media_type() == WIT_CONTRACT_MEDIA_TYPE,
+            "component WIT contract must use {WIT_CONTRACT_MEDIA_TYPE}"
+        );
+
+        anyhow::ensure!(
+            self.wit_contract.size_bytes() > 0,
+            "component WIT contract is empty"
+        );
+
+        anyhow::ensure!(
             matches!(
                 self.artifact.media_type(),
                 "application/wasm" | "application/wasm+component"
             ),
             "component artifact must use a WASM media type"
         );
-        anyhow::ensure!(!self.accepts.is_empty(), "component accepts no contracts");
-        anyhow::ensure!(!self.emits.is_empty(), "component emits no contracts");
+
+        anyhow::ensure!(
+            self.artifact.size_bytes() > 0,
+            "component artifact is empty"
+        );
+
+        anyhow::ensure!(
+            !self.accepts.is_empty(),
+            "component accepts no contracts"
+        );
+
+        anyhow::ensure!(
+            !self.emits.is_empty(),
+            "component emits no contracts"
+        );
+
         if let Some(limits) = &self.default_limits {
             limits.validate()?;
         }
+
         Ok(())
     }
 }
+

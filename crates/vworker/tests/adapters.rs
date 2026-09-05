@@ -12,10 +12,11 @@ use valle_core::{
     artifacts::{ArtifactResolver, ArtifactStore},
     components::HostCapability,
     objects::{ContentDigest, ObjectRef, SignedObjectRef},
+    releases::{COMPONENT_DESCRIPTOR_SCHEMA_VERSION, descriptor_signature_payload},
 };
 use vworker::adapters::{
     CachedArtifactResolver, DataClients, DescriptorKeyring, MinioArtifactStore, MinioObjectStores,
-    VactAbi, WasmtimeVactEngine, descriptor_signature_payload,
+    WasmtimeVactEngine,
 };
 
 static CACHE_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -126,13 +127,8 @@ async fn minio_store_rejects_size_mismatch_before_returning_bytes() -> anyhow::R
 }
 
 #[test]
-fn wasmtime_engine_keeps_demo_and_production_abis_distinct() -> anyhow::Result<()> {
-    let demo = WasmtimeVactEngine::new(VactAbi::DemoV0_1)?;
-    let production = WasmtimeVactEngine::new(VactAbi::ComponentV1)?;
-
-    assert_eq!(demo.abi(), VactAbi::DemoV0_1);
-    assert_eq!(production.abi(), VactAbi::ComponentV1);
-    assert_ne!(demo.abi(), production.abi());
+fn wasmtime_engine_has_one_production_vact_abi() -> anyhow::Result<()> {
+    let _engine = WasmtimeVactEngine::new()?;
     Ok(())
 }
 
@@ -185,7 +181,7 @@ async fn signed_descriptor_requires_a_trusted_valid_ed25519_signature() -> anyho
     )?;
     let mut signed = SignedObjectRef {
         payload_kind: "component_descriptor".into(),
-        schema_version: 1,
+        schema_version: COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
         object,
         signing_key_id: "release".into(),
         signature: vec![1],

@@ -1,0 +1,114 @@
+system fetch-10k-filings {
+    version: 1.0.0
+    uses: virgil:sec-edgar-target@1.0.0
+    role: target
+
+    on: [
+        tracked-company.changed,
+        refresh-10k.requested
+    ]
+
+    match: {
+        all: [tracked-company]
+        none: [fetch-disabled]
+    }
+
+    reads: [tracked-company, refresh-10k]
+    writes: [sec-filing, fetch-status]
+    run-on: network
+
+    bind: {
+        targets: tracked-company
+        documents: sec-filing
+    }
+
+    with: {
+        forms: [10-K, 10-K/A]
+        domains: [sec.gov]
+    }
+}
+
+system extract-10k {
+    version: 1.0.0
+    uses: virgil:sec-filing-extractor@1.0.0
+    role: extractor
+
+    on: [sec-filing.changed]
+
+    match: {
+        all: [sec-filing]
+    }
+
+    reads: [sec-filing]
+    writes: [financial-candidate, filing-search-document]
+    run-on: documents
+
+    bind: {
+        documents: sec-filing
+        candidates: financial-candidate
+        searchable-text: filing-search-document
+    }
+}
+
+system compile-annual-revenue {
+    version: 1.0.0
+    uses: virgil:fact-compiler@1.0.0
+    role: fact-compiler
+
+    on: [financial-candidate.changed]
+
+    match: {
+        all: [financial-candidate]
+    }
+
+    reads: [financial-candidate]
+    writes: [annual-revenue@1.0.0]
+    run-on: facts
+
+    bind: {
+        candidates: financial-candidate
+        facts: annual-revenue@1.0.0
+    }
+
+    rules: {
+        accept-when: candidate.concept == "us-gaap:Revenues"
+        identity: [candidate.company-cik, candidate.fiscal-year]
+        amount-usd: candidate.value
+        filing-accession: candidate.evidence.accession
+    }
+}
+
+system index-10k {
+    version: 1.0.0
+    uses: virgil:tantivy-indexer@1.0.0
+    role: indexer
+
+    on: [filing-search-document.changed]
+
+    match: {
+        all: [filing-search-document]
+    }
+
+    reads: [filing-search-document]
+    writes: [filings-search-index]
+    run-on: search
+
+    bind: {
+        documents: filing-search-document
+        index: filings-search-index
+    }
+}
+
+world sec-research {
+    version: 1.0.0
+    scope: tenant
+
+    facts: [annual-revenue@1.0.0]
+
+    systems: [
+        fetch-10k-filings@1.0.0,
+        extract-10k@1.0.0,
+        compile-annual-revenue@1.0.0,
+        index-10k@1.0.0
+    ]
+}

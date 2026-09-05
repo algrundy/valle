@@ -10,12 +10,15 @@ use std::{
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex;
 use valle_core::{
     artifacts::{ArtifactResolver, ArtifactStore, VerifiedArtifact},
     objects::{ContentDigest, DigestAlgorithm, ObjectRef, SignedObjectRef},
+    releases::{
+        COMPONENT_DESCRIPTOR_PAYLOAD_KIND, COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
+        descriptor_signature_payload,
+    },
 };
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -54,6 +57,14 @@ impl DescriptorKeyring {
 
     pub fn verify(&self, reference: &SignedObjectRef) -> anyhow::Result<()> {
         reference.validate()?;
+        anyhow::ensure!(
+            reference.payload_kind == COMPONENT_DESCRIPTOR_PAYLOAD_KIND,
+            "signed object is not a component descriptor"
+        );
+        anyhow::ensure!(
+            reference.schema_version == COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
+            "unsupported component descriptor schema version"
+        );
         let key = self.keys.get(&reference.signing_key_id).ok_or_else(|| {
             anyhow::anyhow!(
                 "descriptor signing key `{}` is not trusted",
@@ -64,26 +75,6 @@ impl DescriptorKeyring {
         key.verify(&descriptor_signature_payload(reference)?, &signature)?;
         Ok(())
     }
-}
-
-/// Canonical bytes signed for a descriptor reference. The signature binds the
-/// payload kind, schema, immutable object identity, and digest—not a mutable
-/// object-store URL.
-pub fn descriptor_signature_payload(reference: &SignedObjectRef) -> anyhow::Result<Vec<u8>> {
-    #[derive(Serialize)]
-    struct Payload<'a> {
-        payload_kind: &'a str,
-        schema_version: u32,
-        object: &'a ObjectRef,
-        signing_key_id: &'a str,
-    }
-
-    Ok(serde_json::to_vec(&Payload {
-        payload_kind: &reference.payload_kind,
-        schema_version: reference.schema_version,
-        object: &reference.object,
-        signing_key_id: &reference.signing_key_id,
-    })?)
 }
 
 /// Content-addressed, size-bounded disk cache. A cached file is verified once

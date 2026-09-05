@@ -1,9 +1,6 @@
-pub mod component_plans;
-pub mod deploy;
-mod jobs;
-mod manifests;
-pub mod outbox;
+mod manifest;
+pub mod pgpieces;
+
 pub mod postgres;
-mod releases;
-mod sql;
-mod submissions;
+
+mod queries;

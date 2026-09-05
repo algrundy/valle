@@ -11,7 +11,7 @@ use crate::{
     adapters::{
         CachedArtifactResolver, DataClients, DescriptorKeyring, MinioArtifactStore,
         MinioConnection, MinioObjectStores, NatsResultPublisher, NatsWorkSource, SnoopAuditAdapter,
-        VactAbi, WasmtimeVactEngine,
+        WasmtimeVactEngine,
     },
 };
 
@@ -94,12 +94,7 @@ pub async fn assemble_worker(
     let audit = Arc::new(SnoopAuditAdapter::new(jetstream, audit_subject)?);
 
     let data = Arc::new(DataClients::from_environment(&plan).await?);
-    let abi = match optional("VWORKER_VACT_ABI", "component_v1").as_str() {
-        "component_v1" => VactAbi::ComponentV1,
-        "demo_v0_1" => VactAbi::DemoV0_1,
-        value => anyhow::bail!("unsupported VWORKER_VACT_ABI `{value}`"),
-    };
-    let engine = Arc::new(WasmtimeVactEngine::new(abi)?.with_data_clients(data));
+    let engine = Arc::new(WasmtimeVactEngine::new()?.with_data_clients(data));
 
     let worker_identity = Arc::new(WorkerIdentity {
         system_id: plan.system_id.clone(),

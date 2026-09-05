@@ -5,7 +5,8 @@ use tokio::sync::watch;
 use valled::{
     daemon::{VDaemon, config::VDaemonConfig},
     data::pgsql::postgres::PostgresRepository,
-    deploy::{deploy_config::DeploymentConfig, deployer::Deployer},
+    deploy::actuate::Deployer,
+    proto::deploy::DeploymentConfig,
     transport::{dispatch::OutboxRelay, ingress::IngressPolicy},
 };
 

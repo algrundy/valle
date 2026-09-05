@@ -8,6 +8,7 @@ use crate::{
         ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId,
         HostCapability,
     },
+    ecs::{ComponentQuery, SystemAccess},
     jobs::InvocationLimits,
     objects::validate_token,
 };
@@ -20,6 +21,11 @@ pub struct TramPlan {
     pub tram_id: String,
 
     pub bindings: Vec<ComponentBinding>,
+
+    /// ECS v3 system query/access contracts hosted by this runner. Empty for
+    /// legacy component-invocation plans.
+    #[serde(default)]
+    pub ecs_systems: Vec<EcsSystemPlan>,
 
     pub transport: TransportPlan,
     pub security: SecurityPlan,
@@ -46,6 +52,14 @@ impl TramPlan {
                 binding.id
             );
         }
+        for system in &self.ecs_systems {
+            system.validate()?;
+            anyhow::ensure!(
+                seen.contains(system.binding_id.as_str()),
+                "ECS system references an unknown runner binding `{}`",
+                system.binding_id
+            );
+        }
 
         self.audit.validate()?;
         self.worker.validate()
@@ -61,6 +75,26 @@ impl TramPlan {
             .ok_or_else(|| anyhow::anyhow!("unknown component binding id `{binding_id}`"))
     }
 }
+
+/// ECS contract attached to a compatibility runner binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EcsSystemPlan {
+    pub binding_id: String,
+    pub query: ComponentQuery,
+    pub access: SystemAccess,
+}
+
+impl EcsSystemPlan {
+    fn validate(&self) -> anyhow::Result<()> {
+        validate_token("ECS system binding id", &self.binding_id)?;
+        self.query.validate()?;
+        self.access.validate_for(&self.query)
+    }
+}
+
+/// Preferred v3 name. `TramPlan` remains the serialized v2 name during the
+/// rolling migration; domain trams live in `crate::ecs` and are never runners.
+pub type SystemRunnerPlan = TramPlan;
 
 /// What one component may be invoked as within a `TramPlan`,
 /// what it may exchange, and the resource ceiling it may consume.

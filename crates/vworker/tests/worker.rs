@@ -11,21 +11,16 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use tokio::sync::Mutex;
 use valle_core::{
-    artifacts::{ArtifactResolver, VerifiedArtifact},
-    audit::{AuditEvent, AuditEventKind, AuditFailurePolicy, AuditSink, WorkerIdentity},
-    components::{
-        AbiVersion, ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId,
-        HostCapability,
-    },
-    context::ExecutionContext,
-    jobs::{InvocationLimits, Job, TypedObjectRef},
-    objects::{ContentDigest, ObjectRef, SignedObjectRef},
-    plans::{ComponentBinding, TramPlan},
-    policy::ExecutionAuthorizer,
-    runtime::{ComponentEngine, ComponentFailure, ComponentOutput, RuntimeComponent},
-    transport::{Delivery, FailureDisposition, ResultPublisher, WorkSource},
+    artifacts::{ArtifactResolver, VerifiedArtifact}, audit::{AuditEvent, AuditEventKind, AuditFailurePolicy, AuditSink, WorkerIdentity}, components::{
+        AbiVersion, ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId, HostCapability, WIT_CONTRACT_MEDIA_TYPE,
+    }, context::ExecutionContext, jobs::{InvocationLimits, Job, TypedObjectRef}, objects::{ContentDigest, ObjectRef, SignedObjectRef}, plans::{ComponentBinding, TramPlan}, runtime::{CompiledVactComponent, ComponentFailure, ComponentInput, ComponentOutput, VactRuntime}, transport::{Delivery, FailureDisposition, ResultPublisher, WorkSource},
 };
-use vworker::{Worker, WorkerConfig};
+use vworker::{PinnedPlanAuthorizer, Worker, WorkerConfig};
+
+use valle_core::releases::{
+    COMPONENT_DESCRIPTOR_PAYLOAD_KIND,
+    COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
+};
 
 struct NoWork;
 
@@ -105,19 +100,21 @@ struct Compiled;
 struct Engine;
 
 #[async_trait]
-impl ComponentEngine for Engine {
+impl VactRuntime for Engine {
     async fn compile(
         &self,
         _descriptor: &ComponentDescriptor,
         _component: &VerifiedArtifact,
-    ) -> anyhow::Result<Arc<RuntimeComponent>> {
+        _wit_contract: &VerifiedArtifact,
+    ) -> anyhow::Result<Arc<CompiledVactComponent>> {
         Ok(Arc::new(Compiled))
     }
 
     async fn execute(
         &self,
-        _component: Arc<RuntimeComponent>,
-        _inputs: &[VerifiedArtifact],
+        _component: Arc<CompiledVactComponent>,
+        _binding_id: &str,
+        _inputs: &[ComponentInput],
         _descriptor: &ComponentDescriptor,
         _limits: &InvocationLimits,
         _execution: &ExecutionContext,
@@ -127,22 +124,6 @@ impl ComponentEngine for Engine {
             bytes: Bytes::from_static(br#"[{"cik":"123","name":"Acme"}]"#),
             emitted_records: 1,
         }])
-    }
-}
-
-struct Allow;
-
-#[async_trait]
-impl ExecutionAuthorizer for Allow {
-    async fn authorize_job(&self, _job: &Job) -> anyhow::Result<()> {
-        Ok(())
-    }
-    async fn authorize_binding(
-        &self,
-        _job: &Job,
-        _binding: &ComponentBinding,
-    ) -> anyhow::Result<()> {
-        Ok(())
     }
 }
 
@@ -226,6 +207,7 @@ fn tram(bindings: Vec<ComponentBinding>) -> anyhow::Result<Arc<TramPlan>> {
         system_id: "csv-transform".into(),
         tram_id: "extract".into(),
         bindings,
+        ecs_systems: vec![],
         transport: TransportPlan {
             input: InputTransport::Local,
             output: OutputTransport::Stdout,
@@ -248,6 +230,14 @@ fn tram(bindings: Vec<ComponentBinding>) -> anyhow::Result<Arc<TramPlan>> {
 }
 
 fn descriptor() -> anyhow::Result<ComponentDescriptor> {
+    let wit_contract = ObjectRef::immutable(
+        "primary",
+        "virgil-components",
+        "contracts/blake3/ab/abcdef1234567890.wit",
+        ContentDigest::blake3("a".repeat(64))?,
+        2048,
+        WIT_CONTRACT_MEDIA_TYPE,
+    )?;
     Ok(ComponentDescriptor {
         component_id: ComponentId::declared("valle.csv-to-json")?,
         version: ComponentVersion::declared("0.1.0")?,
@@ -257,13 +247,14 @@ fn descriptor() -> anyhow::Result<ComponentDescriptor> {
         emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
         required_capabilities: BTreeSet::new(),
         default_limits: None,
+        wit_contract,
     })
 }
 
 fn descriptor_ref(object: ObjectRef) -> SignedObjectRef {
     SignedObjectRef {
-        payload_kind: "component_descriptor".into(),
-        schema_version: 1,
+        payload_kind: COMPONENT_DESCRIPTOR_PAYLOAD_KIND.to_owned(),
+        schema_version: COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
         object,
         signing_key_id: "development".into(),
         signature: vec![1],
@@ -286,20 +277,21 @@ fn job(binding_id: &str, descriptor_object: ObjectRef) -> anyhow::Result<Job> {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn worker(
     tram_plan: Arc<TramPlan>,
     artifacts: Arc<Artifacts>,
     publisher: Arc<Publisher>,
     audit: Arc<AuditRecorder>,
 ) -> anyhow::Result<Worker> {
+    let authorizer = Arc::new(PinnedPlanAuthorizer::new(&tram_plan));
+
     Worker::new(
         WorkerConfig::default(),
         tram_plan,
         Arc::new(NoWork),
         artifacts,
         Arc::new(Engine),
-        Arc::new(Allow),
+        authorizer,
         publisher,
         audit,
         identity()?,
@@ -394,17 +386,20 @@ async fn best_effort_audit_failure_does_not_stop_processing() -> anyhow::Result<
     let descriptor = descriptor()?;
     let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &descriptor));
     let publisher = Arc::new(Publisher::default());
+    let tram_plan = tram(vec![binding()?])?;
+    let authorizer = Arc::new(PinnedPlanAuthorizer::new(&tram_plan));
+
     let worker = Worker::new(
         WorkerConfig {
             dead_letter_after_attempt: 3,
             audit_failure_policy: AuditFailurePolicy::BestEffort,
             ..WorkerConfig::default()
         },
-        tram(vec![binding()?])?,
+        tram_plan,
         Arc::new(NoWork),
         artifacts,
         Arc::new(Engine),
-        Arc::new(Allow),
+        authorizer,
         publisher.clone(),
         Arc::new(AuditRecorder {
             events: Mutex::new(Vec::new()),

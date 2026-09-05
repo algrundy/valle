@@ -4,19 +4,21 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use uuid::Uuid;
-use valle_core::{
-    jobs::Job,
-    plans::{InputTransport, TramPlan},
-    transport::WorkEnvelope,
-};
+use valle_core::{plans::InputTransport, releases::ComponentRelease, transport::WorkEnvelope};
 
 use crate::{
     data::pgsql::postgres::PostgresRepository,
     proto::{
-        domain::{ComponentRelease, DispatchJob, ScheduleRequest},
+        domain::{DispatchJob, ScheduleRequest},
         error::ControlPlaneError,
     },
-    service::aux::{validate_release, validate_subject_segment},
+    service::aux::{build_authorized_job, validate_subject_segment},
+};
+
+use valle_core::releases::{
+
+    COMPONENT_DESCRIPTOR_PAYLOAD_KIND,
+    COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
 };
 
 pub struct ControlPlane {
@@ -32,7 +34,9 @@ impl ControlPlane {
         &self,
         release: &ComponentRelease,
     ) -> Result<(), ControlPlaneError> {
-        validate_release(release)?;
+        release
+            .validate()
+            .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
         self.repository.register_release(release).await
     }
 
@@ -51,16 +55,16 @@ impl ControlPlane {
         &self,
         request: ScheduleRequest,
     ) -> Result<DispatchJob, ControlPlaneError> {
+        validate_subject_segment("world", &request.world_id)?;
         validate_subject_segment("system", &request.system_id)?;
-        validate_subject_segment("component", &request.component_id)?;
 
         let component_plan = self
             .repository
-            .resolve_active_component_plan(&request.system_id, &request.component_id)
+            .resolve_active_system_plan(&request.world_id, &request.system_id)
             .await?;
 
         let binding = component_plan
-            .binding(&request.component_id)
+            .binding(&request.system_id)
             .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
 
         let release = self
@@ -98,67 +102,15 @@ impl ControlPlane {
     }
 }
 
-/// The pure scheduling decision, isolated from Postgres I/O so it can be
-/// exercised directly: given the trusted active component runtime plan and a resolved
-/// release, this is the only place a `Job` gets built. `ScheduleRequest`
-/// carries no capability or limit fields at all, so nothing here can read
-/// authority from the caller — it comes entirely from `component_plan`.
-fn build_authorized_job(
-    component_plan: &TramPlan,
-    request: &ScheduleRequest,
-    dispatch_id: Uuid,
-    release: &ComponentRelease,
-) -> Result<Job, ControlPlaneError> {
-    let binding = component_plan
-        .binding(&request.component_id)
-        .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
-
-    if release.component_id != release.descriptor.component_id.as_str()
-        || release.version != release.descriptor.version.as_str()
-    {
-        return Err(ControlPlaneError::Invalid(
-            "release identity does not match its component descriptor".to_owned(),
-        ));
-    }
-
-    // Defense in depth: the worker is the authoritative enforcer of this
-    // same check at invoke time, against its own pinned plan.
-    binding
-        .authorize_descriptor(&release.descriptor)
-        .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
-
-    let job = Job {
-        schema_version: 2,
-        id: dispatch_id.to_string(),
-        idempotency_key: request.idempotency_key.clone(),
-        execution: request.execution.clone(),
-        binding_id: binding.id.clone(),
-        descriptor_ref: release.descriptor_ref.clone(),
-        inputs: request.inputs.clone(),
-        attempt: 0,
-    };
-
-    job.validate()
-        .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
-
-    Ok(job)
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
     use valle_core::{
-        audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
-        components::{
-            AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId,
-            HostCapability,
-        },
-        context::ExecutionContext,
-        jobs::InvocationLimits,
-        objects::{ContentDigest, ObjectRef, SignedObjectRef},
-        plans::{
-            ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan,
+        audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan}, components::{
+            AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId, HostCapability, WIT_CONTRACT_MEDIA_TYPE,
+        }, context::ExecutionContext, jobs::InvocationLimits, objects::{ContentDigest, DigestAlgorithm, ObjectRef, SignedObjectRef}, plans::{
+            ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TramPlan,
             TransportPlan, WorkerPlan,
         },
     };
@@ -167,22 +119,30 @@ mod tests {
 
     fn descriptor_ref() -> anyhow::Result<SignedObjectRef> {
         Ok(SignedObjectRef {
-            payload_kind: "component_descriptor".into(),
-            schema_version: 1,
-            object: ObjectRef::immutable(
-                "local",
-                "dev",
-                "descriptors/csv-to-json-0.1.0.json",
-                ContentDigest::blake3("a".repeat(64))?,
-                16,
-                "application/json",
-            )?,
-            signing_key_id: "development".into(),
-            signature: vec![1],
-        })
+    payload_kind: COMPONENT_DESCRIPTOR_PAYLOAD_KIND.to_owned(),
+    schema_version: COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
+    object: ObjectRef::immutable(
+        "local",
+        "dev",
+        "descriptors/csv-to-json-0.1.0.json",
+        ContentDigest::blake3("a".repeat(64))?,
+        16,
+        "application/json",
+    )?,
+    signing_key_id: "development".into(),
+    signature: vec![1],
+},)
     }
 
     fn release(capabilities: BTreeSet<HostCapability>) -> anyhow::Result<ComponentRelease> {
+        let wit_contract = ObjectRef::immutable(
+            "primary",
+            "virgil-components",
+            "contracts/blake3/ab/abcdef1234567890.wit",
+            ContentDigest::blake3("a".repeat(64))?,
+            2048,
+            WIT_CONTRACT_MEDIA_TYPE,
+        )?;
         Ok(ComponentRelease {
             component_id: "valle.csv-to-json".into(),
             version: "0.1.0".into(),
@@ -203,6 +163,7 @@ mod tests {
                 emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
                 required_capabilities: capabilities,
                 default_limits: None,
+                wit_contract,
             },
         })
     }
@@ -229,6 +190,7 @@ mod tests {
                     maximum_output_bytes: 1024 * 1024,
                 },
             }],
+            ecs_systems: vec![],
             transport: TransportPlan {
                 input: InputTransport::Local,
                 output: OutputTransport::Stdout,
@@ -253,8 +215,8 @@ mod tests {
     fn request() -> anyhow::Result<ScheduleRequest> {
         Ok(ScheduleRequest {
             execution: ExecutionContext::public("execution-1", "trace-1"),
-            system_id: "csv-transform".into(),
-            component_id: "valle.csv-to-json".into(),
+            world_id: "csv-transform".into(),
+            system_id: "valle.csv-to-json".into(),
             inputs: vec![],
             idempotency_key: "csv-test-1".into(),
         })
@@ -267,8 +229,8 @@ mod tests {
         // field again, since nothing here reads one.
         let _ = ScheduleRequest {
             execution: ExecutionContext::public("e", "t"),
+            world_id: "w".into(),
             system_id: "s".into(),
-            component_id: "c".into(),
             inputs: vec![],
             idempotency_key: "i".into(),
         };
@@ -301,7 +263,7 @@ mod tests {
     fn scheduling_against_an_unknown_binding_is_rejected() -> anyhow::Result<()> {
         let plan = component_plan()?;
         let mut request = request()?;
-        request.component_id = "does-not-exist".into();
+        request.system_id = "does-not-exist".into();
         let release = release(BTreeSet::new())?;
 
         let error = build_authorized_job(&plan, &request, Uuid::nil(), &release)

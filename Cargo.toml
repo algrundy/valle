@@ -1,3 +1,15 @@
 [workspace]
-members = ["crates/*"]
 resolver = "3"
+members = [
+    "crates/core",
+    "crates/valang",
+    "crates/valled",
+    "crates/vapi",
+    "crates/vworker",
+    "crates/snoop",
+    "crates/vgate",
+    "crates/vnet",
+    "crates/vproxy",
+    "crates/vwriter",
+]
+

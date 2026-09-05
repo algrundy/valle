@@ -12,8 +12,8 @@ use crate::{
         config::VDaemonConfig,
     },
     data::pgsql::postgres::PostgresRepository,
-    deploy::deployer::Deployer,
-    proto::domain::VirlangSubmission,
+    deploy::actuate::Deployer,
+    proto::domain::ValangSubmission,
 };
 
 pub struct VDaemon {
@@ -95,7 +95,7 @@ impl VDaemon {
         }
     }
 
-    async fn compile_submission(&self, submission: VirlangSubmission) -> anyhow::Result<()> {
+    async fn compile_submission(&self, submission: ValangSubmission) -> anyhow::Result<()> {
         let actual_digest = blake3::hash(submission.source.as_bytes())
             .to_hex()
             .to_string();
@@ -108,8 +108,9 @@ impl VDaemon {
                 .await?;
             return Ok(());
         }
+
         let profile = match submission.profile.as_str() {
-            "valle" => LanguageProfile::valle,
+            "valle" => LanguageProfile::Valle,
             "felix" => LanguageProfile::Felix,
             value => {
                 self.repository
@@ -118,6 +119,7 @@ impl VDaemon {
                 return Ok(());
             }
         };
+
         let options = match submission.author_plane.as_str() {
             "system" => CompileOptions::system(profile),
             "workspace" => CompileOptions::workspace(profile),
@@ -128,6 +130,7 @@ impl VDaemon {
                 return Ok(());
             }
         };
+
         match valang::compile(&submission.source, options) {
             Ok(manifest) => {
                 let digest = self

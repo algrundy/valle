@@ -11,3 +11,6 @@ vux/node_modules
 vux/.svelte-kit
 
 **/.DS_Store
+
+# Generated local Vact/vworker demo state, including a development signing key.
+.local-demo/

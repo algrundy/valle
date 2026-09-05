@@ -39,7 +39,7 @@ impl ContentDigest {
         Self::new(DigestAlgorithm::Sha256, hex.into())
     }
 
-    fn new(algorithm: DigestAlgorithm, hex: String) -> anyhow::Result<Self> {
+    pub fn new(algorithm: DigestAlgorithm, hex: String) -> anyhow::Result<Self> {
         let hex = hex.to_ascii_lowercase();
         anyhow::ensure!(
             hex.len() == DIGEST_HEX_LENGTH,

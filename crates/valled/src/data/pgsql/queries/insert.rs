@@ -1,0 +1,69 @@
+pub const INSERT_MANIFEST: &str = r#"
+INSERT INTO system_manifests
+    (digest, source_digest, source_size,
+     manifest_size, manifest, manifest_bytes)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (digest) DO NOTHING
+"#;
+
+pub const INSERT_MANIFEST_SYSTEM: &str = r#"
+INSERT INTO system_manifest_systems (manifest_digest, system_id, ordinal)
+VALUES ($1, $2, $3)
+ON CONFLICT (manifest_digest, system_id) DO NOTHING
+"#;
+
+pub const INSERT_NODE: &str = r#"
+INSERT INTO system_nodes
+    (manifest_digest, node_id, node_kind, system_id, detail)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT DO NOTHING
+"#;
+
+pub const INSERT_EDGE: &str = r#"
+INSERT INTO system_edges (manifest_digest, system_id, contract, producer, consumer)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT DO NOTHING
+"#;
+
+pub const INSERT_RESOURCE_OWNER: &str = r#"
+INSERT INTO system_resource_owners
+    (manifest_digest, system_id, resource, owner_id, owner_kind)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT DO NOTHING
+"#;
+
+pub const INSERT_SYSTEM_DEPLOYMENT: &str = r#"
+INSERT INTO system_deployments
+    (id, manifest_digest, system_id, tenant_id, target_cohort, status)
+-- valled emits an intent; only an external runtime agent may make it active.
+VALUES ($1, $2, $3, $4, 'default', 'planned')
+"#;
+
+pub const INSERT_DEPLOYMENT_WORKER: &str = r#"
+INSERT INTO deployment_workers
+    (deployment_id, manifest_digest, worker_id, worker_kind,
+     minimum_replicas, maximum_replicas, desired_replicas,
+     input_subject, output_subject, plan_bucket, plan_key, plan_digest, status)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+"#;
+
+pub const INSERT_JOB: &str =
+    "INSERT INTO jobs (id,execution_id,system,scope,payload) VALUES ($1,$2,$3,$4,$5)";
+
+pub const INSERT_DISPATCH: &str =
+    "INSERT INTO dispatch_outbox (id,job_id,subject,payload) VALUES ($1,$2,$3,$4)";
+
+pub const UPSERT_ACTIVE_ECS_SYSTEM_PLAN: &str = r#"
+INSERT INTO active_ecs_system_plans (world_id, system_id, plan_digest, plan, activated_at)
+VALUES ($1, $2, $3, $4, now())
+ON CONFLICT (world_id, system_id) DO UPDATE
+SET plan_digest = EXCLUDED.plan_digest, plan = EXCLUDED.plan, activated_at = now()
+"#;
+
+pub const REGISTER_RELEASE: &str = r#"
+INSERT INTO component_releases (component_id, version, abi, release)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (component_id, version) DO UPDATE
+SET release = component_releases.release
+WHERE component_releases.release = EXCLUDED.release
+"#;

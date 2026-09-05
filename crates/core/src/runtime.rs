@@ -10,9 +10,18 @@ use crate::{
     jobs::InvocationLimits,
 };
 
-/// Engine-owned executable state. Core treats it as opaque; the engine that
-/// creates it is also responsible for interpreting it during execution.
-pub type RuntimeComponent = dyn Any + Send + Sync;
+/// Runtime-owned compiled Vact state. Core keeps it opaque; the runtime that
+/// creates it is also responsible for executing it.
+pub type CompiledVactComponent = dyn Any + Send + Sync;
+
+/// One verified invocation input paired with the contract the scheduler
+/// authorized for it. Keeping these together prevents a runtime from having
+/// to infer a contract from descriptor ordering.
+#[derive(Debug, Clone)]
+pub struct ComponentInput {
+    pub contract: ContractId,
+    pub artifact: VerifiedArtifact,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentOutput {
@@ -29,12 +38,13 @@ pub struct ComponentFailure {
 }
 
 #[async_trait]
-pub trait ComponentEngine: Send + Sync {
+pub trait VactRuntime: Send + Sync {
     async fn compile(
         &self,
         descriptor: &ComponentDescriptor,
         component: &VerifiedArtifact,
-    ) -> anyhow::Result<Arc<RuntimeComponent>>;
+        wit_contract: &VerifiedArtifact,
+    ) -> anyhow::Result<Arc<CompiledVactComponent>>;
 
     /// `limits` are the effective limits already computed by
     /// `ComponentBinding::authorize_descriptor` (the binding tightened, or
@@ -44,8 +54,9 @@ pub trait ComponentEngine: Send + Sync {
     /// separate capability parameter is needed here.
     async fn execute(
         &self,
-        component: Arc<RuntimeComponent>,
-        inputs: &[VerifiedArtifact],
+        component: Arc<CompiledVactComponent>,
+        binding_id: &str,
+        inputs: &[ComponentInput],
         descriptor: &ComponentDescriptor,
         limits: &InvocationLimits,
         execution: &ExecutionContext,

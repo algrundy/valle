@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
-use crate::deploy::{deploy_config::DeploymentPlan, names::resource_name};
+use crate::deploy::names::resource_name;
+use crate::proto::deploy::DeploymentPlan;
 
 #[derive(Debug, Clone)]
 pub struct KubernetesConfig {
@@ -15,29 +16,29 @@ pub struct KubernetesConfig {
     pub nats_url: String,
 }
 
-/// Renders one Kubernetes deployment per independently scalable tram.
+/// Renders one Kubernetes deployment per independently scalable system runner.
 pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> Value {
     let deployment_id = deployment.deployment_id.to_string();
     let items = deployment
-        .trams
+        .runners
         .iter()
-        .map(|tram| {
+        .map(|runner| {
             let name = resource_name(&format!(
                 "valle-{}-{}",
-                deployment.system_id, tram.plan.tram_id
+                deployment.world_id, runner.plan.tram_id
             ));
             let labels = json!({
                 "app.kubernetes.io/name": "vworker",
                 "app.kubernetes.io/instance": name,
                 "valle.dev/deployment-id": deployment_id,
-                "valle.dev/system-id": deployment.system_id,
-                "valle.dev/tram-id": tram.plan.tram_id,
+                "valle.dev/world-id": deployment.world_id,
+                "valle.dev/runner-id": runner.plan.tram_id,
             });
             let mut environment = vec![
-                env("VWORKER_PLAN_STORE", tram.object.store_id()),
-                env("VWORKER_PLAN_BUCKET", tram.object.bucket()),
-                env("VWORKER_PLAN_KEY", tram.object.object_key()),
-                env("VWORKER_PLAN_BLAKE3", tram.object.digest().hex()),
+                env("VWORKER_PLAN_STORE", runner.object.store_id()),
+                env("VWORKER_PLAN_BUCKET", runner.object.bucket()),
+                env("VWORKER_PLAN_KEY", runner.object.object_key()),
+                env("VWORKER_PLAN_BLAKE3", runner.object.digest().hex()),
                 env("VWORKER_DEPLOYMENT_ID", &deployment_id),
                 field_env("VWORKER_INSTANCE_ID", "metadata.name"),
                 env("VWORKER_CACHE_ROOT", "/var/cache/valle"),
@@ -56,7 +57,7 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> Value {
                     "descriptor-keys-json",
                 ),
             ];
-            if tram.plan.bindings.iter().any(|binding| {
+            if runner.plan.bindings.iter().any(|binding| {
                 binding
                     .capabilities
                     .contains(&valle_core::components::HostCapability::ReadClickhouse)
@@ -67,7 +68,7 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> Value {
                     "clickhouse-url",
                 ));
             }
-            if tram.plan.bindings.iter().any(|binding| {
+            if runner.plan.bindings.iter().any(|binding| {
                 binding
                     .capabilities
                     .contains(&valle_core::components::HostCapability::ReadPostgres)
@@ -87,12 +88,12 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> Value {
                     "labels": labels,
                     "annotations": {
                         "valle.dev/manifest-digest": deployment.manifest_digest,
-                        "valle.dev/plan-digest": tram.object.digest().hex(),
-                        "valle.dev/maximum-replicas": tram.maximum_replicas.to_string(),
+                        "valle.dev/plan-digest": runner.object.digest().hex(),
+                        "valle.dev/maximum-replicas": runner.maximum_replicas.to_string(),
                     }
                 },
                 "spec": {
-                    "replicas": tram.desired_replicas,
+                    "replicas": runner.desired_replicas,
                     "selector": {"matchLabels": labels},
                     "template": {
                         "metadata": {"labels": labels},

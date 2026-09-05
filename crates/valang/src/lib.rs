@@ -3,6 +3,7 @@
 pub mod compiler;
 pub mod error;
 pub mod manifest;
+pub mod query;
 
 mod parser;
 mod validate;
@@ -10,3 +11,4 @@ mod validate;
 pub use compiler::{AuthorPlane, CompileOptions, LanguageProfile, compile};
 pub use error::{CompileError, SourceLocation};
 pub use manifest::*;
+pub use query::FrontendQueryContract;

@@ -1,21 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use valle_core::{
-    components::ComponentDescriptor, context::ExecutionContext, jobs::TypedObjectRef,
-    objects::SignedObjectRef, transport::WorkEnvelope,
-};
-
-/// An immutable catalog entry created from a Vact release. The descriptor is
-/// embedded for typed resolution while `descriptor_ref` preserves the exact
-/// signed evidence the worker must retrieve and verify.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComponentRelease {
-    pub component_id: String,
-    pub version: String,
-    pub descriptor_ref: SignedObjectRef,
-    pub descriptor: ComponentDescriptor,
-}
+use valle_core::{context::ExecutionContext, jobs::TypedObjectRef, transport::WorkEnvelope};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DispatchJob {
@@ -26,14 +12,14 @@ pub struct DispatchJob {
     pub created_at: DateTime<Utc>,
 }
 
-/// The caller names a component bound by a system. It never supplies
-/// capabilities or resource limits; valled resolves those from the active,
-/// immutable component plan.
+/// The caller names an ECS system bound by a world. It never supplies query,
+/// access, capability, or resource authority; valled resolves those from the
+/// active immutable system runner plan.
 #[derive(Debug, Clone)]
 pub struct ScheduleRequest {
     pub execution: ExecutionContext,
+    pub world_id: String,
     pub system_id: String,
-    pub component_id: String,
     pub inputs: Vec<TypedObjectRef>,
     pub idempotency_key: String,
 }
@@ -67,7 +53,7 @@ impl TryFrom<String> for OutboxSource {
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
-pub struct VirlangSubmission {
+pub struct ValangSubmission {
     pub id: Uuid,
     pub source: String,
     pub source_digest: String,
