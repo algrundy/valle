@@ -31,7 +31,7 @@ request_timeout_seconds = 10
 #   vgate hash-token '<the actual token you are handing to that caller>'
 [[publishers]]
 id = "vact-cli-dev"
-token_blake3 = "REPLACE_WITH_OUTPUT_OF_vgate_hash-token"
+token_blake3 = "caa90422612ccc32f523ed9dad3a90ab9d066e0db0980d35b904b4721de673cf"
 
 # [[publishers]]
 # id = "sact-service"
@@ -45,4 +45,4 @@ token_blake3 = "REPLACE_WITH_OUTPUT_OF_vgate_hash-token"
 # token above.
 [[trusted_signing_keys]]
 key_id = "development"
-public_key_base64 = "REPLACE_WITH_OUTPUT_OF_vgate_keygen"
+public_key_base64 = "KHQMFxAAwM+8HV1NnyjK8KtPX4D2iZOqj4Mo8yxI+sY="

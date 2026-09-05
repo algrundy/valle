@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "system_id": "demo",
+  "tram_id": "csv",
+  "job": {
+    "schema_version": 2,
+    "id": "job-csv-002",
+    "idempotency_key": "csv-demo-002",
+    "execution": {
+      "execution_id": "execution-csv-002",
+      "trace_id": "trace-csv-002",
+      "scope": {
+        "visibility": "public"
+      },
+      "deadline_unix_ms": null
+    },
+    "binding_id": "csv-to-json",
+    "descriptor_ref": {
+      "payload_kind": "component_descriptor",
+      "schema_version": 2,
+      "object": {
+        "store_id": "primary",
+        "bucket": "valle-components",
+        "object_key": "descriptors/virgil.csv-to-json/0.1.0/41034f829d5f45729583838448b9e4a5a205563a9532dc6c7846671794efaaf8.json",
+        "digest": {
+          "algorithm": "blake3",
+          "hex": "41034f829d5f45729583838448b9e4a5a205563a9532dc6c7846671794efaaf8"
+        },
+        "size_bytes": 882,
+        "media_type": "application/json"
+      },
+      "signing_key_id": "development",
+      "signature": [
+        188,
+        1,
+        170,
+        146,
+        214,
+        143,
+        35,
+        88,
+        115,
+        127,
+        197,
+        242,
+        212,
+        12,
+        53,
+        214,
+        210,
+        41,
+        62,
+        193,
+        52,
+        99,
+        148,
+        126,
+        8,
+        233,
+        4,
+        11,
+        11,
+        117,
+        8,
+        71,
+        88,
+        230,
+        76,
+        127,
+        91,
+        12,
+        61,
+        113,
+        16,
+        59,
+        213,
+        173,
+        28,
+        81,
+        189,
+        160,
+        28,
+        197,
+        247,
+        125,
+        148,
+        157,
+        235,
+        65,
+        219,
+        125,
+        109,
+        174,
+        30,
+        218,
+        216,
+        8
+      ]
+    },
+    "inputs": [
+      {
+        "contract": "document.csv",
+        "object": {
+          "store_id": "primary",
+          "bucket": "valle-evidence",
+          "object_key": "inputs/companies.csv",
+          "digest": {
+            "algorithm": "blake3",
+            "hex": "c44b5c8900274beab273ead5dc0cb23316be9edab662d5f21f9590880517e3f7"
+          },
+          "size_bytes": 102,
+          "media_type": "text/csv"
+        }
+      }
+    ],
+    "attempt": 0
+  }
+}
