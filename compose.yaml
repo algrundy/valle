@@ -37,9 +37,10 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        nats --server nats://nats:4222 stream add VALLE_JOBS --subjects 'valle.jobs.*' --storage file --retention work --discard old --defaults
-        nats --server nats://nats:4222 stream add VALLE_RESULTS --subjects 'valle.results.*' --storage file --retention limits --discard old --defaults
-        nats --server nats://nats:4222 stream add VALLE_AUDIT --subjects 'valle.audit.*' --storage file --retention limits --discard old --defaults
+        nats --server nats://nats:4222 stream add VALLE_RUNS --subjects 'valle.worlds.*.*.runs' --storage file --retention work --discard old --defaults || true
+        nats --server nats://nats:4222 stream add VALLE_COMMANDS --subjects 'valle.worlds.*.*.commands' --storage file --retention limits --discard old --defaults || true
+        nats --server nats://nats:4222 stream add VALLE_RUN_DLQ --subjects 'valle.worlds.*.*.runs.dead' --storage file --retention limits --discard old --defaults || true
+        nats --server nats://nats:4222 stream add VALLE_AUDIT_V3 --subjects 'valle.audit.>' --storage file --retention limits --discard old --defaults || true
     restart: "no"
 
   minio:
@@ -73,25 +74,6 @@ services:
         mc mb --ignore-existing local/valle-evidence
         mc mb --ignore-existing local/valle-results
     restart: "no"
-
-  valled:
-    build:
-      context: ../../..
-      dockerfile: soopvvalled-patched/valled/Dockerfile
-    environment:
-      DATABASE_URL: postgres://valle:valle@postgres:5432/valle
-      NATS_URL: nats://nats:4222
-      RUST_LOG: valled=debug,info
-    depends_on:
-      postgres:
-        condition: service_healthy
-      nats:
-        condition: service_healthy
-      nats-init:
-        condition: service_completed_successfully
-      minio-init:
-        condition: service_completed_successfully
-    restart: unless-stopped
 
 volumes:
   postgres-data: {}

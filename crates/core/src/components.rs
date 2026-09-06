@@ -11,7 +11,7 @@ macro_rules! validated_id {
     ($name:ident, $label:literal) => {
         #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
         #[serde(try_from = "String")]
-        pub struct $name(pub String);
+        pub struct $name(String);
 
         impl $name {
             pub fn declared(value: impl Into<String>) -> anyhow::Result<Self> {
@@ -103,7 +103,6 @@ pub enum HostCapability {
     MonotonicClock,
 }
 
-
 pub const WIT_CONTRACT_MEDIA_TYPE: &str = "application/wit";
 
 // Keep your existing ID types and HostCapability definitions.
@@ -151,15 +150,9 @@ impl ComponentDescriptor {
             "component artifact is empty"
         );
 
-        anyhow::ensure!(
-            !self.accepts.is_empty(),
-            "component accepts no contracts"
-        );
+        anyhow::ensure!(!self.accepts.is_empty(), "component accepts no contracts");
 
-        anyhow::ensure!(
-            !self.emits.is_empty(),
-            "component emits no contracts"
-        );
+        anyhow::ensure!(!self.emits.is_empty(), "component emits no contracts");
 
         if let Some(limits) = &self.default_limits {
             limits.validate()?;
@@ -168,4 +161,3 @@ impl ComponentDescriptor {
         Ok(())
     }
 }
-

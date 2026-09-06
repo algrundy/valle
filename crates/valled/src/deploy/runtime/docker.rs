@@ -15,6 +15,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
+use async_nats::jetstream::stream::RetentionPolicy;
 use async_trait::async_trait;
 use serde_json::Value;
 use tokio::process::Command;
@@ -44,6 +45,10 @@ const LABEL_RUNNER: &str = "valle.dev/runner-id";
 const LABEL_REPLICA: &str = "valle.dev/replica";
 const LABEL_PLAN_DIGEST: &str = "valle.dev/plan-digest";
 const MANAGED_BY: &str = "valled";
+pub(crate) const RUNS_STREAM: &str = "VALLE_RUNS";
+pub(crate) const COMMANDS_STREAM: &str = "VALLE_COMMANDS";
+pub(crate) const DEAD_LETTER_STREAM: &str = "VALLE_RUN_DLQ";
+pub(crate) const AUDIT_STREAM: &str = "VALLE_AUDIT_V3";
 
 #[derive(Debug, Clone)]
 pub struct DockerRuntimeConfig {
@@ -84,7 +89,7 @@ impl DockerRuntimeConfig {
         let control_nats_url = optional("NATS_URL", "nats://127.0.0.1:4222");
         Ok(Self {
             docker_binary: optional("VALLE_DOCKER_BINARY", "docker"),
-            network: optional("VALLE_DOCKER_NETWORK", "valle"),
+            network: optional("VALLE_DOCKER_NETWORK", "valle_default"),
             container_nats_url: optional("VALLE_CONTAINER_NATS_URL", "nats://nats:4222"),
             control_nats_url,
             container_minio_endpoint: optional(
@@ -97,7 +102,7 @@ impl DockerRuntimeConfig {
             minio_allow_http: boolean("MINIO_ALLOW_HTTP", false)?,
             minio_read_routes: optional(
                 "VWORKER_MINIO_READ_ROUTES",
-                "primary:valle-plans,primary:valle-inputs,primary:valle-components",
+                "primary:valle-plans,primary:valle-evidence,primary:valle-components",
             ),
             output_store: optional("VWORKER_OUTPUT_STORE", "primary"),
             output_bucket: optional("VWORKER_OUTPUT_BUCKET", "valle-results"),
@@ -156,7 +161,19 @@ impl DockerActuator {
         anyhow::ensure!(
             output.success,
             "worker image `{image}` is not present locally; build it first \
-             (docker build -f crates/vworker/Dockerfile -t {image} .)"
+             (see crates/vworker/Dockerfile.md for the sibling-repository build command)"
+        );
+        Ok(())
+    }
+
+    async fn require_network(&self) -> anyhow::Result<()> {
+        let output = self
+            .docker(&["network", "inspect", &self.config.network])
+            .await?;
+        anyhow::ensure!(
+            output.success,
+            "Docker network `{}` does not exist; start the local Compose infrastructure first",
+            self.config.network
         );
         Ok(())
     }
@@ -180,18 +197,13 @@ impl DockerActuator {
         })
     }
 
-    /// Creates the work stream, the audit stream, and the runner's durable
-    /// pull consumer.
-    ///
-    /// The work stream deliberately spans `valle.worlds.<world>.>` — one
-    /// stream covering the runs subject, the `.commands` results subject and
-    /// the `.runs.dead` dead-letter subject — while the consumer filters on
-    /// the exact runs subject. That is what makes a dead letter *observable*
-    /// (it is stored) without it being *redelivered* (it does not match the
-    /// consumer filter).
+    /// Creates the shared work/result/dead-letter/audit streams and the
+    /// runner's durable pull consumer. Keeping the transports in separate
+    /// streams preserves their different retention rules and matches the
+    /// existing local worker demo.
     async fn ensure_runner_topology(
         &self,
-        world_id: &str,
+        _world_id: &str,
         plan: &SystemRunnerPlan,
     ) -> anyhow::Result<()> {
         let (input_subject, consumer_name) = match &plan.transport.input {
@@ -211,53 +223,65 @@ impl DockerActuator {
             ),
         }
 
-        let work_stream = stream_name("VALLE_WORK", world_id);
-        let stream = self
-            .jetstream
-            .get_or_create_stream(async_nats::jetstream::stream::Config {
-                name: work_stream.clone(),
-                subjects: vec![format!("valle.worlds.{world_id}.>")],
-                max_age: self.config.stream_max_age,
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| anyhow::anyhow!("could not create stream `{work_stream}`: {error}"))?;
+        let runs = self
+            .ensure_stream(
+                RUNS_STREAM,
+                vec!["valle.worlds.*.*.runs".into()],
+                RetentionPolicy::WorkQueue,
+            )
+            .await?;
+        self.ensure_stream(
+            COMMANDS_STREAM,
+            vec!["valle.worlds.*.*.commands".into()],
+            RetentionPolicy::Limits,
+        )
+        .await?;
+        self.ensure_stream(
+            DEAD_LETTER_STREAM,
+            vec!["valle.worlds.*.*.runs.dead".into()],
+            RetentionPolicy::Limits,
+        )
+        .await?;
+        self.ensure_stream(
+            AUDIT_STREAM,
+            vec!["valle.audit.>".into()],
+            RetentionPolicy::Limits,
+        )
+        .await?;
 
-        // Audit is a separate stream: its retention and its blast radius are
-        // different from work, and an audit publish must not be able to fail
-        // because a world's work stream filled up.
-        let audit_stream = stream_name("VALLE_AUDIT", world_id);
+        runs.create_consumer(async_nats::jetstream::consumer::pull::Config {
+            durable_name: Some(consumer_name.clone()),
+            filter_subject: input_subject.clone(),
+            ack_policy: async_nats::jetstream::consumer::AckPolicy::Explicit,
+            ack_wait: Duration::from_secs(60),
+            max_deliver: 5,
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "could not create consumer `{consumer_name}` on `{input_subject}`: {error}"
+            )
+        })?;
+        Ok(())
+    }
+
+    async fn ensure_stream(
+        &self,
+        name: &str,
+        subjects: Vec<String>,
+        retention: RetentionPolicy,
+    ) -> anyhow::Result<async_nats::jetstream::stream::Stream> {
         self.jetstream
             .get_or_create_stream(async_nats::jetstream::stream::Config {
-                name: audit_stream.clone(),
-                subjects: vec![
-                    format!("valle.audit.{world_id}.>"),
-                    format!("valle.audit.{world_id}"),
-                ],
+                name: name.to_owned(),
+                subjects,
+                retention,
                 max_age: self.config.stream_max_age,
                 ..Default::default()
             })
             .await
-            .map_err(|error| {
-                anyhow::anyhow!("could not create stream `{audit_stream}`: {error}")
-            })?;
-
-        stream
-            .create_consumer(async_nats::jetstream::consumer::pull::Config {
-                durable_name: Some(consumer_name.clone()),
-                filter_subject: input_subject.clone(),
-                ack_policy: async_nats::jetstream::consumer::AckPolicy::Explicit,
-                ack_wait: Duration::from_secs(60),
-                max_deliver: 5,
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!(
-                    "could not create consumer `{consumer_name}` on `{input_subject}`: {error}"
-                )
-            })?;
-        Ok(())
+            .map_err(|error| anyhow::anyhow!("could not create stream `{name}`: {error}"))
     }
 
     /// Environment for one worker container. Mirrors what `kubernetes::render`
@@ -327,11 +351,6 @@ impl DockerActuator {
         replica: u32,
     ) -> anyhow::Result<RunnerInstance> {
         let container_name = container_name(&deployment.world_id, &runner.plan.tram_id, replica);
-
-        // Deterministic names make actuation idempotent, but only if a stale
-        // container from a previous deployment is cleared first. Failure to
-        // remove is ignored: the usual case is that it does not exist.
-        let _ = self.docker(&["rm", "--force", &container_name]).await;
 
         let environment = self.container_environment(deployment, runner, &container_name);
         let environment_file = EnvironmentFile::write(&container_name, &environment)?;
@@ -485,6 +504,36 @@ impl DockerActuator {
             let _ = self.docker(&["rm", "--force", name]).await;
         }
     }
+
+    async fn remove_world_containers(&self, world_id: &str) -> anyhow::Result<()> {
+        let managed_filter = format!("label={LABEL_MANAGED_BY}={MANAGED_BY}");
+        let world_filter = format!("label={LABEL_WORLD}={world_id}");
+        let output = self
+            .docker(&[
+                "ps",
+                "--all",
+                "--quiet",
+                "--filter",
+                &managed_filter,
+                "--filter",
+                &world_filter,
+            ])
+            .await?;
+        anyhow::ensure!(
+            output.success,
+            "could not list managed containers for world `{world_id}`: {}",
+            output.stderr
+        );
+        let containers = output
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        self.remove(&containers).await;
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -503,9 +552,14 @@ impl RuntimeActuator for DockerActuator {
 
     async fn apply(&self, deployment: &DeploymentPlan) -> anyhow::Result<Vec<RunnerOutcome>> {
         self.require_image(&deployment.container.image).await?;
+        self.require_network().await?;
+        // A deployment replaces the currently managed runtime for its world.
+        // Filtering by both ownership and world labels avoids ever deleting
+        // an unrelated container that happens to share our deterministic name.
+        self.remove_world_containers(&deployment.world_id).await?;
 
         let mut outcomes = Vec::with_capacity(deployment.runners.len());
-        for runner in &deployment.runners {
+        for (runner_index, runner) in deployment.runners.iter().enumerate() {
             let mut instances = Vec::new();
             let mut failure = None;
 
@@ -525,25 +579,41 @@ impl RuntimeActuator for DockerActuator {
                 failure = Some(reason);
             }
 
-            // A runner is all-or-nothing: a half-started runner is worse than
-            // no runner, because its consumer would take work it cannot
-            // finish at the declared concurrency.
-            let health = match failure {
-                None => RunnerHealth::Healthy,
-                Some(reason) => {
-                    let names = instances
-                        .iter()
-                        .map(|instance| instance.instance_name.clone())
-                        .collect::<Vec<_>>();
-                    self.remove(&names).await;
-                    instances.clear();
-                    RunnerHealth::failed(reason)
+            if let Some(reason) = failure {
+                let names = outcomes
+                    .iter()
+                    .flat_map(|outcome: &RunnerOutcome| outcome.instances.iter())
+                    .chain(instances.iter())
+                    .map(|instance| instance.instance_name.clone())
+                    .collect::<Vec<_>>();
+                self.remove(&names).await;
+
+                let failed_runner = runner.plan.tram_id.clone();
+                let rollback_reason = format!(
+                    "deployment rolled back because runner `{failed_runner}` failed: {reason}"
+                );
+                for outcome in &mut outcomes {
+                    outcome.health = RunnerHealth::failed(&rollback_reason);
+                    outcome.instances.clear();
                 }
-            };
+                outcomes.push(RunnerOutcome {
+                    runner_id: failed_runner,
+                    health: RunnerHealth::failed(&reason),
+                    instances: Vec::new(),
+                });
+                for not_started in deployment.runners.iter().skip(runner_index + 1) {
+                    outcomes.push(RunnerOutcome {
+                        runner_id: not_started.plan.tram_id.clone(),
+                        health: RunnerHealth::failed(&rollback_reason),
+                        instances: Vec::new(),
+                    });
+                }
+                return Ok(outcomes);
+            }
 
             outcomes.push(RunnerOutcome {
                 runner_id: runner.plan.tram_id.clone(),
-                health,
+                health: RunnerHealth::Healthy,
                 instances,
             });
         }
@@ -630,21 +700,6 @@ fn requires(runner: &crate::proto::deploy::DeployedRunner, capability: HostCapab
         .any(|binding| binding.capabilities.contains(&capability))
 }
 
-/// JetStream stream names allow no dots or spaces.
-fn stream_name(prefix: &str, world_id: &str) -> String {
-    let world = world_id
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character.to_ascii_uppercase()
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>();
-    format!("{prefix}_{world}")
-}
-
 fn container_name(world_id: &str, runner_id: &str, replica: u32) -> String {
     resource_name(&format!("valle-{world_id}-{runner_id}-{replica}"))
 }
@@ -652,18 +707,6 @@ fn container_name(world_id: &str, runner_id: &str, replica: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn stream_names_are_jetstream_safe() {
-        assert_eq!(
-            stream_name("VALLE_WORK", "sec-research"),
-            "VALLE_WORK_SEC_RESEARCH"
-        );
-        assert_eq!(
-            stream_name("VALLE_AUDIT", "demo.one"),
-            "VALLE_AUDIT_DEMO_ONE"
-        );
-    }
 
     #[test]
     fn container_names_are_deterministic_and_dns_safe() {

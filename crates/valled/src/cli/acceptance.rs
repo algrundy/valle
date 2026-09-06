@@ -1,30 +1,18 @@
-//! `valled acceptance` — the end-to-end check, in Rust.
-//!
-//! The demo script grew stream-baseline helpers but never a verdict, so
-//! "did the pipeline work?" stayed a human reading log output. This is that
-//! verdict: it inspects the same live stack an operator would, prints a
-//! stable JSON report, and exits non-zero when any check fails.
-//!
-//! The checks are ordered the way a failure should be diagnosed — runner
-//! health first (did anything start?), then the result envelope (did the
-//! worker publish?), then the materialized bytes (did the object land, and is
-//! it what we expect?), then dead letters (did anything fail on the way?).
-//! Each one reports independently, so a run tells you everything that is
-//! wrong at once rather than only the first thing.
+//! Job-specific end-to-end acceptance for the local Docker runtime.
 
 use std::{sync::Arc, time::Duration};
 
 use object_store::{ObjectStore, ObjectStoreExt, aws::AmazonS3Builder, path::Path};
-use serde::Serialize;
-use valle_core::transport::ResultEnvelope;
+use serde::{Deserialize, Serialize};
+use valle_core::transport::{ResultEnvelope, WorkEnvelope};
 
-use crate::proto::aux::{boolean, optional, required};
+use crate::{
+    proto::aux::{boolean, optional, required},
+    service::ControlPlane,
+};
 
-use super::AcceptanceArgs;
-
-/// Substrings the CSV vertical slice is expected to produce when none are
-/// given: the two companies in `companies.csv`.
-const DEFAULT_EXPECTED: [&str; 2] = ["Apple", "Microsoft"];
+use super::{AcceptanceArgs, schedule};
+use crate::deploy::runtime::docker::{COMMANDS_STREAM, DEAD_LETTER_STREAM};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -57,72 +45,151 @@ impl Check {
 pub struct AcceptanceReport {
     pub world_id: String,
     pub runner_id: String,
+    pub job_id: String,
+    pub execution_id: String,
+    pub trace_id: String,
     pub passed: bool,
     pub checks: Vec<Check>,
 }
 
 impl AcceptanceReport {
-    pub fn new(world_id: &str, runner_id: &str, checks: Vec<Check>) -> Self {
+    fn new(identity: &JobIdentity, checks: Vec<Check>) -> Self {
         Self {
-            world_id: world_id.to_owned(),
-            runner_id: runner_id.to_owned(),
+            world_id: identity.world_id.clone(),
+            runner_id: identity.runner_id.clone(),
+            job_id: identity.job_id.clone(),
+            execution_id: identity.execution_id.clone(),
+            trace_id: identity.trace_id.clone(),
             passed: checks.iter().all(|check| check.passed),
             checks,
         }
     }
 }
 
-pub async fn run(args: &AcceptanceArgs) -> anyhow::Result<()> {
-    let expected = if args.expect_contains.is_empty() {
-        DEFAULT_EXPECTED.map(str::to_owned).to_vec()
-    } else {
-        args.expect_contains.clone()
-    };
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JobIdentity {
+    world_id: String,
+    runner_id: String,
+    job_id: String,
+    execution_id: String,
+    trace_id: String,
+}
 
-    let mut checks = Vec::new();
-    checks.push(runners_are_healthy(args).await);
+impl JobIdentity {
+    fn matches_result(&self, result: &ResultEnvelope) -> bool {
+        result.system_id == self.world_id
+            && result.tram_id == self.runner_id
+            && result.job_id == self.job_id
+            && result.execution_id == self.execution_id
+            && result.trace_id == self.trace_id
+    }
+
+    fn matches_work(&self, work: &WorkEnvelope) -> bool {
+        work.system_id == self.world_id
+            && work.tram_id == self.runner_id
+            && work.job.id == self.job_id
+            && work.job.execution.execution_id == self.execution_id
+            && work.job.execution.trace_id == self.trace_id
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct DeadLetter {
+    reason: String,
+    payload: Vec<u8>,
+}
+
+pub async fn run(args: &AcceptanceArgs) -> anyhow::Result<()> {
+    let work = schedule::load_work(&args.work_file)?;
+    let world_id = work.world_id.clone();
+    let request = work.into_request()?;
 
     let jetstream = async_nats::jetstream::new(async_nats::connect(&args.nats_url).await?);
-    let stream_name = work_stream_name(&args.world_id);
-    let stream = jetstream
-        .get_stream(&stream_name)
+    let commands = jetstream
+        .get_stream(COMMANDS_STREAM)
         .await
-        .map_err(|error| anyhow::anyhow!("could not open stream `{stream_name}`: {error}"))?;
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "result stream `{COMMANDS_STREAM}` is unavailable; deploy the world first: {error}"
+            )
+        })?;
+    let dead_letters = jetstream
+        .get_stream(DEAD_LETTER_STREAM)
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "dead-letter stream `{DEAD_LETTER_STREAM}` is unavailable; deploy the world first: {error}"
+            )
+        })?;
+    let result_baseline = commands.cached_info().state.last_sequence;
+    let dead_letter_baseline = dead_letters.cached_info().state.last_sequence;
 
-    let commands_subject = format!("valle.worlds.{}.{}.commands", args.world_id, args.runner_id);
-    let dead_subject = format!(
-        "valle.worlds.{}.{}.runs.dead",
-        args.world_id, args.runner_id
-    );
+    let repository = super::connect(&args.database_url).await?;
+    let runner_check = await_runners_healthy(
+        &repository,
+        &world_id,
+        Duration::from_secs(args.timeout_seconds),
+    )
+    .await;
+    if !runner_check.passed {
+        anyhow::bail!("acceptance cannot schedule work: {}", runner_check.detail);
+    }
 
-    match await_result(&stream, &commands_subject, args.timeout_seconds).await {
+    let control = ControlPlane::new(Arc::new(repository));
+    let dispatch = control.schedule(request).await?;
+    let commands_subject = dispatch
+        .subject
+        .strip_suffix(".runs")
+        .map(|prefix| format!("{prefix}.commands"))
+        .ok_or_else(|| anyhow::anyhow!("work subject does not end in `.runs`"))?;
+    let dead_letter_subject = format!("{}.dead", dispatch.subject);
+    let identity = JobIdentity {
+        world_id,
+        runner_id: dispatch.envelope.tram_id.clone(),
+        job_id: dispatch.envelope.job.id.clone(),
+        execution_id: dispatch.envelope.job.execution.execution_id.clone(),
+        trace_id: dispatch.envelope.job.execution.trace_id.clone(),
+    };
+
+    let mut checks = vec![runner_check];
+    match await_result(
+        &commands,
+        &commands_subject,
+        result_baseline,
+        &identity,
+        Duration::from_secs(args.timeout_seconds),
+    )
+    .await
+    {
         Ok(Some(envelope)) => {
             checks.push(Check::pass(
                 "result_published",
-                format!(
-                    "binding `{}` published {} output(s) for job {}",
-                    envelope.binding_id,
-                    envelope.outputs.len(),
-                    envelope.job_id
-                ),
+                format!("matched result for job {}", identity.job_id),
             ));
-            checks.extend(verify_outputs(args, &envelope, &expected).await);
+            checks.extend(verify_outputs(args, &envelope).await);
         }
         Ok(None) => checks.push(Check::fail(
             "result_published",
             format!(
-                "no result reached `{commands_subject}` within {} seconds",
+                "no matching result reached `{commands_subject}` within {} seconds",
                 args.timeout_seconds
             ),
         )),
         Err(error) => checks.push(Check::fail("result_published", error.to_string())),
     }
 
-    checks.push(no_dead_letters(&stream, &dead_subject).await);
+    checks.push(
+        matching_dead_letter(
+            &dead_letters,
+            &dead_letter_subject,
+            dead_letter_baseline,
+            &identity,
+        )
+        .await,
+    );
 
-    let report = AcceptanceReport::new(&args.world_id, &args.runner_id, checks);
+    let report = AcceptanceReport::new(&identity, checks);
     println!("{}", serde_json::to_string_pretty(&report)?);
-
     anyhow::ensure!(
         report.passed,
         "acceptance failed: {}",
@@ -137,8 +204,11 @@ pub async fn run(args: &AcceptanceArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Reads the runner rows the actuator wrote for the world's newest deployment.
-async fn runners_are_healthy(args: &AcceptanceArgs) -> Check {
+async fn await_runners_healthy(
+    repository: &crate::data::pgsql::postgres::PostgresRepository,
+    world_id: &str,
+    timeout: Duration,
+) -> Check {
     const QUERY: &str = r#"
 SELECT worker.worker_id, worker.status, worker.last_error
 FROM deployment_workers AS worker
@@ -151,56 +221,65 @@ WHERE deployment.id = (
 )
 ORDER BY worker.worker_id
 "#;
-
-    let repository = match super::connect(&args.database_url).await {
-        Ok(repository) => repository,
-        Err(error) => return Check::fail("runners_healthy", error.to_string()),
-    };
-
-    let rows = sqlx::query_as::<_, (String, String, Option<String>)>(QUERY)
-        .bind(&args.world_id)
-        .fetch_all(repository.pool())
-        .await;
-    let rows = match rows {
-        Ok(rows) => rows,
-        Err(error) => return Check::fail("runners_healthy", error.to_string()),
-    };
-
-    if rows.is_empty() {
-        return Check::fail(
-            "runners_healthy",
-            format!("world `{}` has no deployed runners", args.world_id),
-        );
-    }
-    let unhealthy = rows
-        .iter()
-        .filter(|(_, status, _)| status != "healthy")
-        .map(|(id, status, error)| match error {
-            Some(error) => format!("{id} is {status}: {error}"),
-            None => format!("{id} is {status}"),
-        })
-        .collect::<Vec<_>>();
-
-    if unhealthy.is_empty() {
-        Check::pass(
-            "runners_healthy",
-            format!("{} runner(s) healthy", rows.len()),
-        )
-    } else {
-        Check::fail("runners_healthy", unhealthy.join("; "))
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        match sqlx::query_as::<_, (String, String, Option<String>)>(QUERY)
+            .bind(world_id)
+            .fetch_all(repository.pool())
+            .await
+        {
+            Ok(rows)
+                if !rows.is_empty() && rows.iter().all(|(_, status, _)| status == "healthy") =>
+            {
+                return Check::pass(
+                    "runners_healthy",
+                    format!("{} runner(s) healthy", rows.len()),
+                );
+            }
+            Ok(rows) if rows.iter().any(|(_, status, _)| status == "failed") => {
+                let failures = rows
+                    .iter()
+                    .filter(|(_, status, _)| status == "failed")
+                    .map(|(id, _, error)| {
+                        format!("{id}: {}", error.as_deref().unwrap_or("unknown failure"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Check::fail("runners_healthy", failures);
+            }
+            Ok(_) => {}
+            Err(error) => return Check::fail("runners_healthy", error.to_string()),
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Check::fail(
+                "runners_healthy",
+                format!(
+                    "world `{world_id}` did not become healthy in {} seconds",
+                    timeout.as_secs()
+                ),
+            );
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
-/// Polls the commands subject until a result envelope appears.
 async fn await_result(
     stream: &async_nats::jetstream::stream::Stream,
     subject: &str,
-    timeout_seconds: u64,
+    baseline: u64,
+    identity: &JobIdentity,
+    timeout: Duration,
 ) -> anyhow::Result<Option<ResultEnvelope>> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut next_sequence = baseline.saturating_add(1);
     loop {
-        if let Some(payload) = last_message(stream, subject).await? {
-            return Ok(Some(serde_json::from_slice(&payload)?));
+        if let Some(message) = first_message_at_or_after(stream, subject, next_sequence).await? {
+            next_sequence = message.sequence.saturating_add(1);
+            let result: ResultEnvelope = serde_json::from_slice(&message.payload)?;
+            if identity.matches_result(&result) {
+                return Ok(Some(result));
+            }
+            continue;
         }
         if tokio::time::Instant::now() >= deadline {
             return Ok(None);
@@ -209,126 +288,52 @@ async fn await_result(
     }
 }
 
-/// Reads the exact bytes the worker materialized and checks them.
-///
-/// The envelope's `ObjectRef` is the authority for *where* the result is; the
-/// object store is the authority for *what* it contains. Checking both is the
-/// point — an envelope claiming a size while MinIO holds something else is
-/// exactly the failure this is meant to catch.
-async fn verify_outputs(
-    args: &AcceptanceArgs,
-    envelope: &ResultEnvelope,
-    expected: &[String],
-) -> Vec<Check> {
-    let Some(output) = envelope.outputs.first() else {
-        return vec![Check::fail(
-            "result_object",
-            "the result envelope carries no outputs",
-        )];
-    };
-
-    let store = match object_store(output.object.bucket()) {
-        Ok(store) => store,
-        Err(error) => return vec![Check::fail("result_object", error.to_string())],
-    };
-
-    let bytes = match read_object(store.as_ref(), output.object.object_key()).await {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return vec![Check::fail(
-                "result_object",
-                format!(
-                    "could not read {}/{}: {error}",
-                    output.object.bucket(),
-                    output.object.object_key()
-                ),
-            )];
+async fn matching_dead_letter(
+    stream: &async_nats::jetstream::stream::Stream,
+    subject: &str,
+    baseline: u64,
+    identity: &JobIdentity,
+) -> Check {
+    let mut next_sequence = baseline.saturating_add(1);
+    loop {
+        let message = match first_message_at_or_after(stream, subject, next_sequence).await {
+            Ok(Some(message)) => message,
+            Ok(None) => {
+                return Check::pass(
+                    "no_dead_letters",
+                    format!("no dead letter was created for job {}", identity.job_id),
+                );
+            }
+            Err(error) => return Check::fail("no_dead_letters", error.to_string()),
+        };
+        next_sequence = message.sequence.saturating_add(1);
+        let dead: DeadLetter = match serde_json::from_slice(&message.payload) {
+            Ok(dead) => dead,
+            Err(error) => return Check::fail("no_dead_letters", error.to_string()),
+        };
+        let work: WorkEnvelope = match serde_json::from_slice(&dead.payload) {
+            Ok(work) => work,
+            Err(error) => return Check::fail("no_dead_letters", error.to_string()),
+        };
+        if identity.matches_work(&work) {
+            return Check::fail(
+                "no_dead_letters",
+                format!("job {} was dead-lettered: {}", identity.job_id, dead.reason),
+            );
         }
-    };
-
-    let mut checks = vec![Check::pass(
-        "result_object",
-        format!(
-            "{}/{} is present ({} records)",
-            output.object.bucket(),
-            output.object.object_key(),
-            output.emitted_records
-        ),
-    )];
-
-    checks.push(if bytes.len() as u64 == args.expect_bytes {
-        Check::pass(
-            "result_size",
-            format!("result is exactly {} bytes", args.expect_bytes),
-        )
-    } else {
-        Check::fail(
-            "result_size",
-            format!(
-                "result is {} bytes; expected {}",
-                bytes.len(),
-                args.expect_bytes
-            ),
-        )
-    });
-
-    // The reference is content-addressed, so a mismatch here means the object
-    // was replaced after publication — worth failing loudly rather than
-    // trusting the envelope.
-    let digest = blake3::hash(&bytes).to_hex().to_string();
-    checks.push(if digest == output.object.digest().hex() {
-        Check::pass("result_digest", "stored bytes match the published digest")
-    } else {
-        Check::fail(
-            "result_digest",
-            format!(
-                "stored bytes hash to {digest}, but the envelope published {}",
-                output.object.digest().hex()
-            ),
-        )
-    });
-
-    let text = String::from_utf8_lossy(&bytes);
-    let missing = expected
-        .iter()
-        .filter(|needle| !text.contains(needle.as_str()))
-        .cloned()
-        .collect::<Vec<_>>();
-    checks.push(if missing.is_empty() {
-        Check::pass(
-            "result_contents",
-            format!("contains {}", expected.join(", ")),
-        )
-    } else {
-        Check::fail("result_contents", format!("missing {}", missing.join(", ")))
-    });
-
-    checks
-}
-
-async fn no_dead_letters(stream: &async_nats::jetstream::stream::Stream, subject: &str) -> Check {
-    match last_message(stream, subject).await {
-        Ok(None) => Check::pass("no_dead_letters", format!("`{subject}` is empty")),
-        Ok(Some(payload)) => Check::fail(
-            "no_dead_letters",
-            format!(
-                "a dead letter exists on `{subject}`: {}",
-                String::from_utf8_lossy(&payload)
-            ),
-        ),
-        Err(error) => Check::fail("no_dead_letters", error.to_string()),
     }
 }
 
-/// Last message on a subject, treating "there is none" as `None` rather than
-/// an error — an empty dead-letter subject is the success case, and JetStream
-/// reports it the same way it reports a subject nothing has published to yet.
-async fn last_message(
+async fn first_message_at_or_after(
     stream: &async_nats::jetstream::stream::Stream,
     subject: &str,
-) -> anyhow::Result<Option<Vec<u8>>> {
-    match stream.get_last_raw_message_by_subject(subject).await {
-        Ok(message) => Ok(Some(AsRef::<[u8]>::as_ref(&message.payload).to_vec())),
+    sequence: u64,
+) -> anyhow::Result<Option<async_nats::jetstream::message::StreamMessage>> {
+    match stream
+        .get_first_raw_message_by_subject(subject, sequence)
+        .await
+    {
+        Ok(message) => Ok(Some(message)),
         Err(error) => {
             let text = error.to_string();
             if text.contains("no message") || text.contains("not found") {
@@ -338,6 +343,132 @@ async fn last_message(
             }
         }
     }
+}
+
+async fn verify_outputs(args: &AcceptanceArgs, envelope: &ResultEnvelope) -> Vec<Check> {
+    if envelope.outputs.len() != 1 {
+        return vec![Check::fail(
+            "output_contract",
+            format!(
+                "received {} outputs; expected exactly one",
+                envelope.outputs.len()
+            ),
+        )];
+    }
+    let output = &envelope.outputs[0];
+    let mut checks = Vec::new();
+    checks.push(if output.contract.as_str() == args.expect_contract {
+        Check::pass(
+            "output_contract",
+            format!("contract is `{}`", args.expect_contract),
+        )
+    } else {
+        Check::fail(
+            "output_contract",
+            format!(
+                "contract is `{}`; expected `{}`",
+                output.contract.as_str(),
+                args.expect_contract
+            ),
+        )
+    });
+    checks.push(if output.emitted_records == args.expect_records {
+        Check::pass(
+            "record_count",
+            format!("{} records emitted", args.expect_records),
+        )
+    } else {
+        Check::fail(
+            "record_count",
+            format!(
+                "{} records emitted; expected {}",
+                output.emitted_records, args.expect_records
+            ),
+        )
+    });
+
+    let store = match object_store(output.object.bucket()) {
+        Ok(store) => store,
+        Err(error) => {
+            checks.push(Check::fail("result_object", error.to_string()));
+            return checks;
+        }
+    };
+    let bytes = match read_object(store.as_ref(), output.object.object_key()).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            checks.push(Check::fail("result_object", error.to_string()));
+            return checks;
+        }
+    };
+    checks.push(Check::pass(
+        "result_object",
+        format!(
+            "{}/{} exists",
+            output.object.bucket(),
+            output.object.object_key()
+        ),
+    ));
+
+    let actual_size = bytes.len() as u64;
+    checks.push(
+        if actual_size == args.expect_bytes && actual_size == output.object.size_bytes() {
+            Check::pass(
+                "result_size",
+                format!("result is exactly {actual_size} bytes"),
+            )
+        } else {
+            Check::fail(
+                "result_size",
+                format!(
+                    "stored={}, reference={}, expected={}",
+                    actual_size,
+                    output.object.size_bytes(),
+                    args.expect_bytes
+                ),
+            )
+        },
+    );
+
+    let digest = blake3::hash(&bytes).to_hex().to_string();
+    checks.push(if digest == output.object.digest().hex() {
+        Check::pass("result_digest", "stored bytes match the published digest")
+    } else {
+        Check::fail(
+            "result_digest",
+            "stored bytes do not match the published digest",
+        )
+    });
+    checks.push(
+        match validate_csv_demo_records(&bytes, args.expect_records) {
+            Ok(()) => Check::pass(
+                "result_contents",
+                "Apple and Microsoft records match exactly",
+            ),
+            Err(error) => Check::fail("result_contents", error.to_string()),
+        },
+    );
+    checks
+}
+
+fn validate_csv_demo_records(bytes: &[u8], expected_records: u64) -> anyhow::Result<()> {
+    let actual: serde_json::Value = serde_json::from_slice(bytes)?;
+    let records = actual
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("result is not a JSON array"))?;
+    anyhow::ensure!(
+        records.len() as u64 == expected_records,
+        "JSON record count does not match"
+    );
+    let expected = serde_json::json!([
+        {"cik":"0000320193","name":"Apple, Inc.","revenue":"391035000000"},
+        {"cik":"0000789019","name":"Microsoft Corporation","revenue":"245122000000"}
+    ]);
+    anyhow::ensure!(
+        actual == expected,
+        "records are missing, duplicated, reordered, or incorrect"
+    );
+    Ok(())
 }
 
 async fn read_object(store: &dyn ObjectStore, key: &str) -> anyhow::Result<Vec<u8>> {
@@ -359,47 +490,44 @@ fn object_store(bucket: &str) -> anyhow::Result<Arc<dyn ObjectStore>> {
     ))
 }
 
-/// Must match `deploy::runtime::docker::stream_name`.
-fn work_stream_name(world_id: &str) -> String {
-    let world = world_id
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character.to_ascii_uppercase()
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>();
-    format!("VALLE_WORK_{world}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_report_fails_when_any_check_fails() {
-        let report = AcceptanceReport::new(
-            "demo",
-            "csv",
-            vec![Check::pass("a", "fine"), Check::fail("b", "not fine")],
-        );
-        assert!(!report.passed);
+    fn identity() -> JobIdentity {
+        JobIdentity {
+            world_id: "demo".into(),
+            runner_id: "csv".into(),
+            job_id: "job-1".into(),
+            execution_id: "execution-1".into(),
+            trace_id: "trace-1".into(),
+        }
     }
 
     #[test]
-    fn a_report_passes_only_when_every_check_passes() {
-        let report = AcceptanceReport::new(
-            "demo",
-            "csv",
-            vec![Check::pass("a", "fine"), Check::pass("b", "fine")],
-        );
-        assert!(report.passed);
+    fn result_matching_uses_every_identity_field() {
+        let identity = identity();
+        let mut result = ResultEnvelope {
+            schema_version: 1,
+            system_id: identity.world_id.clone(),
+            tram_id: identity.runner_id.clone(),
+            job_id: identity.job_id.clone(),
+            execution_id: identity.execution_id.clone(),
+            trace_id: identity.trace_id.clone(),
+            binding_id: "csv-to-json".into(),
+            outputs: Vec::new(),
+        };
+        assert!(identity.matches_result(&result));
+        result.trace_id = "another-trace".into();
+        assert!(!identity.matches_result(&result));
     }
 
     #[test]
-    fn stream_names_match_the_actuator() {
-        assert_eq!(work_stream_name("sec-research"), "VALLE_WORK_SEC_RESEARCH");
+    fn csv_demo_records_are_strictly_validated() -> anyhow::Result<()> {
+        let valid = br#"[{"cik":"0000320193","name":"Apple, Inc.","revenue":"391035000000"},{"cik":"0000789019","name":"Microsoft Corporation","revenue":"245122000000"}]"#;
+        validate_csv_demo_records(valid, 2)?;
+        let duplicated = br#"[{"cik":"0000320193","name":"Apple, Inc.","revenue":"391035000000"},{"cik":"0000320193","name":"Apple, Inc.","revenue":"391035000000"}]"#;
+        assert!(validate_csv_demo_records(duplicated, 2).is_err());
+        Ok(())
     }
 }

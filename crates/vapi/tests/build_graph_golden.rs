@@ -1,7 +1,7 @@
-//! Byte-for-byte regression guards for the `vspace` migration.
+//! Byte-for-byte regression guards for the shared graph migration.
 //!
 //! The golden files under `tests/golden/` were captured from the original
-//! hand-rolled graph walker in `services/build.rs` (pre-`vspace`). If the
+//! hand-rolled graph walker formerly in `services/build.rs`. If the
 //! shared derivation or this service's translation of it ever changes what
 //! the builder canvas returns, these tests fail.
 
@@ -16,7 +16,7 @@ fn api() -> BuildApi {
 }
 
 #[tokio::test]
-async fn sec_research_graph_matches_the_pre_vspace_golden() {
+async fn sec_research_graph_matches_the_original_golden() {
     let graph = api()
         .get_system_graph(tonic::Request::new(GetSystemGraphRequest {
             world_id: "sec-research".into(),
@@ -29,7 +29,7 @@ async fn sec_research_graph_matches_the_pre_vspace_golden() {
 }
 
 #[tokio::test]
-async fn market_risk_graph_matches_the_pre_vspace_golden() {
+async fn market_risk_graph_matches_the_original_golden() {
     let graph = api()
         .get_system_graph(tonic::Request::new(GetSystemGraphRequest {
             world_id: "market-risk".into(),
@@ -42,7 +42,7 @@ async fn market_risk_graph_matches_the_pre_vspace_golden() {
 }
 
 #[tokio::test]
-async fn world_summaries_match_the_pre_vspace_golden() {
+async fn world_summaries_match_the_original_golden() {
     let worlds = api()
         .list_worlds(tonic::Request::new(ListWorldsRequest {
             space_id: String::new(),

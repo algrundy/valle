@@ -139,11 +139,11 @@ world sec-research {
     assert!(graph.nodes.iter().all(|node| node.kind != "component"));
 }
 
-/// Regression guard for the `vspace` migration: the exact wire shape of
+/// Regression guard for the shared graph migration: the exact wire shape of
 /// `Topology` (node order and kinds, detail payloads, edge order, resource
-/// owner order) must keep matching what the pre-`vspace` walker produced.
+/// owner order) must keep matching what the original walker produced.
 #[test]
-fn topology_output_shape_is_unchanged_after_the_vspace_migration() {
+fn topology_output_shape_is_unchanged_after_the_shared_graph_migration() {
     let source = r#"
 component raw { version: 1.0.0
  schema: "valle:raw@1" }
@@ -274,7 +274,7 @@ world demo {
     assert!(message.contains("ghost"), "unexpected error: {message}");
 }
 
-/// Regression (review finding): the shared `vspace` graph keys resources by
+/// Regression (review finding): the shared graph keys resources by
 /// their rendered reference id (VAPI's identity), so Valled must still
 /// apply its own rule — a reference onto a locally declared component is
 /// identified by the component's bare id, and references that collapse onto
@@ -341,7 +341,7 @@ world demo { version: 1.0.0
 
 /// Regression (review finding): ids are per-kind namespaces in the shared
 /// graph, so a system may share an id with a blueprint it reads — both
-/// nodes appear in the topology, as they did pre-`vspace`.
+/// nodes appear in the topology, as they did before the shared graph extraction.
 #[test]
 fn topology_keeps_system_and_blueprint_nodes_that_share_an_id() {
     let source = r#"

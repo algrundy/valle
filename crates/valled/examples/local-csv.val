@@ -1,0 +1,18 @@
+system csv-to-json {
+    version: 1.0.0
+    uses: virgil.csv-to-json@0.1.0
+    role: converter
+    on: [document.csv.changed]
+    match: {
+        all: [document.csv]
+    }
+    reads: [document.csv]
+    writes: [records.csv.json]
+    run-on: csv
+}
+
+world valled-demo {
+    version: 1.0.0
+    scope: public
+    systems: [csv-to-json@1.0.0]
+}

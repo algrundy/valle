@@ -17,7 +17,7 @@
 //!   unversioned one of the same name. This is VAPI's identity rule; it never
 //!   collapses versions.
 //! - A reference that names a locally declared legacy `component` records
-//!   that component in [`ResourceNode::declared`]. `vspace` deliberately does
+//!   that component in [`ResourceNode::declared`]. This module deliberately does
 //!   *not* rewrite the node id to the component's bare id: Valled's
 //!   historical rule (bare id wins) is one the *consumer* applies, via
 //!   [`ResourceNode::collapsed_id`], so VAPI can keep the versioned id. Both
@@ -37,7 +37,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use valang::{BlueprintRef, ComponentManifest, SystemManifest, ValangManifest, WorldManifest};
+use crate::{BlueprintRef, ComponentManifest, SystemManifest, ValangManifest, WorldManifest};
 
 /// The single failure mode of graph derivation: a world binds a system the
 /// manifest never declares. Consumers surface this as a diagnostic (VAPI)

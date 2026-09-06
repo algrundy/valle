@@ -170,7 +170,7 @@ fn installation_identity_is_never_the_component_release_identity() -> anyhow::Re
     // `TramPlan::binding` resolves.
     assert_eq!(binding.id, "extract-10k");
     // The component id is the release named by `uses`.
-    assert_eq!(binding.component_id.as_str(), "extract-10k");
+    assert_eq!(binding.component_id.as_str(), "virgil:sec-filing-extractor");
 
     Ok(())
 }
@@ -184,7 +184,7 @@ fn component_version_comes_from_uses_not_from_the_system_version() -> anyhow::Re
     // release can never be resolved for it.
     assert_eq!(
         binding.version.as_ref().map(ComponentVersion::as_str),
-        Some("2.3.4")
+        Some("1.0.0")
     );
     Ok(())
 }
@@ -208,11 +208,10 @@ world sec-research { version: 1.0.0
 "#,
     )?;
 
-    assert_eq!(binding.component_id.as_str(), "extract-10k");
+    assert_eq!(binding.component_id.as_str(), "virgil:sec-filing-extractor");
     // Unversioned `uses` deliberately pins nothing: the active release wins
     // at schedule time.
-    let component_version = ComponentVersion::declared("2.3.4".to_string())?;
-    assert_eq!(binding.version, Some(component_version));
+    assert_eq!(binding.version, None);
     Ok(())
 }
 
@@ -251,21 +250,22 @@ fn the_release_named_by_uses_is_the_one_the_binding_authorizes() -> anyhow::Resu
     let binding = only_binding(EXTRACTOR_WORLD)?;
 
     // The registered release named by `uses` is authorized...
-    binding.authorize_descriptor(&descriptor("extract-10k", "2.3.4")?)?;
+    binding.authorize_descriptor(&descriptor("virgil:sec-filing-extractor", "1.0.0")?)?;
 
     // ...while a descriptor carrying the *installation's* identity — what the
     // planner used to emit — is rejected, which is exactly the failure this
     // planner bug produced downstream.
     let error = binding
-        .authorize_descriptor(&descriptor("valle:sec-filing-extractor", "2.3.4")?)
+        .authorize_descriptor(&descriptor("extract-10k", "1.0.0")?)
         .expect_err("the installation id is not a component release id");
     assert!(error.to_string().contains("does not match"));
 
     // A right-name/wrong-version release is rejected too, because `uses`
     // pinned the version.
     let error = binding
-        .authorize_descriptor(&descriptor("valle:sec-filing-extractor", "9.9.9")?)
+        .authorize_descriptor(&descriptor("virgil:sec-filing-extractor", "9.9.9")?)
         .expect_err("a pinned version must be enforced");
+    assert!(error.to_string().contains("does not match"));
 
     Ok(())
 }
@@ -302,16 +302,52 @@ world demo { version: 1.0.0
 
     assert_eq!(bindings.len(), 2);
     assert_eq!(bindings[0].id, "normalize");
-    assert_eq!(bindings[0].component_id.as_str(), "normalize");
+    assert_eq!(bindings[0].component_id.as_str(), "valle:normalizer");
     assert_eq!(
         bindings[0].version.as_ref().map(ComponentVersion::as_str),
-        Some("1.0.0")
+        Some("2.0.0")
     );
     assert_eq!(bindings[1].id, "nominate");
-    assert_eq!(bindings[1].component_id.as_str(), "nominate");
+    assert_eq!(bindings[1].component_id.as_str(), "valle:nominator");
     assert_eq!(
         bindings[1].version.as_ref().map(ComponentVersion::as_str),
-        Some("1.0.0")
+        Some("3.1.0")
+    );
+    Ok(())
+}
+
+#[test]
+fn local_csv_demo_compiles_to_the_worker_release_and_routes() -> anyhow::Result<()> {
+    let manifest = valang::compile(
+        include_str!("../examples/local-csv.val"),
+        CompileOptions::system(LanguageProfile::Valle),
+    )?;
+    let deployments = planner::compile("demo-manifest", &manifest, &config())?;
+
+    assert_eq!(deployments.len(), 1);
+    let deployment = &deployments[0];
+    assert_eq!(deployment.world_id, "valled-demo");
+    assert_eq!(deployment.runners.len(), 1);
+    let runner = &deployment.runners[0].plan;
+    assert_eq!(runner.tram_id, "csv");
+    assert_eq!(runner.bindings[0].id, "csv-to-json");
+    assert_eq!(
+        runner.bindings[0].component_id.as_str(),
+        "virgil.csv-to-json"
+    );
+    assert_eq!(
+        runner.bindings[0]
+            .version
+            .as_ref()
+            .map(ComponentVersion::as_str),
+        Some("0.1.0")
+    );
+    assert_eq!(
+        runner.transport.input,
+        InputTransport::Nats {
+            subject: "valle.worlds.valled-demo.csv.runs".into(),
+            consumer: "vworker-valled-demo-csv".into(),
+        }
     );
     Ok(())
 }

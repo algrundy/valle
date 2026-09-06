@@ -12,7 +12,9 @@ use crate::{
         postgres::PostgresRepository,
         queries::{
             insert::INSERT_RUNTIME_INSTANCE,
-            update::{DELETE_RUNTIME_INSTANCES, SET_RUNNER_RUNTIME_STATUS},
+            update::{
+                DELETE_RUNTIME_INSTANCES, SET_DEPLOYMENT_RUNTIME_STATUS, SET_RUNNER_RUNTIME_STATUS,
+            },
         },
     },
     deploy::runtime::RunnerOutcome,
@@ -20,6 +22,24 @@ use crate::{
 };
 
 impl PostgresRepository {
+    pub async fn record_deployment_runtime_status(
+        &self,
+        deployment_id: Uuid,
+        status: &str,
+    ) -> Result<(), ControlPlaneError> {
+        let result = sqlx::query(SET_DEPLOYMENT_RUNTIME_STATUS)
+            .bind(deployment_id)
+            .bind(status)
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() != 1 {
+            return Err(ControlPlaneError::Invalid(format!(
+                "deployment `{deployment_id}` does not exist"
+            )));
+        }
+        Ok(())
+    }
+
     /// Records one runner's actuation result and its instances atomically.
     ///
     /// Status and instances move together on purpose: a runner marked healthy

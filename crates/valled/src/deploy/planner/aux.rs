@@ -109,8 +109,13 @@ pub fn binding(system: &SystemManifest) -> anyhow::Result<ComponentBinding> {
     Ok(ComponentBinding {
         id: system.id.clone(),
         component_type: ComponentType::Worker,
-        component_id: ComponentId::declared(&system.id)?,
-        version: Some(ComponentVersion::declared(&system.version)?),
+        component_id: ComponentId::declared(&system.uses.name)?,
+        version: system
+            .uses
+            .version
+            .as_deref()
+            .map(ComponentVersion::declared)
+            .transpose()?,
         // Legacy worker contracts mirror ECS read/write access. The exact ECS
         // composition query is preserved separately in `ecs_systems`. Contract
         // and component-type ids are always the bare blueprint/fact name —

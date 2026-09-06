@@ -1,0 +1,23 @@
+{
+  "world_id": "valled-demo",
+  "system_id": "csv-to-json",
+  "execution_id": "local-csv-execution",
+  "trace_id": "local-csv-trace",
+  "idempotency_key": "local-csv-work",
+  "inputs": [
+    {
+      "contract": "document.csv",
+      "object": {
+        "store_id": "primary",
+        "bucket": "valle-evidence",
+        "object_key": "inputs/companies.csv",
+        "digest": {
+          "algorithm": "blake3",
+          "hex": "c44b5c8900274beab273ead5dc0cb23316be9edab662d5f21f9590880517e3f7"
+        },
+        "size_bytes": 102,
+        "media_type": "text/csv"
+      }
+    }
+  ]
+}

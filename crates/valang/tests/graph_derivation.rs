@@ -1,5 +1,7 @@
-use valang::{CompileOptions, LanguageProfile, ValangManifest, compile};
-use vspace::{GraphError, GraphNode, NodeKind, ResourceNode, WorldGraph, derive_world_graph};
+use valang::{
+    CompileOptions, GraphError, GraphNode, LanguageProfile, NodeKind, ResourceNode, ValangManifest,
+    WorldGraph, compile, derive_world_graph,
+};
 
 fn compiled(source: &str) -> ValangManifest {
     compile(source, CompileOptions::system(LanguageProfile::Valle)).expect("source must compile")
@@ -339,7 +341,7 @@ world demo {
     assert_eq!(bare.collapsed_id(), "raw");
 
     // The collapse mapping Valled consumes maps both onto the bare id.
-    let collapsed = vspace::collapsed_resource_ids(&graph);
+    let collapsed = valang::collapsed_resource_ids(&graph);
     assert_eq!(collapsed.get("raw@1.0.0").map(String::as_str), Some("raw"));
     assert_eq!(collapsed.get("raw").map(String::as_str), Some("raw"));
 

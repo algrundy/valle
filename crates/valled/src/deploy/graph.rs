@@ -1,18 +1,19 @@
 use std::collections::BTreeSet;
 
 use serde::Serialize;
-use valang::{ValangManifest, WorldManifest};
-use vspace::{NodeKind, WorldGraph, collapsed_resource_ids, derive_world_graph};
+use valang::{
+    NodeKind, ValangManifest, WorldGraph, WorldManifest, collapsed_resource_ids, derive_world_graph,
+};
 
 use crate::proto::domain::{ResourceOwner, Topology, TopologyEdge, TopologyNode};
 
 /// Builds the ECS access graph for one world by deriving the shared
-/// `vspace` world graph and translating it into this crate's deployment
+/// shared Valang world graph and translating it into this crate's deployment
 /// types. Read edges point from components/blueprints to systems; write
 /// edges point from systems to components/blueprints.
 ///
 /// All traversal, deduplication, reference resolution, and ordering rules
-/// live in `vspace::graph`. This function only applies Valled's own
+/// live in `valang::graph`. This function only applies Valled's own
 /// identity on top: a resource that names a locally declared legacy
 /// `component` is identified by the component's bare id (the historical
 /// collapse that drops the version from the node/edge id, since schema v3

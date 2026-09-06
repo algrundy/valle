@@ -2,13 +2,12 @@
 //!
 //! Every response here comes from actually compiling a world's Valang
 //! source with the real compiler (`valang::compile`) and deriving a graph
-//! from the resulting manifest with the shared `vspace` crate — nothing is
+//! from the resulting manifest with `valang::graph` — nothing is
 //! hand-authored fixture JSON, the same discipline the rest of `vapi`
 //! already follows for query execution.
 
 use tonic::{Request, Response, Status};
-use valang::{ValangManifest, WorldManifest, compile};
-use vspace::{GraphError, NodeKind, derive_world_graph};
+use valang::{GraphError, NodeKind, ValangManifest, WorldManifest, compile, derive_world_graph};
 
 use crate::{
     AppState,
@@ -133,7 +132,7 @@ fn graph_diagnostic(error: &GraphError) -> QueryDiagnostic {
 }
 
 /// Builds the builder canvas for one already-resolved world by deriving the
-/// shared `vspace` world graph and translating it into canvas protobufs: a
+/// shared Valang world graph and translating it into canvas protobufs: a
 /// node per bound system, a node per blueprint/fact any of those systems
 /// reads or writes, read/write edges between them, and the two summary
 /// counts the canvas header shows.

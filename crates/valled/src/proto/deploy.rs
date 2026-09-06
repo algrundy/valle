@@ -52,8 +52,8 @@ pub struct DeploymentConfig {
 impl DeploymentConfig {
     pub fn from_environment() -> anyhow::Result<Self> {
         Ok(Self {
-            worker_image: required("valle_WORKER_IMAGE")?,
-            plan_bucket: optional("valle_PLAN_BUCKET", "valle-plans"),
+            worker_image: required("VALLE_WORKER_IMAGE")?,
+            plan_bucket: optional("VALLE_PLAN_BUCKET", "valle-plans"),
             minio_endpoint: required("MINIO_ENDPOINT")?,
             minio_region: optional("MINIO_REGION", "us-east-1"),
             minio_access_key: required("MINIO_ACCESS_KEY")?,

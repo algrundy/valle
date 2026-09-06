@@ -91,21 +91,18 @@ pub struct ScheduleArgs {
 
 #[derive(Debug, Args)]
 pub struct AcceptanceArgs {
-    /// The world whose pipeline is being verified.
-    #[arg(long, value_name = "ID")]
-    pub world_id: String,
-    /// The runner (`run-on` pool) whose output subject carries results.
-    #[arg(long, value_name = "ID", default_value = "csv")]
-    pub runner_id: String,
-    /// Bucket holding worker output objects.
-    #[arg(long, env = "VWORKER_OUTPUT_BUCKET", default_value = "valle-results")]
-    pub output_bucket: String,
+    /// Initial work to schedule after stream baselines are captured.
+    #[arg(long, value_name = "PATH")]
+    pub work_file: PathBuf,
     /// Exact byte length the single result object must have.
     #[arg(long, default_value_t = 145)]
     pub expect_bytes: u64,
-    /// Substrings every result object must contain, repeatable.
-    #[arg(long = "expect-contains", value_name = "TEXT")]
-    pub expect_contains: Vec<String>,
+    /// Contract the single output must carry.
+    #[arg(long, default_value = "records.csv.json")]
+    pub expect_contract: String,
+    /// Record count both the envelope and result body must contain.
+    #[arg(long, default_value_t = 2)]
+    pub expect_records: u64,
     /// How long to wait for a result to appear.
     #[arg(long, value_name = "SECONDS", default_value_t = 60)]
     pub timeout_seconds: u64,

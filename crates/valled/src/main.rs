@@ -57,8 +57,8 @@ async fn run_daemon() -> anyhow::Result<()> {
         .await?;
     sqlx::migrate!().run(&pool).await?;
     let repository = PostgresRepository::new(pool);
-    let poll_interval = Duration::from_millis(environment_u64("valleD_POLL_MS", 5_000)?);
-    let batch_size = environment_i64("valleD_CLAIM_BATCH", 32)?;
+    let poll_interval = Duration::from_millis(environment_u64("VALLED_POLL_MS", 5_000)?);
+    let batch_size = environment_i64("VALLED_CLAIM_BATCH", 32)?;
     let deployer = Deployer::new(DeploymentConfig::from_environment()?)?;
     let daemon = VDaemon::new(
         repository.clone(),

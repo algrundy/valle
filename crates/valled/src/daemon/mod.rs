@@ -216,9 +216,9 @@ impl VDaemon {
                                 "runner did not come up"
                             );
                         }
-                        self.record_outcome(deployment, actuator.kind(), outcome)
-                            .await;
                     }
+                    self.record_outcomes(deployment, actuator.kind(), &outcomes)
+                        .await;
                 }
                 Err(error) => {
                     tracing::error!(
@@ -238,37 +238,60 @@ impl VDaemon {
             .actuator
             .as_ref()
             .map_or("unknown", |actuator| actuator.kind());
-        for runner in &deployment.runners {
-            self.record_outcome(
-                deployment,
-                kind,
-                &RunnerOutcome {
-                    runner_id: runner.plan.tram_id.clone(),
-                    health: RunnerHealth::failed(reason),
-                    instances: Vec::new(),
-                },
-            )
-            .await;
-        }
+        let outcomes = deployment
+            .runners
+            .iter()
+            .map(|runner| RunnerOutcome {
+                runner_id: runner.plan.tram_id.clone(),
+                health: RunnerHealth::failed(reason),
+                instances: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        self.record_outcomes(deployment, kind, &outcomes).await;
     }
 
-    async fn record_outcome(
+    async fn record_outcomes(
         &self,
         deployment: &DeploymentPlan,
         runtime_kind: &str,
-        outcome: &RunnerOutcome,
+        outcomes: &[RunnerOutcome],
     ) {
-        if let Err(error) = self
-            .repository
-            .record_runner_outcome(deployment.deployment_id, runtime_kind, outcome)
-            .await
-        {
-            tracing::error!(
-                deployment_id = %deployment.deployment_id,
-                runner_id = %outcome.runner_id,
-                %error,
-                "could not record runner runtime status"
-            );
+        let mut all_recorded = true;
+        for outcome in outcomes {
+            if let Err(error) = self
+                .repository
+                .record_runner_outcome(deployment.deployment_id, runtime_kind, outcome)
+                .await
+            {
+                all_recorded = false;
+                tracing::error!(
+                    deployment_id = %deployment.deployment_id,
+                    runner_id = %outcome.runner_id,
+                    %error,
+                    "could not record runner runtime status"
+                );
+            }
+        }
+        if all_recorded {
+            let status = if outcomes
+                .iter()
+                .all(|outcome| outcome.health == RunnerHealth::Healthy)
+            {
+                "healthy"
+            } else {
+                "failed"
+            };
+            if let Err(error) = self
+                .repository
+                .record_deployment_runtime_status(deployment.deployment_id, status)
+                .await
+            {
+                tracing::error!(
+                    deployment_id = %deployment.deployment_id,
+                    %error,
+                    "could not record deployment runtime status"
+                );
+            }
         }
     }
 }
