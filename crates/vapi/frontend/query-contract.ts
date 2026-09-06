@@ -29,10 +29,11 @@ export interface QueryDraft {
   queryId: string;
   worldId: string;
   components: {
-    all?: string[];
-    any?: string[];
-    none?: string[];
-    changed?: string[];
+    // Targets this query reads, e.g. "tracked-company" or a version-pinned
+    // fact "annual-revenue@1.0.0". Schema v4 dropped composition semantics
+    // from the query plane — VAPI now hard-rejects any/none/changed rather
+    // than silently ignoring them, so this type doesn't offer them at all.
+    all: string[];
   };
   predicates?: Array<{
     componentId: string;
@@ -47,34 +48,28 @@ export interface QueryDraft {
 
 export interface QueryContract extends QueryDraft {
   contractVersion: 1;
-  components: {
-    all: string[];
-    any: string[];
-    none: string[];
-    changed: string[];
-  };
   predicates: NonNullable<QueryDraft["predicates"]>;
   orderBy: NonNullable<QueryDraft["orderBy"]>;
   limit: number;
 }
 
 const ID = /^[A-Za-z0-9_.-]+$/;
+// A query target is a bare identifier, optionally pinned to a version:
+// "annual-revenue" or "annual-revenue@1.0.0" — matches VAPI's
+// `parse_blueprint_ref` and Valang's own `versioned_ident` grammar.
+const TARGET = /^[A-Za-z0-9_.-]+(@[A-Za-z0-9_.-]+)?$/;
 
 export function buildQueryContract(draft: QueryDraft): QueryContract {
   requireId("queryId", draft.queryId);
   requireId("worldId", draft.worldId);
   const all = unique(draft.components.all);
-  const any = unique(draft.components.any);
-  const none = unique(draft.components.none);
-  const changed = unique(draft.components.changed);
-  if (all.length === 0 && any.length === 0) {
-    throw new Error("A query must require at least one component");
+  if (all.length === 0) {
+    throw new Error("A query must target at least one blueprint or fact");
   }
-  for (const component of [...all, ...any, ...none, ...changed]) {
-    requireId("component", component);
-  }
-  if (changed.some((component) => !all.includes(component) && !any.includes(component))) {
-    throw new Error("Changed components must also occur in all or any");
+  for (const target of all) {
+    if (!TARGET.test(target)) {
+      throw new Error(`"${target}" is not a valid target (name or name@version)`);
+    }
   }
   if (draft.projections.length === 0) {
     throw new Error("At least one projection is required");
@@ -86,15 +81,15 @@ export function buildQueryContract(draft: QueryDraft): QueryContract {
   return {
     ...draft,
     contractVersion: QUERY_CONTRACT_VERSION,
-    components: { all, any, none, changed },
+    components: { all },
     predicates: draft.predicates ?? [],
     orderBy: draft.orderBy ?? [],
     limit,
   };
 }
 
-function unique(values: string[] | undefined): string[] {
-  return [...new Set(values ?? [])].sort();
+function unique(values: string[]): string[] {
+  return [...new Set(values)].sort();
 }
 
 function requireId(field: string, value: string): void {

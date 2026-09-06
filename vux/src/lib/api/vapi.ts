@@ -12,29 +12,12 @@ import {
 import type {
 	DocumentViewEnvelope,
 	TableViewEnvelope,
+	TramGraphViewEnvelope,
 	XYViewEnvelope
 } from '$lib/views/contracts';
 
-export type GraphEntity = {
-	id: string;
-	name: string;
-	kind: 'organization' | 'person' | 'document' | 'source';
-	x: number;
-	y: number;
-	facts: number;
-	subtitle: string;
-};
-
-export type GraphLink = {
-	from: string;
-	to: string;
-	label: string;
-	evidence: number;
-};
-
 export type ApiFixtures = {
-	entities: GraphEntity[];
-	links: GraphLink[];
+	tramGraph: TramGraphViewEnvelope;
 	document: DocumentViewEnvelope;
 	xy: XYViewEnvelope;
 	table: TableViewEnvelope;
@@ -47,15 +30,15 @@ const transport = createGrpcWebTransport({
 const queryClient = createClient(QueryService, transport);
 
 export async function loadApiFixtures(): Promise<ApiFixtures> {
-	const [graph, document, xy, table] = await Promise.all([
-		queryClient.executeQuery({ preferredView: ApiViewKind.ENTITY_GRAPH }),
+	const [tramGraph, document, xy, table] = await Promise.all([
+		queryClient.executeQuery({ preferredView: ApiViewKind.TRAM_GRAPH }),
 		queryClient.executeQuery({ preferredView: ApiViewKind.DOCUMENT }),
 		queryClient.executeQuery({ preferredView: ApiViewKind.XY }),
 		queryClient.executeQuery({ preferredView: ApiViewKind.TABLE })
 	]);
 
 	return {
-		...convertGraph(graph),
+		tramGraph: convertTramGraph(tramGraph),
 		document: convertDocument(document),
 		xy: convertXy(xy),
 		table: convertTable(table)
@@ -73,31 +56,33 @@ function metadata(view: ApiViewEnvelope) {
 	};
 }
 
-function convertGraph(view: ApiViewEnvelope): Pick<ApiFixtures, 'entities' | 'links'> {
-	if (view.data.case !== 'entityGraph') throw new Error('vapi returned the wrong graph payload');
+function convertTramGraph(view: ApiViewEnvelope): TramGraphViewEnvelope {
+	if (view.data.case !== 'tramGraph') throw new Error('vapi returned the wrong tram graph payload');
 	const graph = view.data.value;
 	return {
-		entities: graph.nodes.map((node) => ({
-			id: node.id,
-			name: node.label,
-			kind: entityKind(node.entityType),
-			x: node.x * 100,
-			y: node.y * 100,
-			facts: 0,
-			subtitle: node.subtitle
-		})),
-		links: graph.edges.map((edge) => ({
-			from: edge.sourceId,
-			to: edge.targetId,
-			label: edge.relation,
-			evidence: edge.evidenceIds.length
-		}))
+		...metadata(view),
+		kind: 'tram_graph',
+		data: {
+			nodes: graph.nodes.map((node) => ({
+				id: node.tramId,
+				label: node.label,
+				subtitle: node.subtitle,
+				x: node.x * 100,
+				y: node.y * 100,
+				components: node.components.map((component) => ({
+					componentId: component.componentId,
+					label: component.label
+				}))
+			})),
+			edges: graph.edges.map((edge) => ({
+				id: edge.id,
+				from: edge.sourceTramId,
+				to: edge.targetTramId,
+				relation: edge.relation,
+				evidenceCount: edge.evidenceIds.length
+			}))
+		}
 	};
-}
-
-function entityKind(kind: string): GraphEntity['kind'] {
-	if (kind === 'person' || kind === 'document' || kind === 'source') return kind;
-	return 'organization';
 }
 
 function convertDocument(view: ApiViewEnvelope): DocumentViewEnvelope {
@@ -206,4 +191,3 @@ function scalarValue(kind: { case: string | undefined; value?: unknown }): strin
 	if (kind.case === 'stringValue') return String(kind.value);
 	return '';
 }
-

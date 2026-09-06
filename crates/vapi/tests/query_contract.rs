@@ -1,3 +1,4 @@
+use valang::BlueprintRef;
 use vapi::{
     AppState,
     proto::{
@@ -17,7 +18,7 @@ fn contract() -> QueryContract {
         components: Some(ComponentMatch {
             all: vec!["position".into(), "service-state".into()],
             any: vec![],
-            none: vec!["retired".into()],
+            none: vec![],
             changed: vec![],
         }),
         predicates: vec![ComponentPredicate {
@@ -55,7 +56,13 @@ fn protobuf_contract_lowers_to_a_canonical_valang_query() {
     let query = compile_contract(&contract()).unwrap();
     assert_eq!(query.id, "active-trams");
     assert_eq!(query.world, "city-fleet");
-    assert_eq!(query.components.all, ["position", "service-state"]);
+    assert_eq!(
+        query.targets,
+        [
+            BlueprintRef::unversioned("position"),
+            BlueprintRef::unversioned("service-state"),
+        ]
+    );
     assert!(query.predicates[0].value.starts_with("string:"));
     assert_eq!(query.select, ["tram.tram_id", "position.stop"]);
     assert!(query.digest.starts_with("blake3:"));
@@ -68,6 +75,25 @@ fn public_contract_is_not_a_parser_ast() {
     assert!(!proto.contains("Ast"));
     assert!(!proto.contains("SourceLocation"));
     assert!(!proto.contains("ParsedDeclaration"));
+}
+
+#[test]
+fn any_none_changed_are_rejected_not_silently_dropped() {
+    let mut query = contract();
+    query.components.as_mut().unwrap().none = vec!["retired".into()];
+    let error = lower(&query).unwrap_err();
+    assert_eq!(error.field, "components");
+}
+
+#[test]
+fn a_target_may_pin_a_version() {
+    let mut query = contract();
+    query.components.as_mut().unwrap().all = vec!["annual-revenue@1.0.0".into()];
+    let lowered = lower(&query).unwrap();
+    assert_eq!(
+        lowered.targets,
+        [BlueprintRef::versioned("annual-revenue", "1.0.0")]
+    );
 }
 
 #[test]

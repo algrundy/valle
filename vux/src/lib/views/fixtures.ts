@@ -1,4 +1,71 @@
-import type { DocumentViewEnvelope, TableViewEnvelope, XYViewEnvelope } from './contracts';
+import type {
+	DocumentViewEnvelope,
+	TableViewEnvelope,
+	TramGraphViewEnvelope,
+	XYViewEnvelope
+} from './contracts';
+
+export const tramGraphFixture: TramGraphViewEnvelope = {
+	id: 'view:tram-graph:whole-foods',
+	kind: 'tram_graph',
+	title: 'Whole Foods Market',
+	subtitle: 'Material relationships · last 3 years',
+	generatedAt: '2026-08-06T14:20:00Z',
+	queryRevision: 'query:trams:9',
+	data: {
+		nodes: [
+			{
+				id: 'whole-foods',
+				label: 'Whole Foods',
+				subtitle: 'Retailer · Amazon subsidiary',
+				x: 48,
+				y: 43,
+				components: [
+					{ componentId: 'sec-filing', label: 'SEC filing' },
+					{ componentId: 'annual-revenue', label: 'Annual revenue' }
+				]
+			},
+			{
+				id: 'us-dairy',
+				label: 'US Dairy',
+				subtitle: 'Food producer',
+				x: 73,
+				y: 23,
+				components: [{ componentId: 'tracked-company', label: 'Tracked company' }]
+			},
+			{
+				id: 'organic-milk',
+				label: 'Organic Milk',
+				subtitle: 'Product organization',
+				x: 20,
+				y: 20,
+				components: [{ componentId: 'tracked-company', label: 'Tracked company' }]
+			},
+			{
+				id: 'mara-vale',
+				label: 'Mara Vale',
+				subtitle: 'Officer · Director',
+				x: 76,
+				y: 70,
+				components: [{ componentId: 'financial-candidate', label: 'Financial candidate' }]
+			},
+			{
+				id: 'def14a',
+				label: '2026 Proxy',
+				subtitle: 'DEF 14A · 4 days ago',
+				x: 24,
+				y: 72,
+				components: [{ componentId: 'filing-search-document', label: 'Search document' }]
+			}
+		],
+		edges: [
+			{ id: 'e1', from: 'organic-milk', to: 'us-dairy', relation: 'supplied by', evidenceCount: 6 },
+			{ id: 'e2', from: 'us-dairy', to: 'whole-foods', relation: 'supplies', evidenceCount: 11 },
+			{ id: 'e3', from: 'whole-foods', to: 'mara-vale', relation: 'officer', evidenceCount: 8 },
+			{ id: 'e4', from: 'whole-foods', to: 'def14a', relation: 'disclosed in', evidenceCount: 18 }
+		]
+	}
+};
 
 export const documentFixture: DocumentViewEnvelope = {
 	id: 'view:document:whole-foods-proxy',

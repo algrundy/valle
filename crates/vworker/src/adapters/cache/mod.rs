@@ -1,3 +1,8 @@
+mod aux;
+pub mod keyring;
+mod proto;
+
+
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -21,84 +26,16 @@ use valle_core::{
     },
 };
 
+use crate::adapters::cache::{aux::{cache_key, make_read_only, verify_bytes, verify_file}, keyring::DescriptorKeyring, proto::{CacheEntry, CacheState}};
+
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-/// Trusted descriptor signing keys, keyed by the exact id carried in a
-/// `SignedObjectRef`. Unknown keys fail closed.
-#[derive(Clone, Default)]
-pub struct DescriptorKeyring {
-    keys: HashMap<String, VerifyingKey>,
-}
-
-impl DescriptorKeyring {
-    pub fn from_json(value: &str) -> anyhow::Result<Self> {
-        let encoded: HashMap<String, String> = serde_json::from_str(value)?;
-        anyhow::ensure!(!encoded.is_empty(), "descriptor keyring is empty");
-        let mut keys = HashMap::with_capacity(encoded.len());
-        for (id, value) in encoded {
-            validate_key_id(&id)?;
-            let bytes = STANDARD
-                .decode(value.trim())
-                .map_err(|error| anyhow::anyhow!("invalid descriptor key `{id}`: {error}"))?;
-            let bytes: [u8; 32] = bytes.try_into().map_err(|bytes: Vec<u8>| {
-                anyhow::anyhow!(
-                    "descriptor key `{id}` is {} bytes; Ed25519 keys are 32 bytes",
-                    bytes.len()
-                )
-            })?;
-            let key = VerifyingKey::from_bytes(&bytes)?;
-            anyhow::ensure!(
-                keys.insert(id, key).is_none(),
-                "duplicate descriptor key id"
-            );
-        }
-        Ok(Self { keys })
-    }
-
-    pub fn verify(&self, reference: &SignedObjectRef) -> anyhow::Result<()> {
-        reference.validate()?;
-        anyhow::ensure!(
-            reference.payload_kind == COMPONENT_DESCRIPTOR_PAYLOAD_KIND,
-            "signed object is not a component descriptor"
-        );
-        anyhow::ensure!(
-            reference.schema_version == COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
-            "unsupported component descriptor schema version"
-        );
-        let key = self.keys.get(&reference.signing_key_id).ok_or_else(|| {
-            anyhow::anyhow!(
-                "descriptor signing key `{}` is not trusted",
-                reference.signing_key_id
-            )
-        })?;
-        let signature = Signature::from_slice(&reference.signature)?;
-        key.verify(&descriptor_signature_payload(reference)?, &signature)?;
-        Ok(())
-    }
-}
-
-/// Content-addressed, size-bounded disk cache. A cached file is verified once
-/// per worker process, then its immutable digest path is reused without
-/// downloading or hashing it again on every invocation.
 pub struct CachedArtifactResolver {
     store: Arc<dyn ArtifactStore>,
     root: PathBuf,
     maximum_bytes: u64,
     state: Mutex<CacheState>,
     keyring: DescriptorKeyring,
-}
-
-#[derive(Default)]
-struct CacheState {
-    entries: HashMap<String, CacheEntry>,
-    bytes: u64,
-    clock: u64,
-}
-
-struct CacheEntry {
-    path: PathBuf,
-    size_bytes: u64,
-    last_used: u64,
 }
 
 impl CachedArtifactResolver {
@@ -235,53 +172,4 @@ impl ArtifactResolver for CachedArtifactResolver {
         self.keyring.verify(object)?;
         self.resolve_object(&object.object).await
     }
-}
-
-fn cache_key(digest: &ContentDigest) -> String {
-    let algorithm = match digest.algorithm() {
-        DigestAlgorithm::Blake3 => "blake3",
-        DigestAlgorithm::Sha256 => "sha256",
-    };
-    format!("{algorithm}-{}", digest.hex())
-}
-
-async fn verify_file(path: &Path, object: &ObjectRef) -> anyhow::Result<()> {
-    let metadata = tokio::fs::metadata(path).await?;
-    anyhow::ensure!(
-        metadata.len() == object.size_bytes(),
-        "cached object size mismatch"
-    );
-    let bytes = tokio::fs::read(path).await?;
-    verify_bytes(&bytes, object)
-}
-
-fn verify_bytes(bytes: &[u8], object: &ObjectRef) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        bytes.len() as u64 == object.size_bytes(),
-        "object size does not match reference"
-    );
-    let actual = match object.digest().algorithm() {
-        DigestAlgorithm::Blake3 => blake3::hash(bytes).to_hex().to_string(),
-        DigestAlgorithm::Sha256 => format!("{:x}", Sha256::digest(bytes)),
-    };
-    anyhow::ensure!(actual == object.digest().hex(), "object digest mismatch");
-    Ok(())
-}
-
-async fn make_read_only(path: &Path) -> anyhow::Result<()> {
-    let mut permissions = tokio::fs::metadata(path).await?.permissions();
-    permissions.set_readonly(true);
-    tokio::fs::set_permissions(path, permissions).await?;
-    Ok(())
-}
-
-fn validate_key_id(value: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(!value.is_empty(), "descriptor key id is empty");
-    anyhow::ensure!(
-        value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')),
-        "descriptor key id contains an unsupported character"
-    );
-    Ok(())
 }

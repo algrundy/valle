@@ -29,6 +29,15 @@ service ExecutionService {
   rpc WatchExecution(WatchExecutionRequest) returns (stream ExecutionEvent);
 }
 
+// Backs the visual system/world builder. VAPI compiles the named world's
+// Valang source with the real compiler (see the `valang` crate) and derives
+// this graph from the resulting manifest — it is never hand-authored data.
+service BuildService {
+  rpc ListWorlds(ListWorldsRequest) returns (ListWorldsResponse);
+  rpc GetSystemGraph(GetSystemGraphRequest) returns (SystemGraph);
+  rpc ValidateSystem(ValidateSystemRequest) returns (SystemValidation);
+}
+
 message QueryContract {
   uint32 contract_version = 1;
   string query_id = 2;
@@ -313,4 +322,70 @@ message ExecutionEvent {
   string stage = 3;
   string message = 4;
   google.protobuf.Timestamp occurred_at = 5;
+}
+
+message ListWorldsRequest { string space_id = 1; }
+
+message ListWorldsResponse { repeated WorldSummary worlds = 1; }
+
+// A world's build health at a glance, computed by actually compiling it —
+// not a stored flag that can drift from the source.
+message WorldSummary {
+  string id = 1;
+  string label = 2;
+  bool valid = 3;
+  uint32 system_count = 4;
+  uint32 blueprint_count = 5;
+}
+
+message GetSystemGraphRequest { string world_id = 1; }
+
+// The builder canvas for one world: every system it binds, every
+// blueprint/fact those systems read or write, and the read/write edges
+// between them. `parallel_path_count` counts the world's independent
+// terminal outputs — blueprints/facts that something writes but nothing
+// else in the world reads back — which is what actually fans out into
+// separately-running branches on the canvas.
+message SystemGraph {
+  string world_id = 1;
+  string world_label = 2;
+  bool valid = 3;
+  repeated BuildNode nodes = 4;
+  repeated BuildEdge edges = 5;
+  uint32 blueprint_count = 6;
+  uint32 parallel_path_count = 7;
+  repeated QueryDiagnostic diagnostics = 8;
+}
+
+enum BuildNodeKind {
+  BUILD_NODE_KIND_UNSPECIFIED = 0;
+  BUILD_NODE_KIND_SYSTEM = 1;
+  BUILD_NODE_KIND_BLUEPRINT = 2;
+}
+
+message BuildNode {
+  string id = 1;
+  string label = 2;
+  BuildNodeKind kind = 3;
+  // For a system node: its declared `role` (target, extractor,
+  // fact-compiler, indexer, ...). For a blueprint node: an inferred
+  // category ("fact" if a fact-compiler system writes it, "data"
+  // otherwise) — Valang blueprints don't declare a role of their own.
+  string role = 4;
+  // Secondary caption: a system's `uses` component, or a blueprint's
+  // pinned version.
+  string detail = 5;
+}
+
+message BuildEdge {
+  string source_id = 1;
+  string target_id = 2;
+}
+
+message ValidateSystemRequest { string world_id = 1; }
+
+message SystemValidation {
+  bool valid = 1;
+  repeated QueryDiagnostic diagnostics = 2;
+  string manifest_digest = 3;
 }

@@ -44,7 +44,7 @@ pub fn compile(
             );
             if let Some((existing, existing_minimum, existing_maximum)) = runners
                 .iter_mut()
-                .find(|(runner, _, _)| runner.tram_id == system.runner)
+                .find(|(runner, _, _)| runner.tram_id == system.run_on)
             {
                 anyhow::ensure!(
                     existing.transport == candidate.transport
@@ -54,7 +54,7 @@ pub fn compile(
                         && *existing_minimum == minimum_replicas
                         && *existing_maximum == maximum_replicas,
                     "systems grouped into runner `{}` have incompatible runtime policy",
-                    system.runner
+                    system.run_on
                 );
                 existing.bindings.extend(candidate.bindings);
                 existing.ecs_systems.extend(candidate.ecs_systems);

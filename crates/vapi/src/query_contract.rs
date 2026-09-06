@@ -6,7 +6,7 @@
 use std::{error::Error, fmt};
 
 use valang::{
-    ComponentQueryManifest, FrontendQueryContract, QueryManifest, QueryOperator as ValangOperator,
+    BlueprintRef, FrontendQueryContract, QueryManifest, QueryOperator as ValangOperator,
     QueryOrder as ValangOrder, QueryPredicate as ValangPredicate, SortDirection as ValangDirection,
 };
 
@@ -54,6 +54,26 @@ pub fn lower(contract: &QueryContract) -> Result<FrontendQueryContract, QueryCon
         .components
         .as_ref()
         .ok_or_else(|| QueryContractError::new("components", "component match is required"))?;
+    // Schema v4 dropped `any`/`none`/`changed` from the query plane — a
+    // query now just names the facts/blueprints it targets (`all`), and
+    // VGate/the fact compiler own composition semantics, not this contract.
+    // The wire message keeps all four fields for backward compatibility, but
+    // silently ignoring a caller-supplied `none`/`any`/`changed` here would
+    // be a correctness bug (a query could return rows the caller meant to
+    // exclude), so an unsupported field is a hard rejection, not a no-op.
+    if !components.any.is_empty() || !components.none.is_empty() || !components.changed.is_empty()
+    {
+        return Err(QueryContractError::new(
+            "components",
+            "queries only support `all` targets; `any`/`none`/`changed` no longer apply",
+        ));
+    }
+    if components.all.is_empty() {
+        return Err(QueryContractError::new(
+            "components.all",
+            "at least one target is required",
+        ));
+    }
     if contract.projections.is_empty() {
         return Err(QueryContractError::new(
             "projections",
@@ -149,19 +169,39 @@ pub fn lower(contract: &QueryContract) -> Result<FrontendQueryContract, QueryCon
         })
         .collect::<Result<Vec<_>, _>>()?;
 
+    let targets = components
+        .all
+        .iter()
+        .map(|value| parse_blueprint_ref(value))
+        .collect::<Result<Vec<_>, _>>()?;
+
     Ok(FrontendQueryContract {
         id: contract.query_id.clone(),
         world: contract.world_id.clone(),
-        components: ComponentQueryManifest {
-            all: components.all.clone(),
-            any: components.any.clone(),
-            none: components.none.clone(),
-            changed: components.changed.clone(),
-        },
+        targets,
         predicates,
         select,
         order_by,
         limit: contract.limit,
+    })
+}
+
+/// Parses one `components.all` entry as a blueprint reference — `name` or
+/// `name@version` — matching Valang's own `versioned_ident` grammar, so a
+/// caller can pin a fact's version (`annual-revenue@1.0.0`) the same way a
+/// `.val` file would.
+fn parse_blueprint_ref(value: &str) -> Result<BlueprintRef, QueryContractError> {
+    if value.trim().is_empty() {
+        return Err(QueryContractError::new(
+            "components.all",
+            "target name is empty",
+        ));
+    }
+    Ok(match value.split_once('@') {
+        Some((name, version)) if !name.is_empty() && !version.is_empty() => {
+            BlueprintRef::versioned(name, version)
+        }
+        _ => BlueprintRef::unversioned(value),
     })
 }
 

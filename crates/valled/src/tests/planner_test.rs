@@ -25,20 +25,24 @@ component candidate { version: 1.0.0
  schema: valle:candidate@1 }
 system first {
  version: 1.0.0
- implements: valle:first@1.0.0
- all: [raw]
- changed: [raw]
+ uses: valle:first@1.0.0
+ match: {
+     all: [raw]
+     changed: [raw]
+ }
  reads: [raw]
  writes: [normalized]
- runner: documents
+ run-on: documents
 }
 system second {
  version: 1.0.0
- implements: valle:second@1.0.0
- all: [normalized]
+ uses: valle:second@1.0.0
+ match: {
+     all: [normalized]
+ }
  reads: [normalized]
  writes: [candidate]
- runner: documents
+ run-on: documents
 }
 world demo {
  version: 1.0.0
@@ -72,8 +76,10 @@ component shared { version: 1.0.0
  schema: valle:shared@1 }
 system run-shared {
  version: 1.0.0
- implements: valle:shared-system@1.0.0
- all: [shared]
+ uses: valle:shared-system@1.0.0
+ match: {
+     all: [shared]
+ }
  reads: [shared]
  writes: [shared]
 }
@@ -103,12 +109,16 @@ component rows { version: 1.0.0
  schema: valle:rows@1 }
 system reader {
  version: 1.0.0
- implements: valle:reader@1.0.0
- all: [request]
+ uses: valle:reader@1.0.0
+ match: {
+     all: [request]
+ }
  reads: [request]
  writes: [rows]
- clickhouse: readonly
- postgres: none
+ with: {
+     clickhouse: readonly
+     postgres: none
+ }
 }
 world analytics { version: 1.0.0
  systems: [reader@1.0.0] }

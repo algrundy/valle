@@ -1,15 +1,60 @@
-program = { SOI ~ gap* ~ (declaration ~ gap*)* ~ EOI }
-
+program     = { SOI ~ gap* ~ (declaration ~ gap*)* ~ EOI }
 declaration = { identifier ~ horizontal+ ~ identifier ~ gap* ~ "{" ~ body_gap* ~ (field ~ body_gap*)* ~ "}" }
 field       = { identifier ~ horizontal* ~ ":" ~ horizontal* ~ value ~ horizontal* ~ comma? ~ horizontal* ~ field_end }
 
-// Values remain strings at the syntax boundary. Lowering owns their meaning.
-value       = @{ value_part+ }
-value_part  = _{ quoted | list | object | bare }
-quoted      = { "\"" ~ ("\\" ~ ANY | !"\"" ~ ANY)* ~ "\"" }
-list        = { "[" ~ (quoted | list | object | !"]" ~ ANY)* ~ "]" }
-object      = { "{" ~ (quoted | list | object | !"}" ~ ANY)* ~ "}" }
-bare        = { !(NEWLINE | "}") ~ ANY }
+// Schema v4: values are actually typed at the grammar boundary instead of
+// being retained as opaque strings for a lowering pass to re-parse by hand.
+// `object`/`list` recurse into `value` themselves, so nested structures
+// (`match: { all: [...] }`, `rules: { identity: [...] }`) come out of the
+// parser already shaped, not as bracket-balanced text.
+//
+// `expression` is the deliberate exception: a handful of fields (fact
+// compiler `rules`, e.g. `accept-when: candidate.concept == "..."`) are
+// restricted rule expressions this compiler does not interpret — it keeps
+// the raw text verbatim rather than pretending to parse a language it
+// doesn't own. It is ordered last so every more specific shape gets a
+// chance first; `value_boundary` is what makes that ordering safe (see
+// below) rather than silently truncating longer expressions.
+value = _{ object | list | quoted | versioned_ident | boolean | number | plain_ident | expression }
+
+object       = { "{" ~ body_gap* ~ (object_entry ~ body_gap*)* ~ "}" }
+object_entry = { identifier ~ horizontal* ~ ":" ~ horizontal* ~ value ~ horizontal* ~ comma? }
+
+list = { "[" ~ gap* ~ (value ~ gap* ~ comma? ~ gap*)* ~ "]" }
+
+quoted       = ${ "\"" ~ inner_quoted ~ "\"" }
+inner_quoted = @{ ("\\" ~ ANY | !"\"" ~ ANY)* }
+
+// A bare token (identifier, versioned identifier, number, boolean) is only
+// allowed to "win" as that specific shape if what immediately follows it
+// is a real terminator. Without this, a PEG's ordered choice happily lets
+// `plain_ident` match just the leading word of `candidate.concept == "..."`
+// and then commits to that — pest does not backtrack out of an
+// already-succeeded alternative just because the rest of the field fails
+// to parse afterward. Requiring the boundary turns "matched a prefix" into
+// "failed to match at all" for those rules, so the choice correctly falls
+// through to `expression` instead of producing a confusing syntax error
+// pointed at the wrong place.
+value_boundary = _{ &(horizontal* ~ (NEWLINE | "," | "}" | "]" | EOI)) }
+
+versioned_ident    = @{ plain_ident_chars ~ "@" ~ plain_ident_chars ~ value_boundary }
+boolean            = @{ ("true" | "false") ~ value_boundary }
+number             = @{ "-"? ~ ASCII_DIGIT+ ~ value_boundary }
+plain_ident        = @{ plain_ident_chars ~ value_boundary }
+// Deliberately wider than `identifier` below: values need to carry things
+// like `sec.gov`, `10-K/A`, `user:document/83af...`, and pipe-delimited
+// query DSL tokens like `annual-revenue.amount-usd|gte|1000000000` — all
+// opaque-but-structured, not free text.
+plain_ident_chars  = @{ (ASCII_ALPHANUMERIC | "_" | "-" | "." | ":" | "/" | "|")+ }
+
+// Catch-all for restricted rule expressions, e.g. a fact compiler's
+// `accept-when: candidate.concept == "us-gaap:Revenues"`. Consumes up to
+// the next structural terminator, same as schema v3's `bare` rule, but now
+// it's one explicit, clearly-labeled alternative instead of an implicit
+// fallback that swallowed identifiers, lists, and objects alike. Stops at
+// `,`/`]` too (not just NEWLINE/`}`) so a stray unmatched value inside a
+// list can't run on and eat the rest of that list.
+expression = @{ (!(NEWLINE | "}" | "]" | ",") ~ ANY)+ }
 
 identifier = @{ (ASCII_ALPHANUMERIC | "_" | "-" | ".")+ }
 comma      = _{ "," }

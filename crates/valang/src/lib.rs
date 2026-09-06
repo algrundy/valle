@@ -7,6 +7,7 @@ pub mod query;
 
 mod parser;
 mod validate;
+mod value;
 
 pub use compiler::{AuthorPlane, CompileOptions, LanguageProfile, compile};
 pub use error::{CompileError, SourceLocation};

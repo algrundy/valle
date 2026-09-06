@@ -22,14 +22,18 @@ component candidate {
 }
 system extract-system {
     version: 1.0.0
-    implements: valle:extract@1.0.0
-    all: [extract]
+    uses: valle:extract@1.0.0
+    match: {
+        all: [extract]
+    }
     reads: [extract]
     writes: [candidate]
-    runner: extract
-    minimum_replicas: 2
-    maximum_replicas: 6
-    concurrency: 2
+    run-on: extract
+    with: {
+        minimum_replicas: 2
+        maximum_replicas: 6
+        concurrency: 2
+    }
 }
 world demo {
     version: 1.0.0

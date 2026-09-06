@@ -1,11 +1,11 @@
-mod cache;
-mod data;
+pub mod cache;
+pub mod data;
 mod minio;
-mod nats;
+pub mod nats;
 mod wasmtime;
 
-pub use cache::{CachedArtifactResolver, DescriptorKeyring};
-pub use data::{ClickhouseReadClient, DataClients, PostgresReadClient};
+pub use cache::{CachedArtifactResolver, keyring::DescriptorKeyring};
+pub use data::{chread::ClickhouseReadClient, DataClients, pgread::PostgresReadClient};
 pub use minio::{MinioArtifactStore, MinioConnection, MinioObjectStores};
-pub use nats::{NatsAuditSink, NatsResultPublisher, NatsWorkSource, SnoopAuditAdapter};
+pub use nats::{snooper::NatsAuditSink, publisher::NatsResultPublisher, work::NatsWorkSource, snooper::SnoopAuditAdapter};
 pub use wasmtime::WasmtimeVactEngine;

@@ -22,19 +22,25 @@ component facts {
 }
 system extract-system {
  version: 1.0.0
- implements: valle:extract@1.0.0
- all: [extract]
+ uses: valle:extract@1.0.0
+ match: {
+     all: [extract]
+ }
  reads: [extract]
  writes: [candidate]
- runner: extract
- minimum_replicas: 2
- maximum_replicas: 4
- concurrency: 2
+ run-on: extract
+ with: {
+     minimum_replicas: 2
+     maximum_replicas: 4
+     concurrency: 2
+ }
 }
 system compile-facts {
  version: 1.0.0
- implements: valle:compile-facts@1.0.0
- all: [candidate]
+ uses: valle:compile-facts@1.0.0
+ match: {
+     all: [candidate]
+ }
  reads: [candidate]
  writes: [facts]
 }
@@ -98,8 +104,10 @@ component shared {
 }
 system run-shared {
  version: 1.0.0
- implements: valle:run-shared@1.0.0
- all: [shared]
+ uses: valle:run-shared@1.0.0
+ match: {
+     all: [shared]
+ }
  reads: [shared]
  writes: [shared]
 }

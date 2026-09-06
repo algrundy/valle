@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use valang::{Scope, SystemManifest, WorldManifest};
+use valang::{BlueprintRef, ConfigValue, Scope, SystemManifest, WorldManifest};
 use valle_core::{
     audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
     components::{ComponentId, ComponentType, ComponentVersion, ContractId, HostCapability},
@@ -49,21 +49,26 @@ pub fn deployed_runner(
     })
 }
 
+/// Lowers one `system` declaration into a `TramPlan` — the wire-compatible
+/// runner plan `vworker` consumes. Schema v4 renamed what this used to call
+/// `runner` to `run-on` (the permitted execution pool), and `query` to
+/// `match`; the grouping semantics are unchanged — several systems that name
+/// the same `run-on` pool still collapse into one runner in `planner::compile`.
 pub fn runner(world: &WorldManifest, system: &SystemManifest) -> anyhow::Result<TramPlan> {
     let plan = TramPlan {
-        schema_version: 3,
+        schema_version: 4,
         // Compatibility names on the runner wire contract.
         system_id: world.id.clone(),
-        tram_id: system.runner.clone(),
+        tram_id: system.run_on.clone(),
         bindings: vec![binding(system)?],
         ecs_systems: vec![ecs_system_plan(system)?],
         transport: TransportPlan {
             input: InputTransport::Nats {
-                subject: format!("valle.worlds.{}.{}.runs", world.id, system.runner),
-                consumer: format!("vworker-{}-{}", world.id, system.runner),
+                subject: format!("valle.worlds.{}.{}.runs", world.id, system.run_on),
+                consumer: format!("vworker-{}-{}", world.id, system.run_on),
             },
             output: OutputTransport::Nats {
-                subject: format!("valle.worlds.{}.{}.commands", world.id, system.runner),
+                subject: format!("valle.worlds.{}.{}.commands", world.id, system.run_on),
             },
         },
         security: SecurityPlan {
@@ -73,7 +78,7 @@ pub fn runner(world: &WorldManifest, system: &SystemManifest) -> anyhow::Result<
                 Scope::PublicOrTenant => ScopePolicy::PublicOrTenant,
             },
         },
-        audit: audit(&world.id, &system.runner, system)?,
+        audit: audit(&world.id, &system.run_on, system)?,
         worker: WorkerPlan {
             artifact_cache_bytes: 256 * MIB,
             compiled_cache_bytes: 256 * MIB,
@@ -107,7 +112,11 @@ pub fn binding(system: &SystemManifest) -> anyhow::Result<ComponentBinding> {
         component_id: ComponentId::declared(&system.id)?,
         version: Some(ComponentVersion::declared(&system.version)?),
         // Legacy worker contracts mirror ECS read/write access. The exact ECS
-        // composition query is preserved separately in `ecs_systems`.
+        // composition query is preserved separately in `ecs_systems`. Contract
+        // and component-type ids are always the bare blueprint/fact name —
+        // `ComponentTypeId`/`ContractId` tokens can't carry the `@version`
+        // suffix a `BlueprintRef` may have, and version pinning is VGate's
+        // job, not this ECS access declaration's.
         accepts: contracts(&system.reads)?,
         emits: contracts(&system.writes)?,
         capabilities,
@@ -124,14 +133,14 @@ pub fn ecs_system_plan(system: &SystemManifest) -> anyhow::Result<EcsSystemPlan>
     Ok(EcsSystemPlan {
         binding_id: system.id.clone(),
         query: ComponentQuery {
-            all: component_ids(&system.query.all)?,
-            any: component_ids(&system.query.any)?,
-            none: component_ids(&system.query.none)?,
-            changed: component_ids(&system.query.changed)?,
+            all: component_ids(&system.r#match.all)?,
+            any: component_ids(&system.r#match.any)?,
+            none: component_ids(&system.r#match.none)?,
+            changed: component_ids(&system.r#match.changed)?,
         },
         access: SystemAccess {
-            reads: component_ids(&system.reads)?,
-            writes: component_ids(&system.writes)?,
+            reads: blueprint_component_ids(&system.reads)?,
+            writes: blueprint_component_ids(&system.writes)?,
         },
     })
 }
@@ -140,8 +149,23 @@ pub fn component_ids(values: &[String]) -> anyhow::Result<BTreeSet<ComponentType
     values.iter().map(ComponentTypeId::declared).collect()
 }
 
-pub fn contracts(values: &[String]) -> anyhow::Result<BTreeSet<ContractId>> {
-    values.iter().map(ContractId::declared).collect()
+/// Same as `component_ids`, for the `reads`/`writes` shape that carries a
+/// `BlueprintRef` (possibly versioned) rather than a bare name. Only the
+/// name goes into the ECS access declaration — see the note on `binding`.
+pub fn blueprint_component_ids(
+    values: &[BlueprintRef],
+) -> anyhow::Result<BTreeSet<ComponentTypeId>> {
+    values
+        .iter()
+        .map(|reference| ComponentTypeId::declared(&reference.name))
+        .collect()
+}
+
+pub fn contracts(values: &[BlueprintRef]) -> anyhow::Result<BTreeSet<ContractId>> {
+    values
+        .iter()
+        .map(|reference| ContractId::declared(&reference.name))
+        .collect()
 }
 
 pub fn grant_read_client(
@@ -181,22 +205,33 @@ pub fn audit(world: &str, runner: &str, system: &SystemManifest) -> anyhow::Resu
     })
 }
 
+/// Reads a numeric deployment knob out of a system's `with` configuration,
+/// e.g. `with: { concurrency: 4 }`. Schema v4 types field values at parse
+/// time, so a bare integer literal arrives as `ConfigValue::Int` directly;
+/// text (bare or quoted) is still accepted and parsed, for configuration
+/// authored as a string.
 pub fn configured_number(
     system: &SystemManifest,
     field: &str,
     default: u32,
 ) -> anyhow::Result<u32> {
-    let Some(value) = system.configuration.get(field) else {
+    let Some(value) = system.with.get(field) else {
         return Ok(default);
     };
-    let parsed = value.trim().trim_matches('"').parse::<u32>()?;
+    let parsed = match value {
+        ConfigValue::Int(number) => u32::try_from(*number).map_err(|_| {
+            anyhow::anyhow!("{} has a `{field}` outside the supported range", system.id)
+        })?,
+        ConfigValue::Text(text) => text.trim().trim_matches('"').parse::<u32>()?,
+        _ => anyhow::bail!("{} has a `{field}` that is not a number", system.id),
+    };
     anyhow::ensure!(parsed > 0, "{} has a non-positive `{field}`", system.id);
     Ok(parsed)
 }
 
 pub fn configured_text<'a>(system: &'a SystemManifest, field: &str) -> Option<&'a str> {
-    system
-        .configuration
-        .get(field)
-        .map(|value| value.trim().trim_matches('"'))
+    match system.with.get(field)? {
+        ConfigValue::Text(text) => Some(text.trim().trim_matches('"')),
+        _ => None,
+    }
 }

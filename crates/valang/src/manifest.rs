@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 pub use valle_core::ecs::ComponentStorage;
 
-pub const MANIFEST_SCHEMA_VERSION: u32 = 3;
+pub const MANIFEST_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValangManifest {
@@ -15,10 +15,67 @@ pub struct ValangManifest {
     pub author_plane: AuthorPlane,
     pub source_digest: String,
     pub manifest_digest: String,
+    /// Inert ECS data components (schema v3 concept). Unchanged in v4 —
+    /// neither example this schema was built against declares one inline,
+    /// and the redefinition gives "component" a different, executable
+    /// meaning that isn't wired up yet. See `BlueprintRef`/`SystemManifest`
+    /// for the parts of the redefinition that *are* implemented.
     pub components: Vec<ComponentManifest>,
     pub systems: Vec<SystemManifest>,
     pub worlds: Vec<WorldManifest>,
     pub queries: Vec<QueryManifest>,
+    pub searches: Vec<SearchManifest>,
+    pub fact_mutations: Vec<FactMutationManifest>,
+}
+
+/// A reference to a blueprint or fact, optionally pinned to a version —
+/// `tracked-company` (unversioned, e.g. an `on`/`reads` trigger) or
+/// `annual-revenue@1.0.0` (versioned, e.g. a fact a system writes or a
+/// world declares). Kept as one type rather than two so call sites that
+/// accept either don't need parallel plumbing.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct BlueprintRef {
+    pub name: String,
+    pub version: Option<String>,
+}
+
+impl BlueprintRef {
+    pub fn unversioned(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            version: None,
+        }
+    }
+
+    pub fn versioned(name: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            version: Some(version.into()),
+        }
+    }
+
+    pub fn render(&self) -> String {
+        match &self.version {
+            Some(version) => format!("{}@{version}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// A resolvable, JSON-safe stand-in for the parser's `Value`, used for
+/// freeform configuration maps (`with`, `rules`, fact `identity`/`values`)
+/// whose keys are not fixed by this compiler. Kept distinct from `Value`
+/// on purpose: `Value` is a parser implementation detail, `ConfigValue` is
+/// the stable manifest contract — the same separation `query.rs` already
+/// draws between the parser's AST and `QueryManifest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ConfigValue {
+    Text(String),
+    Int(i64),
+    Bool(bool),
+    List(Vec<ConfigValue>),
+    Object(BTreeMap<String, ConfigValue>),
 }
 
 /// An inert, typed data component. Executable fields intentionally do not
@@ -34,18 +91,39 @@ pub struct ComponentManifest {
     pub source_location: SourceLocation,
 }
 
-/// Executable behavior and its statically declared ECS access contract.
+/// A user-configured installation of one Virgil-supplied component —
+/// `system` in the redefined language. `uses` names the signed component
+/// release; everything else configures how this particular installation
+/// participates in its world.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemManifest {
     pub id: String,
     pub version: String,
-    pub implementation: String,
-    pub abi: Option<String>,
-    pub query: ComponentQueryManifest,
-    pub reads: Vec<String>,
-    pub writes: Vec<String>,
-    pub runner: String,
-    pub configuration: BTreeMap<String, String>,
+    /// The signed component release this system installs, e.g.
+    /// `virgil:sec-edgar-target@1.0.0`.
+    pub uses: BlueprintRef,
+    /// Descriptive classification (`target`, `extractor`, `fact-compiler`,
+    /// `indexer`, ...). Metadata for tooling/observability only — the
+    /// runtime does not branch on it.
+    pub role: Option<String>,
+    /// Events that wake this system.
+    pub on: Vec<String>,
+    /// State an entity must (`all`), may (`any`), or must not (`none`)
+    /// possess before this system runs.
+    pub r#match: ComponentQueryManifest,
+    pub reads: Vec<BlueprintRef>,
+    pub writes: Vec<BlueprintRef>,
+    /// The permitted execution pool (`network`, `documents`, `facts`,
+    /// `search`, ...). Source keyword is `run-on`.
+    pub run_on: String,
+    /// Mapping between component ports and world blueprints/facts.
+    pub bind: BTreeMap<String, BlueprintRef>,
+    /// Ordinary component configuration.
+    pub with: BTreeMap<String, ConfigValue>,
+    /// User-authored fact compilation rules. Interpreted by the
+    /// platform-provided fact compiler, not by this compiler — accepted
+    /// and preserved verbatim, not validated for meaning.
+    pub rules: BTreeMap<String, ConfigValue>,
     pub digest: String,
     pub source_location: SourceLocation,
 }
@@ -58,15 +136,17 @@ pub struct ComponentQueryManifest {
     pub changed: Vec<String>,
 }
 
-/// A world owns tram identities, their data components, and the systems that
-/// are permitted to execute against them.
+/// A world owns versioned systems, blueprints, and facts, and is the unit
+/// the compiler derives an execution graph from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldManifest {
     pub id: String,
     pub version: String,
     pub systems: Vec<SystemBinding>,
+    /// Fact definitions this world owns, e.g. `annual-revenue@1.0.0`.
+    pub facts: Vec<BlueprintRef>,
     pub scope: Scope,
-    pub configuration: BTreeMap<String, String>,
+    pub configuration: BTreeMap<String, ConfigValue>,
     pub digest: String,
     pub source_location: SourceLocation,
 }
@@ -85,19 +165,70 @@ pub enum Scope {
     PublicOrTenant,
 }
 
-/// Canonicalized frontend query. This is a stable contract, not the parser's
-/// AST, and is safe to serialize across the API boundary.
+/// Canonicalized query-plane request. Stable contract, not the parser's
+/// AST — safe to serialize across the API boundary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueryManifest {
     pub id: String,
     pub world: String,
-    pub components: ComponentQueryManifest,
+    /// Facts/blueprints this query reads (`all: [annual-revenue@1.0.0]`).
+    pub targets: Vec<BlueprintRef>,
     pub predicates: Vec<QueryPredicate>,
     pub select: Vec<String>,
     pub order_by: Vec<QueryOrder>,
     pub limit: u32,
     pub digest: String,
     pub source_location: SourceLocation,
+}
+
+/// Search-plane request: ranked text retrieval through a declared index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchManifest {
+    pub id: String,
+    pub world: String,
+    pub index: String,
+    pub text: String,
+    pub filters: Vec<QueryPredicate>,
+    pub select: Vec<String>,
+    pub limit: u32,
+    pub digest: String,
+    pub source_location: SourceLocation,
+}
+
+/// Facts-plane request: a user-controlled fact mutation. Corrections are
+/// revisions, never overwrites — `action` names which kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FactMutationManifest {
+    pub id: String,
+    pub world: String,
+    pub action: FactAction,
+    /// The fact definition this mutates, e.g. `annual-revenue@1.0.0`.
+    pub fact: BlueprintRef,
+    pub identity: BTreeMap<String, ConfigValue>,
+    /// Present for `assert`/`supersede`; empty for `retract`.
+    pub values: BTreeMap<String, ConfigValue>,
+    pub evidence: Option<String>,
+    pub reason: Option<String>,
+    pub digest: String,
+    pub source_location: SourceLocation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactAction {
+    Assert,
+    Supersede,
+    Retract,
+}
+
+impl FactAction {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Assert => "assert",
+            Self::Supersede => "supersede",
+            Self::Retract => "retract",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,22 +302,20 @@ pub(crate) fn known_fields(kind: &str) -> BTreeSet<&'static str> {
     match kind {
         "component" => ["version", "schema", "storage"].into_iter().collect(),
         "system" => [
-            "version",
-            "implements",
-            "abi",
-            "all",
-            "any",
-            "none",
-            "changed",
-            "reads",
-            "writes",
-            "runner",
+            "version", "uses", "role", "on", "match", "reads", "writes", "run-on", "bind",
+            "with", "rules",
         ]
         .into_iter()
         .collect(),
-        "world" => ["version", "systems", "scope"].into_iter().collect(),
-        "query" => [
-            "world", "all", "any", "none", "changed", "where", "select", "order_by", "limit",
+        "world" => ["version", "systems", "facts", "scope"].into_iter().collect(),
+        "query" => ["world", "all", "where", "select", "order-by", "limit"]
+            .into_iter()
+            .collect(),
+        "search" => ["world", "index", "text", "filters", "select", "limit"]
+            .into_iter()
+            .collect(),
+        "facts" => [
+            "world", "assert", "supersede", "retract", "identity", "values", "evidence", "reason",
         ]
         .into_iter()
         .collect(),

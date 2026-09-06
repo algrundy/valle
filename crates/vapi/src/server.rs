@@ -11,11 +11,12 @@ use tower_http::cors::CorsLayer;
 use crate::{
     AppState,
     proto::{
-        FILE_DESCRIPTOR_SET, document_service_server::DocumentServiceServer,
+        FILE_DESCRIPTOR_SET, build_service_server::BuildServiceServer,
+        document_service_server::DocumentServiceServer,
         execution_service_server::ExecutionServiceServer, query_service_server::QueryServiceServer,
         tram_service_server::TramServiceServer, upload_service_server::UploadServiceServer,
     },
-    services::{DocumentApi, ExecutionApi, QueryApi, TramApi, UploadApi},
+    services::{BuildApi, DocumentApi, ExecutionApi, QueryApi, TramApi, UploadApi},
 };
 
 #[derive(Clone, Debug)]
@@ -72,8 +73,9 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
         .add_service(QueryServiceServer::new(QueryApi(state.clone())))
         .add_service(TramServiceServer::new(TramApi(state.clone())))
         .add_service(DocumentServiceServer::new(DocumentApi(state.clone())))
-        .add_service(UploadServiceServer::new(UploadApi(state)))
+        .add_service(UploadServiceServer::new(UploadApi(state.clone())))
         .add_service(ExecutionServiceServer::new(ExecutionApi))
+        .add_service(BuildServiceServer::new(BuildApi(state)))
         .serve_with_shutdown(config.address, shutdown_signal())
         .await?;
     Ok(())

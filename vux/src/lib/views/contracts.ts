@@ -1,4 +1,4 @@
-export type ViewKind = 'entity_graph' | 'document' | 'xy' | 'table';
+export type ViewKind = 'tram_graph' | 'document' | 'xy' | 'table';
 
 export type ViewEnvelope<TKind extends ViewKind, TData> = {
 	id: string;
@@ -9,6 +9,36 @@ export type ViewEnvelope<TKind extends ViewKind, TData> = {
 	queryRevision?: string;
 	data: TData;
 };
+
+// Mirrors valle.v1.TramGraphView. A tram carries no "kind" on the wire —
+// only a label, an optional subtitle, a canvas position, and whichever
+// components are currently attached to it — so the UI renders every node
+// the same way and lets the attached components speak for what it is.
+export type TramComponentSummary = { componentId: string; label: string };
+
+export type TramGraphNode = {
+	id: string;
+	label: string;
+	subtitle: string;
+	x: number;
+	y: number;
+	components: TramComponentSummary[];
+};
+
+export type TramGraphEdge = {
+	id: string;
+	from: string;
+	to: string;
+	relation: string;
+	evidenceCount: number;
+};
+
+export type TramGraphViewData = {
+	nodes: TramGraphNode[];
+	edges: TramGraphEdge[];
+};
+
+export type TramGraphViewEnvelope = ViewEnvelope<'tram_graph', TramGraphViewData>;
 
 export type EvidenceAnchor = {
 	id: string;
@@ -75,4 +105,8 @@ export type DocumentViewEnvelope = ViewEnvelope<'document', DocumentViewData>;
 export type XYViewEnvelope = ViewEnvelope<'xy', XYViewData>;
 export type TableViewEnvelope = ViewEnvelope<'table', TableViewData>;
 
-export type ResultViewEnvelope = DocumentViewEnvelope | XYViewEnvelope | TableViewEnvelope;
+export type ResultViewEnvelope =
+	| TramGraphViewEnvelope
+	| DocumentViewEnvelope
+	| XYViewEnvelope
+	| TableViewEnvelope;

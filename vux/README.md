@@ -2,6 +2,18 @@
 
 valle's evidence-first research interface.
 
+## Pages
+
+- **Worlds** (`/`, `/worlds`) — every ECS world `vapi` can compile, with live validity and size.
+- **Build** (`/build/[world]`) — the visual system/world builder. Every node, edge, and count
+  on the canvas comes from `vapi` actually compiling that world's Valang source
+  (`BuildService`) — nothing here is hand-authored graph data.
+- **Facts** (`/facts`) — a placeholder for the fact plane (assert/supersede/retract); there's no
+  dedicated browsing API yet, so facts currently surface through query results in Search.
+- **Search** (`/search`) — the evidence-first tram workbench: network/document/XY/table result
+  views over `QueryService`.
+- **Runs** (`/runs`) — watches one execution's event stream (`ExecutionService`).
+
 ## Development
 
 Install dependencies and start the interface:
