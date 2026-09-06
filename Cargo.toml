@@ -1,7 +1,10 @@
-[workspace]
-resolver = "3"
-members = [
-    "crates/*",
-]
+[package]
+name = "vspace"
+version = "0.1.0"
+edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "Deterministic Valang world-graph derivation shared by VAPI and Valled"
 
-
+[dependencies]
+thiserror = "2"
+valang = { path = "../valang" }
