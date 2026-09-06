@@ -76,3 +76,14 @@ ON CONFLICT (component_id, version) DO UPDATE
 SET release = component_releases.release
 WHERE component_releases.release = EXCLUDED.release
 "#;
+
+pub const INSERT_RUNTIME_INSTANCE: &str = r#"
+INSERT INTO runtime_instances
+    (deployment_id, worker_id, replica, runtime_kind, instance_id, instance_name)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (deployment_id, worker_id, replica) DO UPDATE
+SET runtime_kind = EXCLUDED.runtime_kind,
+    instance_id = EXCLUDED.instance_id,
+    instance_name = EXCLUDED.instance_name,
+    observed_at = now()
+"#;

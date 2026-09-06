@@ -108,3 +108,12 @@ SET status = 'rejected', diagnostics = $2,
     claimed_by = NULL, claimed_until = NULL, completed_at = now()
 WHERE id = $1 AND status = 'compiling'
 "#;
+
+pub const SET_RUNNER_RUNTIME_STATUS: &str = r#"
+UPDATE deployment_workers
+SET status = $3, last_error = $4
+WHERE deployment_id = $1 AND worker_id = $2
+"#;
+
+pub const DELETE_RUNTIME_INSTANCES: &str =
+    "DELETE FROM runtime_instances WHERE deployment_id = $1 AND worker_id = $2";

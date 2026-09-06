@@ -2,6 +2,8 @@ mod aux;
 pub mod config;
 mod consts;
 
+use std::sync::Arc;
+
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 use valang::{CompileOptions, LanguageProfile};
@@ -12,8 +14,11 @@ use crate::{
         config::VDaemonConfig,
     },
     data::pgsql::postgres::PostgresRepository,
-    deploy::actuate::Deployer,
-    proto::domain::ValangSubmission,
+    deploy::{
+        actuate::Deployer,
+        runtime::{RunnerHealth, RunnerOutcome, RuntimeActuator},
+    },
+    proto::{deploy::DeploymentPlan, domain::ValangSubmission},
 };
 
 pub struct VDaemon {
@@ -21,6 +26,10 @@ pub struct VDaemon {
     config: VDaemonConfig,
     worker_id: Uuid,
     deployer: Deployer,
+    /// Optional because planning and actuation are separable: a daemon with
+    /// no actuator still compiles, plans and publishes, and simply records
+    /// that nothing was started.
+    actuator: Option<Arc<dyn RuntimeActuator>>,
 }
 
 impl VDaemon {
@@ -42,7 +51,14 @@ impl VDaemon {
             config,
             worker_id: Uuid::now_v7(),
             deployer,
+            actuator: None,
         })
+    }
+
+    /// Attaches the runtime that makes published plans real.
+    pub fn with_actuator(mut self, actuator: Arc<dyn RuntimeActuator>) -> Self {
+        self.actuator = Some(actuator);
+        self
     }
 
     pub async fn run(
@@ -141,7 +157,12 @@ impl VDaemon {
                     Ok(deployments) => {
                         self.repository
                             .activate_manifest(&submission, &digest, &manifest, &deployments)
-                            .await?
+                            .await?;
+                        // Plans are published and recorded before anything is
+                        // started, so a runtime failure leaves an accurate
+                        // record of what *should* be running rather than
+                        // discarding the deployment.
+                        self.actuate(&deployments).await;
                     }
                     Err(error) => {
                         self.repository
@@ -157,5 +178,97 @@ impl VDaemon {
             }
         }
         Ok(())
+    }
+
+    /// Makes every deployment in an activated manifest real.
+    ///
+    /// Actuation never propagates its error: the manifest is already
+    /// activated and its plans are already published, so a runtime problem is
+    /// recorded against the runners it affected and the daemon keeps
+    /// draining. Losing the daemon because Docker was down would be a much
+    /// worse failure than a runner marked `failed`.
+    async fn actuate(&self, deployments: &[DeploymentPlan]) {
+        let Some(actuator) = &self.actuator else {
+            return;
+        };
+
+        for deployment in deployments {
+            if let Err(error) = actuator.ensure_topology(deployment).await {
+                tracing::error!(
+                    deployment_id = %deployment.deployment_id,
+                    world_id = %deployment.world_id,
+                    %error,
+                    "could not create messaging topology; no worker was started"
+                );
+                self.record_deployment_failure(deployment, &error.to_string())
+                    .await;
+                continue;
+            }
+
+            match actuator.apply(deployment).await {
+                Ok(outcomes) => {
+                    for outcome in &outcomes {
+                        if let RunnerHealth::Failed { reason } = &outcome.health {
+                            tracing::error!(
+                                deployment_id = %deployment.deployment_id,
+                                runner_id = %outcome.runner_id,
+                                %reason,
+                                "runner did not come up"
+                            );
+                        }
+                        self.record_outcome(deployment, actuator.kind(), outcome)
+                            .await;
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(
+                        deployment_id = %deployment.deployment_id,
+                        %error,
+                        "runtime actuation could not be attempted"
+                    );
+                    self.record_deployment_failure(deployment, &error.to_string())
+                        .await;
+                }
+            }
+        }
+    }
+
+    async fn record_deployment_failure(&self, deployment: &DeploymentPlan, reason: &str) {
+        let kind = self
+            .actuator
+            .as_ref()
+            .map_or("unknown", |actuator| actuator.kind());
+        for runner in &deployment.runners {
+            self.record_outcome(
+                deployment,
+                kind,
+                &RunnerOutcome {
+                    runner_id: runner.plan.tram_id.clone(),
+                    health: RunnerHealth::failed(reason),
+                    instances: Vec::new(),
+                },
+            )
+            .await;
+        }
+    }
+
+    async fn record_outcome(
+        &self,
+        deployment: &DeploymentPlan,
+        runtime_kind: &str,
+        outcome: &RunnerOutcome,
+    ) {
+        if let Err(error) = self
+            .repository
+            .record_runner_outcome(deployment.deployment_id, runtime_kind, outcome)
+            .await
+        {
+            tracing::error!(
+                deployment_id = %deployment.deployment_id,
+                runner_id = %outcome.runner_id,
+                %error,
+                "could not record runner runtime status"
+            );
+        }
     }
 }

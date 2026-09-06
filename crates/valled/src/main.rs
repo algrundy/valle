@@ -1,13 +1,19 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use clap::Parser as _;
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::watch;
 use valled::{
-    cli::{Cli, Command},
+    cli::{Cli, Command, ReleaseCommand},
     daemon::{VDaemon, config::VDaemonConfig},
     data::pgsql::postgres::PostgresRepository,
-    deploy::actuate::Deployer,
+    deploy::{
+        actuate::Deployer,
+        runtime::{
+            PlanOnlyActuator, RuntimeActuator,
+            docker::{DockerActuator, DockerRuntimeConfig},
+        },
+    },
     proto::deploy::DeploymentConfig,
     transport::{dispatch::OutboxRelay, ingress::IngressPolicy},
 };
@@ -24,6 +30,14 @@ async fn main() -> anyhow::Result<()> {
         None | Some(Command::Run) => run_daemon().await,
         Some(Command::Submit(args)) => valled::cli::submit::run(&args).await,
         Some(Command::Status(args)) => valled::cli::status::run(&args).await,
+        Some(Command::Release(ReleaseCommand::Register(args))) => {
+            valled::cli::release::register(&args).await
+        }
+        Some(Command::Release(ReleaseCommand::Activate(args))) => {
+            valled::cli::release::activate(&args).await
+        }
+        Some(Command::Schedule(args)) => valled::cli::schedule::run(&args).await,
+        Some(Command::Acceptance(args)) => valled::cli::acceptance::run(&args).await,
     }
 }
 
@@ -53,7 +67,8 @@ async fn run_daemon() -> anyhow::Result<()> {
             claim_batch_size: batch_size,
         },
         deployer,
-    )?;
+    )?
+    .with_actuator(actuator().await?);
 
     let nats_url = std::env::var("NATS_URL").unwrap_or_else(|_| "nats://127.0.0.1:4222".into());
     let relay = OutboxRelay::new(repository, async_nats::connect(nats_url).await?, 100)?;
@@ -70,6 +85,34 @@ async fn run_daemon() -> anyhow::Result<()> {
     daemon_task.await??;
     relay_task.abort();
     Ok(())
+}
+
+/// Selects the runtime that makes published plans real.
+///
+/// `docker` is the default because a daemon that plans but never launches is
+/// exactly the gap this exists to close; `plan-only` remains available for
+/// environments with no local runtime, and says so in the recorded runner
+/// status rather than looking like a silent success.
+async fn actuator() -> anyhow::Result<Arc<dyn RuntimeActuator>> {
+    match std::env::var("VALLE_RUNTIME")
+        .unwrap_or_else(|_| "docker".into())
+        .as_str()
+    {
+        "docker" => {
+            let config = DockerRuntimeConfig::from_environment()?;
+            tracing::info!(
+                network = %config.network,
+                nats = %config.container_nats_url,
+                "using the local Docker runtime actuator"
+            );
+            Ok(Arc::new(DockerActuator::connect(config).await?))
+        }
+        "plan-only" | "none" => {
+            tracing::warn!("no runtime actuator: plans will be published but nothing will run");
+            Ok(Arc::new(PlanOnlyActuator))
+        }
+        value => anyhow::bail!("unknown VALLE_RUNTIME `{value}`; expected `docker` or `plan-only`"),
+    }
 }
 
 fn environment_u64(name: &str, default: u64) -> anyhow::Result<u64> {

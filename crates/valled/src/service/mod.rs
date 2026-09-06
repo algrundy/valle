@@ -24,6 +24,13 @@ impl ControlPlane {
         Self { repository }
     }
 
+    /// Read access to the same repository, for admin surfaces that need to
+    /// confirm a write took effect. Deliberately read-shaped: callers get the
+    /// repository, not a second path into scheduling authority.
+    pub fn repository(&self) -> &PostgresRepository {
+        &self.repository
+    }
+
     pub async fn register_release(
         &self,
         release: &ComponentRelease,

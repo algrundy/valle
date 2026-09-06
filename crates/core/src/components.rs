@@ -11,7 +11,7 @@ macro_rules! validated_id {
     ($name:ident, $label:literal) => {
         #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
         #[serde(try_from = "String")]
-        pub struct $name(String);
+        pub struct $name(pub String);
 
         impl $name {
             pub fn declared(value: impl Into<String>) -> anyhow::Result<Self> {

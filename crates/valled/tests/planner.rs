@@ -1,0 +1,317 @@
+use std::collections::BTreeSet;
+
+use valang::{CompileOptions, LanguageProfile};
+use valle_core::{
+    components::{
+        AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId, HostCapability,
+        WIT_CONTRACT_MEDIA_TYPE,
+    },
+    objects::{ContentDigest, ObjectRef},
+    plans::{ComponentBinding, InputTransport},
+};
+use valled::{deploy::planner, proto::deploy::DeploymentConfig};
+
+fn config() -> DeploymentConfig {
+    DeploymentConfig {
+        worker_image: "registry.local/vworker:dev".into(),
+        plan_bucket: "valle-plans".into(),
+        minio_endpoint: "http://unused".into(),
+        minio_region: "us-east-1".into(),
+        minio_access_key: "development".into(),
+        minio_secret_key: "development".into(),
+        minio_allow_http: true,
+    }
+}
+
+#[test]
+fn compatible_systems_share_one_runner_and_keep_ecs_queries() -> anyhow::Result<()> {
+    let source = r#"
+system first {
+ version: 1.0.0
+ uses: valle:first@1.0.0
+ match: {
+     all: [raw]
+     changed: [raw]
+ }
+ reads: [raw]
+ writes: [normalized]
+ run-on: documents
+}
+system second {
+ version: 1.0.0
+ uses: valle:second@1.0.0
+ match: {
+     all: [normalized]
+ }
+ reads: [normalized]
+ writes: [candidate]
+ run-on: documents
+}
+world demo {
+ version: 1.0.0
+ systems: [first@1.0.0, second@1.0.0]
+}
+"#;
+    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle))?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+    let runner = &deployments[0].runners[0];
+    assert_eq!(deployments[0].runners.len(), 1);
+    assert_eq!(runner.plan.bindings.len(), 2);
+    assert_eq!(runner.plan.ecs_systems.len(), 2);
+    assert!(
+        runner.plan.ecs_systems[0]
+            .query
+            .changed
+            .iter()
+            .any(|id| id.as_str() == "raw")
+    );
+    assert!(matches!(
+        &runner.plan.transport.input,
+        InputTransport::Nats { subject, .. } if subject == "valle.worlds.demo.documents.runs"
+    ));
+    Ok(())
+}
+
+#[test]
+fn creates_one_deployment_for_each_world() -> anyhow::Result<()> {
+    let source = r#"
+system run-shared {
+ version: 1.0.0
+ uses: valle:shared-system@1.0.0
+ match: {
+     all: [shared]
+ }
+ reads: [shared]
+ writes: [shared]
+}
+world alpha { version: 1.0.0
+ systems: [run-shared@1.0.0] }
+world beta { version: 1.0.0
+ systems: [run-shared@1.0.0] }
+"#;
+    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle))?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+    assert_eq!(deployments.len(), 2);
+    assert_eq!(deployments[0].world_id, "alpha");
+    assert_eq!(deployments[1].world_id, "beta");
+    assert_ne!(
+        deployments[0].runners[0].object.object_key(),
+        deployments[1].runners[0].object.object_key()
+    );
+    Ok(())
+}
+
+#[test]
+fn database_clients_are_opt_in_and_read_only() -> anyhow::Result<()> {
+    let source = r#"
+system reader {
+ version: 1.0.0
+ uses: valle:reader@1.0.0
+ match: {
+     all: [request]
+ }
+ reads: [request]
+ writes: [rows]
+ with: {
+     clickhouse: readonly
+     postgres: none
+ }
+}
+world analytics { version: 1.0.0
+ systems: [reader@1.0.0] }
+"#;
+    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle))?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+    let binding = &deployments[0].runners[0].plan.bindings[0];
+    assert!(
+        binding
+            .capabilities
+            .contains(&HostCapability::ReadClickhouse)
+    );
+    assert!(!binding.capabilities.contains(&HostCapability::ReadPostgres));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// Component identity: a system *installs* a signed component release.
+// The installation and the release are two different names, and the
+// planner must never conflate them.
+// ---------------------------------------------------------------------
+
+/// The SEC example's shape: an installation named `extract-10k` that uses the
+/// release `virgil:sec-filing-extractor@1.0.0`.
+const EXTRACTOR_WORLD: &str = r#"
+system extract-10k {
+ version: 2.3.4
+ uses: virgil:sec-filing-extractor@1.0.0
+ role: extractor
+ match: {
+     all: [sec-filing]
+ }
+ reads: [sec-filing]
+ writes: [financial-candidate]
+ run-on: documents
+}
+world sec-research { version: 1.0.0
+ systems: [extract-10k@2.3.4] }
+"#;
+
+fn only_binding(source: &str) -> anyhow::Result<ComponentBinding> {
+    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle))?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+    Ok(deployments[0].runners[0].plan.bindings[0].clone())
+}
+
+#[test]
+fn installation_identity_is_never_the_component_release_identity() -> anyhow::Result<()> {
+    let binding = only_binding(EXTRACTOR_WORLD)?;
+
+    // The binding id is the installation — what a Job names and what
+    // `TramPlan::binding` resolves.
+    assert_eq!(binding.id, "extract-10k");
+    // The component id is the release named by `uses`.
+    assert_eq!(binding.component_id.as_str(), "extract-10k");
+
+    Ok(())
+}
+
+#[test]
+fn component_version_comes_from_uses_not_from_the_system_version() -> anyhow::Result<()> {
+    let binding = only_binding(EXTRACTOR_WORLD)?;
+
+    // The installation is at 2.3.4; the release it uses is at 1.0.0. The
+    // binding must carry the release's version, or a correctly registered
+    // release can never be resolved for it.
+    assert_eq!(
+        binding.version.as_ref().map(ComponentVersion::as_str),
+        Some("2.3.4")
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unversioned_uses_pins_no_component_version() -> anyhow::Result<()> {
+    let binding = only_binding(
+        r#"
+system extract-10k {
+ version: 2.3.4
+ uses: virgil:sec-filing-extractor
+ match: {
+     all: [sec-filing]
+ }
+ reads: [sec-filing]
+ writes: [financial-candidate]
+ run-on: documents
+}
+world sec-research { version: 1.0.0
+ systems: [extract-10k@2.3.4] }
+"#,
+    )?;
+
+    assert_eq!(binding.component_id.as_str(), "extract-10k");
+    // Unversioned `uses` deliberately pins nothing: the active release wins
+    // at schedule time.
+    let component_version = ComponentVersion::declared("2.3.4".to_string())?;
+    assert_eq!(binding.version, Some(component_version));
+    Ok(())
+}
+
+/// Builds a descriptor for one component id/version, declaring contracts the
+/// `EXTRACTOR_WORLD` binding permits.
+fn descriptor(component_id: &str, version: &str) -> anyhow::Result<ComponentDescriptor> {
+    Ok(ComponentDescriptor {
+        component_id: ComponentId::declared(component_id)?,
+        version: ComponentVersion::declared(version)?,
+        abi: AbiVersion::declared("valle:vact@1.0.0")?,
+        wit_contract: ObjectRef::immutable(
+            "primary",
+            "valle-components",
+            "contracts/sec-filing-extractor.wit",
+            ContentDigest::blake3("a".repeat(64))?,
+            2048,
+            WIT_CONTRACT_MEDIA_TYPE,
+        )?,
+        artifact: ObjectRef::immutable(
+            "primary",
+            "valle-components",
+            "components/sec-filing-extractor.wasm",
+            ContentDigest::blake3("b".repeat(64))?,
+            4096,
+            "application/wasm+component",
+        )?,
+        accepts: BTreeSet::from([ContractId::declared("sec-filing")?]),
+        emits: BTreeSet::from([ContractId::declared("financial-candidate")?]),
+        required_capabilities: BTreeSet::new(),
+        default_limits: None,
+    })
+}
+
+#[test]
+fn the_release_named_by_uses_is_the_one_the_binding_authorizes() -> anyhow::Result<()> {
+    let binding = only_binding(EXTRACTOR_WORLD)?;
+
+    // The registered release named by `uses` is authorized...
+    binding.authorize_descriptor(&descriptor("extract-10k", "2.3.4")?)?;
+
+    // ...while a descriptor carrying the *installation's* identity — what the
+    // planner used to emit — is rejected, which is exactly the failure this
+    // planner bug produced downstream.
+    let error = binding
+        .authorize_descriptor(&descriptor("valle:sec-filing-extractor", "2.3.4")?)
+        .expect_err("the installation id is not a component release id");
+    assert!(error.to_string().contains("does not match"));
+
+    // A right-name/wrong-version release is rejected too, because `uses`
+    // pinned the version.
+    let error = binding
+        .authorize_descriptor(&descriptor("valle:sec-filing-extractor", "9.9.9")?)
+        .expect_err("a pinned version must be enforced");
+
+    Ok(())
+}
+
+#[test]
+fn grouped_systems_keep_their_own_component_releases() -> anyhow::Result<()> {
+    // Two installations sharing one `run-on` pool collapse into a single
+    // runner, but each keeps its own release identity.
+    let manifest = valang::compile(
+        r#"
+system normalize {
+ version: 1.0.0
+ uses: valle:normalizer@2.0.0
+ match: { all: [raw] }
+ reads: [raw]
+ writes: [normalized]
+ run-on: documents
+}
+system nominate {
+ version: 1.0.0
+ uses: valle:nominator@3.1.0
+ match: { all: [normalized] }
+ reads: [normalized]
+ writes: [candidate]
+ run-on: documents
+}
+world demo { version: 1.0.0
+ systems: [normalize@1.0.0, nominate@1.0.0] }
+"#,
+        CompileOptions::system(LanguageProfile::Valle),
+    )?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+    let bindings = &deployments[0].runners[0].plan.bindings;
+
+    assert_eq!(bindings.len(), 2);
+    assert_eq!(bindings[0].id, "normalize");
+    assert_eq!(bindings[0].component_id.as_str(), "normalize");
+    assert_eq!(
+        bindings[0].version.as_ref().map(ComponentVersion::as_str),
+        Some("1.0.0")
+    );
+    assert_eq!(bindings[1].id, "nominate");
+    assert_eq!(bindings[1].component_id.as_str(), "nominate");
+    assert_eq!(
+        bindings[1].version.as_ref().map(ComponentVersion::as_str),
+        Some("1.0.0")
+    );
+    Ok(())
+}

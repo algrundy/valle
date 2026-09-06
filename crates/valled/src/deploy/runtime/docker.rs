@@ -1,0 +1,705 @@
+//! The local Docker actuator.
+//!
+//! This is what turns a published runner plan into a running `vworker`
+//! container on the same machine as the daemon. It deliberately drives the
+//! `docker` CLI rather than linking a Docker API client: the local demo path
+//! should be inspectable with the same commands an operator would type, and
+//! every container it creates is discoverable with `docker ps --filter
+//! label=valle.dev/deployment-id=...` when something goes wrong.
+//!
+//! Ordering is not an implementation detail here. `vworker` *looks up* its
+//! JetStream stream and durable consumer at startup and exits if either is
+//! missing, and every message it publishes — results, audit events, dead
+//! letters — is a JetStream publish that waits for an ack. So the topology is
+//! created first, and only then are containers started.
+
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+
+use async_trait::async_trait;
+use serde_json::Value;
+use tokio::process::Command;
+use uuid::Uuid;
+use valle_core::{
+    components::HostCapability,
+    plans::{InputTransport, OutputTransport, SystemRunnerPlan},
+};
+
+use crate::{
+    deploy::{
+        names::resource_name,
+        runtime::{RunnerHealth, RunnerInstance, RunnerOutcome, RuntimeActuator},
+    },
+    proto::{
+        aux::{boolean, optional, required},
+        deploy::DeploymentPlan,
+    },
+};
+
+/// Label namespace. Every container this actuator creates carries all of
+/// these, so cleanup never has to guess at names.
+const LABEL_MANAGED_BY: &str = "valle.dev/managed-by";
+const LABEL_DEPLOYMENT: &str = "valle.dev/deployment-id";
+const LABEL_WORLD: &str = "valle.dev/world-id";
+const LABEL_RUNNER: &str = "valle.dev/runner-id";
+const LABEL_REPLICA: &str = "valle.dev/replica";
+const LABEL_PLAN_DIGEST: &str = "valle.dev/plan-digest";
+const MANAGED_BY: &str = "valled";
+
+#[derive(Debug, Clone)]
+pub struct DockerRuntimeConfig {
+    /// `docker` binary to invoke.
+    pub docker_binary: String,
+    /// Docker network the workers join. Must be the network Postgres, NATS
+    /// and MinIO are reachable on, because the addresses below are resolved
+    /// from inside the container, not from the daemon's point of view.
+    pub network: String,
+    /// NATS URL *as the containers see it*.
+    pub container_nats_url: String,
+    /// NATS URL this daemon uses to create streams and consumers.
+    pub control_nats_url: String,
+    /// MinIO endpoint *as the containers see it*.
+    pub container_minio_endpoint: String,
+    pub minio_region: String,
+    pub minio_access_key: String,
+    pub minio_secret_key: String,
+    pub minio_allow_http: bool,
+    /// `store:bucket` read routes granted to the worker.
+    pub minio_read_routes: String,
+    pub output_store: String,
+    pub output_bucket: String,
+    /// The public descriptor verification keyring, as JSON.
+    pub descriptor_keys_json: String,
+    /// Optional read-only data clients, granted only when a binding asks.
+    pub clickhouse_url: Option<String>,
+    pub postgres_url: Option<String>,
+    /// How long a container may take to report healthy.
+    pub health_timeout: Duration,
+    pub health_poll: Duration,
+    /// JetStream retention for the work stream.
+    pub stream_max_age: Duration,
+}
+
+impl DockerRuntimeConfig {
+    pub fn from_environment() -> anyhow::Result<Self> {
+        let control_nats_url = optional("NATS_URL", "nats://127.0.0.1:4222");
+        Ok(Self {
+            docker_binary: optional("VALLE_DOCKER_BINARY", "docker"),
+            network: optional("VALLE_DOCKER_NETWORK", "valle"),
+            container_nats_url: optional("VALLE_CONTAINER_NATS_URL", "nats://nats:4222"),
+            control_nats_url,
+            container_minio_endpoint: optional(
+                "VALLE_CONTAINER_MINIO_ENDPOINT",
+                "http://minio:9000",
+            ),
+            minio_region: optional("MINIO_REGION", "us-east-1"),
+            minio_access_key: required("MINIO_ACCESS_KEY")?,
+            minio_secret_key: required("MINIO_SECRET_KEY")?,
+            minio_allow_http: boolean("MINIO_ALLOW_HTTP", false)?,
+            minio_read_routes: optional(
+                "VWORKER_MINIO_READ_ROUTES",
+                "primary:valle-plans,primary:valle-inputs,primary:valle-components",
+            ),
+            output_store: optional("VWORKER_OUTPUT_STORE", "primary"),
+            output_bucket: optional("VWORKER_OUTPUT_BUCKET", "valle-results"),
+            descriptor_keys_json: required("VWORKER_DESCRIPTOR_KEYS_JSON")?,
+            clickhouse_url: std::env::var("VWORKER_CLICKHOUSE_URL").ok(),
+            postgres_url: std::env::var("VWORKER_POSTGRES_URL").ok(),
+            health_timeout: Duration::from_secs(
+                optional("VALLE_DOCKER_HEALTH_TIMEOUT_SECONDS", "90").parse()?,
+            ),
+            health_poll: Duration::from_millis(
+                optional("VALLE_DOCKER_HEALTH_POLL_MS", "1000").parse()?,
+            ),
+            stream_max_age: Duration::from_secs(
+                optional("VALLE_STREAM_MAX_AGE_SECONDS", "86400").parse()?,
+            ),
+        })
+    }
+}
+
+pub struct DockerActuator {
+    config: DockerRuntimeConfig,
+    jetstream: async_nats::jetstream::Context,
+}
+
+impl DockerActuator {
+    /// Connects the control-plane NATS client used to create topology.
+    pub async fn connect(config: DockerRuntimeConfig) -> anyhow::Result<Self> {
+        let client = async_nats::connect(&config.control_nats_url)
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "could not reach NATS at {} to create topology: {error}",
+                    config.control_nats_url
+                )
+            })?;
+        Ok(Self::with_jetstream(
+            config,
+            async_nats::jetstream::new(client),
+        ))
+    }
+
+    pub fn with_jetstream(
+        config: DockerRuntimeConfig,
+        jetstream: async_nats::jetstream::Context,
+    ) -> Self {
+        Self { config, jetstream }
+    }
+
+    /// Verifies the worker image exists locally before anything is started.
+    ///
+    /// `valle/vworker:dev` is built locally, so letting Docker try to pull it
+    /// produces a registry error that reads like a network fault instead of
+    /// "you have not built the image yet".
+    async fn require_image(&self, image: &str) -> anyhow::Result<()> {
+        let output = self.docker(&["image", "inspect", image]).await?;
+        anyhow::ensure!(
+            output.success,
+            "worker image `{image}` is not present locally; build it first \
+             (docker build -f crates/vworker/Dockerfile -t {image} .)"
+        );
+        Ok(())
+    }
+
+    async fn docker(&self, arguments: &[&str]) -> anyhow::Result<DockerOutput> {
+        let output = Command::new(&self.config.docker_binary)
+            .args(arguments)
+            .output()
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "could not run `{} {}`: {error}",
+                    self.config.docker_binary,
+                    arguments.join(" ")
+                )
+            })?;
+        Ok(DockerOutput {
+            success: output.status.success(),
+            stdout: String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        })
+    }
+
+    /// Creates the work stream, the audit stream, and the runner's durable
+    /// pull consumer.
+    ///
+    /// The work stream deliberately spans `valle.worlds.<world>.>` — one
+    /// stream covering the runs subject, the `.commands` results subject and
+    /// the `.runs.dead` dead-letter subject — while the consumer filters on
+    /// the exact runs subject. That is what makes a dead letter *observable*
+    /// (it is stored) without it being *redelivered* (it does not match the
+    /// consumer filter).
+    async fn ensure_runner_topology(
+        &self,
+        world_id: &str,
+        plan: &SystemRunnerPlan,
+    ) -> anyhow::Result<()> {
+        let (input_subject, consumer_name) = match &plan.transport.input {
+            InputTransport::Nats { subject, consumer } => (subject.clone(), consumer.clone()),
+            InputTransport::Local => {
+                anyhow::bail!(
+                    "runner `{}` cannot be actuated with local input",
+                    plan.tram_id
+                )
+            }
+        };
+        match &plan.transport.output {
+            OutputTransport::Nats { .. } => {}
+            OutputTransport::Stdout => anyhow::bail!(
+                "runner `{}` cannot be actuated with stdout output",
+                plan.tram_id
+            ),
+        }
+
+        let work_stream = stream_name("VALLE_WORK", world_id);
+        let stream = self
+            .jetstream
+            .get_or_create_stream(async_nats::jetstream::stream::Config {
+                name: work_stream.clone(),
+                subjects: vec![format!("valle.worlds.{world_id}.>")],
+                max_age: self.config.stream_max_age,
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| anyhow::anyhow!("could not create stream `{work_stream}`: {error}"))?;
+
+        // Audit is a separate stream: its retention and its blast radius are
+        // different from work, and an audit publish must not be able to fail
+        // because a world's work stream filled up.
+        let audit_stream = stream_name("VALLE_AUDIT", world_id);
+        self.jetstream
+            .get_or_create_stream(async_nats::jetstream::stream::Config {
+                name: audit_stream.clone(),
+                subjects: vec![
+                    format!("valle.audit.{world_id}.>"),
+                    format!("valle.audit.{world_id}"),
+                ],
+                max_age: self.config.stream_max_age,
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!("could not create stream `{audit_stream}`: {error}")
+            })?;
+
+        stream
+            .create_consumer(async_nats::jetstream::consumer::pull::Config {
+                durable_name: Some(consumer_name.clone()),
+                filter_subject: input_subject.clone(),
+                ack_policy: async_nats::jetstream::consumer::AckPolicy::Explicit,
+                ack_wait: Duration::from_secs(60),
+                max_deliver: 5,
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "could not create consumer `{consumer_name}` on `{input_subject}`: {error}"
+                )
+            })?;
+        Ok(())
+    }
+
+    /// Environment for one worker container. Mirrors what `kubernetes::render`
+    /// puts in a pod, so the two runtimes stay observably equivalent.
+    fn container_environment(
+        &self,
+        deployment: &DeploymentPlan,
+        runner: &crate::proto::deploy::DeployedRunner,
+        container_name: &str,
+    ) -> BTreeMap<String, String> {
+        let mut environment = BTreeMap::new();
+        let mut set = |key: &str, value: String| {
+            environment.insert(key.to_owned(), value);
+        };
+
+        set("VWORKER_PLAN_STORE", runner.object.store_id().to_owned());
+        set("VWORKER_PLAN_BUCKET", runner.object.bucket().to_owned());
+        set("VWORKER_PLAN_KEY", runner.object.object_key().to_owned());
+        set(
+            "VWORKER_PLAN_BLAKE3",
+            runner.object.digest().hex().to_owned(),
+        );
+        set(
+            "VWORKER_DEPLOYMENT_ID",
+            deployment.deployment_id.to_string(),
+        );
+        set("VWORKER_INSTANCE_ID", container_name.to_owned());
+        set(
+            "VWORKER_MINIO_READ_ROUTES",
+            self.config.minio_read_routes.clone(),
+        );
+        set("VWORKER_OUTPUT_STORE", self.config.output_store.clone());
+        set("VWORKER_OUTPUT_BUCKET", self.config.output_bucket.clone());
+        set(
+            "VWORKER_DESCRIPTOR_KEYS_JSON",
+            self.config.descriptor_keys_json.clone(),
+        );
+        set(
+            "MINIO_ENDPOINT",
+            self.config.container_minio_endpoint.clone(),
+        );
+        set("MINIO_REGION", self.config.minio_region.clone());
+        set("MINIO_ACCESS_KEY", self.config.minio_access_key.clone());
+        set("MINIO_SECRET_KEY", self.config.minio_secret_key.clone());
+        set("MINIO_ALLOW_HTTP", self.config.minio_allow_http.to_string());
+        set("NATS_URL", self.config.container_nats_url.clone());
+
+        // Data clients are granted only when a binding in this exact plan
+        // asked for the capability — the same opt-in rule the planner applies.
+        if requires(runner, HostCapability::ReadClickhouse)
+            && let Some(url) = &self.config.clickhouse_url
+        {
+            set("VWORKER_CLICKHOUSE_URL", url.clone());
+        }
+        if requires(runner, HostCapability::ReadPostgres)
+            && let Some(url) = &self.config.postgres_url
+        {
+            set("VWORKER_POSTGRES_URL", url.clone());
+        }
+        environment
+    }
+
+    async fn start_replica(
+        &self,
+        deployment: &DeploymentPlan,
+        runner: &crate::proto::deploy::DeployedRunner,
+        replica: u32,
+    ) -> anyhow::Result<RunnerInstance> {
+        let container_name = container_name(&deployment.world_id, &runner.plan.tram_id, replica);
+
+        // Deterministic names make actuation idempotent, but only if a stale
+        // container from a previous deployment is cleared first. Failure to
+        // remove is ignored: the usual case is that it does not exist.
+        let _ = self.docker(&["rm", "--force", &container_name]).await;
+
+        let environment = self.container_environment(deployment, runner, &container_name);
+        let environment_file = EnvironmentFile::write(&container_name, &environment)?;
+
+        let deployment_id = deployment.deployment_id.to_string();
+        let replica_label = replica.to_string();
+        let plan_digest = runner.object.digest().hex().to_owned();
+        let labels = [
+            format!("{LABEL_MANAGED_BY}={MANAGED_BY}"),
+            format!("{LABEL_DEPLOYMENT}={deployment_id}"),
+            format!("{LABEL_WORLD}={}", deployment.world_id),
+            format!("{LABEL_RUNNER}={}", runner.plan.tram_id),
+            format!("{LABEL_REPLICA}={replica_label}"),
+            format!("{LABEL_PLAN_DIGEST}={plan_digest}"),
+        ];
+
+        let mut arguments = vec![
+            "run".to_owned(),
+            "--detach".to_owned(),
+            "--name".to_owned(),
+            container_name.clone(),
+            "--network".to_owned(),
+            self.config.network.clone(),
+            "--restart".to_owned(),
+            "unless-stopped".to_owned(),
+            // Secrets reach the container through a 0600 env file rather than
+            // argv, so they never appear in `ps` output on the host.
+            "--env-file".to_owned(),
+            environment_file.path.display().to_string(),
+        ];
+        for label in &labels {
+            arguments.push("--label".to_owned());
+            arguments.push(label.clone());
+        }
+        arguments.push(deployment.container.image.clone());
+        arguments.extend(deployment.container.args.iter().cloned());
+
+        let borrowed = arguments.iter().map(String::as_str).collect::<Vec<_>>();
+        let output = self.docker(&borrowed).await?;
+        // The env file has done its job the moment the container is created.
+        drop(environment_file);
+
+        anyhow::ensure!(
+            output.success,
+            "could not start `{container_name}`: {}",
+            output.stderr
+        );
+        Ok(RunnerInstance {
+            replica,
+            instance_id: output.stdout.clone(),
+            instance_name: container_name,
+        })
+    }
+
+    /// Polls until every named container reports healthy, or the timeout
+    /// expires. A container that has already exited fails immediately rather
+    /// than burning the whole timeout.
+    async fn wait_for_health(&self, instances: &[RunnerInstance]) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + self.config.health_timeout;
+        loop {
+            let mut pending = Vec::new();
+            for instance in instances {
+                match self.probe(&instance.instance_name).await {
+                    Probe::Healthy => {}
+                    Probe::Pending => pending.push(instance.instance_name.clone()),
+                    Probe::Dead(reason) => {
+                        return Err(format!("{} {reason}", instance.instance_name));
+                    }
+                }
+            }
+            if pending.is_empty() {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "{} did not become healthy within {} seconds",
+                    pending.join(", "),
+                    self.config.health_timeout.as_secs()
+                ));
+            }
+            tokio::time::sleep(self.config.health_poll).await;
+        }
+    }
+
+    async fn probe(&self, container_name: &str) -> Probe {
+        let output = match self.docker(&["inspect", container_name]).await {
+            Ok(output) if output.success => output,
+            Ok(output) => return Probe::Dead(format!("could not be inspected: {}", output.stderr)),
+            Err(error) => return Probe::Dead(error.to_string()),
+        };
+        let Ok(inspected) = serde_json::from_str::<Value>(&output.stdout) else {
+            return Probe::Dead("produced unreadable inspect output".into());
+        };
+        let Some(state) = inspected.get(0).and_then(|entry| entry.get("State")) else {
+            return Probe::Dead("has no container state".into());
+        };
+
+        let running = state
+            .get("Running")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !running {
+            let code = state.get("ExitCode").and_then(Value::as_i64).unwrap_or(-1);
+            let logs = self.log_tail(container_name).await;
+            return Probe::Dead(format!("exited with code {code}: {logs}"));
+        }
+
+        match state
+            .get("Health")
+            .and_then(|health| health.get("Status"))
+            .and_then(Value::as_str)
+        {
+            Some("healthy") => Probe::Healthy,
+            Some("unhealthy") => Probe::Dead(format!(
+                "is unhealthy: {}",
+                self.log_tail(container_name).await
+            )),
+            // "starting", or an image with no HEALTHCHECK at all. In the
+            // latter case fall back to the same probe the image would run.
+            Some(_) => Probe::Pending,
+            None => match self
+                .docker(&["exec", container_name, "vworker", "health"])
+                .await
+            {
+                Ok(output) if output.success => Probe::Healthy,
+                _ => Probe::Pending,
+            },
+        }
+    }
+
+    async fn log_tail(&self, container_name: &str) -> String {
+        match self.docker(&["logs", "--tail", "20", container_name]).await {
+            Ok(output) => {
+                let text = if output.stderr.is_empty() {
+                    output.stdout
+                } else {
+                    output.stderr
+                };
+                if text.is_empty() {
+                    "no container output".into()
+                } else {
+                    text
+                }
+            }
+            Err(error) => error.to_string(),
+        }
+    }
+
+    async fn remove(&self, names: &[String]) {
+        for name in names {
+            let _ = self.docker(&["rm", "--force", name]).await;
+        }
+    }
+}
+
+#[async_trait]
+impl RuntimeActuator for DockerActuator {
+    fn kind(&self) -> &'static str {
+        "docker"
+    }
+
+    async fn ensure_topology(&self, deployment: &DeploymentPlan) -> anyhow::Result<()> {
+        for runner in &deployment.runners {
+            self.ensure_runner_topology(&deployment.world_id, &runner.plan)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn apply(&self, deployment: &DeploymentPlan) -> anyhow::Result<Vec<RunnerOutcome>> {
+        self.require_image(&deployment.container.image).await?;
+
+        let mut outcomes = Vec::with_capacity(deployment.runners.len());
+        for runner in &deployment.runners {
+            let mut instances = Vec::new();
+            let mut failure = None;
+
+            for replica in 0..runner.desired_replicas {
+                match self.start_replica(deployment, runner, replica).await {
+                    Ok(instance) => instances.push(instance),
+                    Err(error) => {
+                        failure = Some(error.to_string());
+                        break;
+                    }
+                }
+            }
+
+            if failure.is_none()
+                && let Err(reason) = self.wait_for_health(&instances).await
+            {
+                failure = Some(reason);
+            }
+
+            // A runner is all-or-nothing: a half-started runner is worse than
+            // no runner, because its consumer would take work it cannot
+            // finish at the declared concurrency.
+            let health = match failure {
+                None => RunnerHealth::Healthy,
+                Some(reason) => {
+                    let names = instances
+                        .iter()
+                        .map(|instance| instance.instance_name.clone())
+                        .collect::<Vec<_>>();
+                    self.remove(&names).await;
+                    instances.clear();
+                    RunnerHealth::failed(reason)
+                }
+            };
+
+            outcomes.push(RunnerOutcome {
+                runner_id: runner.plan.tram_id.clone(),
+                health,
+                instances,
+            });
+        }
+        Ok(outcomes)
+    }
+
+    async fn stop(&self, deployment_id: Uuid) -> anyhow::Result<()> {
+        let filter = format!("label={LABEL_DEPLOYMENT}={deployment_id}");
+        let output = self
+            .docker(&["ps", "--all", "--quiet", "--filter", &filter])
+            .await?;
+        anyhow::ensure!(
+            output.success,
+            "could not list containers for deployment {deployment_id}: {}",
+            output.stderr
+        );
+        let names = output
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        self.remove(&names).await;
+        Ok(())
+    }
+}
+
+enum Probe {
+    Healthy,
+    Pending,
+    Dead(String),
+}
+
+struct DockerOutput {
+    success: bool,
+    stdout: String,
+    stderr: String,
+}
+
+/// A 0600 env file that deletes itself when dropped.
+struct EnvironmentFile {
+    path: PathBuf,
+}
+
+impl EnvironmentFile {
+    fn write(container_name: &str, environment: &BTreeMap<String, String>) -> anyhow::Result<Self> {
+        let path =
+            std::env::temp_dir().join(format!("valled-{container_name}-{}.env", Uuid::now_v7()));
+        let mut body = String::new();
+        for (key, value) in environment {
+            // `--env-file` is line-oriented with no escaping, so a newline in
+            // a value would silently inject an unrelated variable.
+            anyhow::ensure!(
+                !value.contains('\n') && !value.contains('\r'),
+                "environment value for {key} contains a line break"
+            );
+            body.push_str(key);
+            body.push('=');
+            body.push_str(value);
+            body.push('\n');
+        }
+        std::fs::write(&path, body)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(Self { path })
+    }
+}
+
+impl Drop for EnvironmentFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn requires(runner: &crate::proto::deploy::DeployedRunner, capability: HostCapability) -> bool {
+    runner
+        .plan
+        .bindings
+        .iter()
+        .any(|binding| binding.capabilities.contains(&capability))
+}
+
+/// JetStream stream names allow no dots or spaces.
+fn stream_name(prefix: &str, world_id: &str) -> String {
+    let world = world_id
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    format!("{prefix}_{world}")
+}
+
+fn container_name(world_id: &str, runner_id: &str, replica: u32) -> String {
+    resource_name(&format!("valle-{world_id}-{runner_id}-{replica}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_names_are_jetstream_safe() {
+        assert_eq!(
+            stream_name("VALLE_WORK", "sec-research"),
+            "VALLE_WORK_SEC_RESEARCH"
+        );
+        assert_eq!(
+            stream_name("VALLE_AUDIT", "demo.one"),
+            "VALLE_AUDIT_DEMO_ONE"
+        );
+    }
+
+    #[test]
+    fn container_names_are_deterministic_and_dns_safe() {
+        assert_eq!(
+            container_name("sec-research", "documents", 0),
+            "valle-sec-research-documents-0"
+        );
+        // Same inputs, same name — this is what makes re-applying a
+        // deployment converge instead of accumulating containers.
+        assert_eq!(
+            container_name("sec-research", "documents", 0),
+            container_name("sec-research", "documents", 0)
+        );
+        assert_ne!(
+            container_name("sec-research", "documents", 0),
+            container_name("sec-research", "documents", 1)
+        );
+    }
+
+    #[test]
+    fn an_environment_value_with_a_line_break_is_rejected() {
+        let environment = BTreeMap::from([(
+            "VWORKER_DESCRIPTOR_KEYS_JSON".to_owned(),
+            "{\n\"key\":\"value\"}".to_owned(),
+        )]);
+        assert!(EnvironmentFile::write("test", &environment).is_err());
+    }
+
+    #[test]
+    fn an_environment_file_is_removed_on_drop() -> anyhow::Result<()> {
+        let environment = BTreeMap::from([("A".to_owned(), "b".to_owned())]);
+        let file = EnvironmentFile::write("drop-test", &environment)?;
+        let path = file.path.clone();
+        assert!(path.exists());
+        drop(file);
+        assert!(!path.exists());
+        Ok(())
+    }
+}
