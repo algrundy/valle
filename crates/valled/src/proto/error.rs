@@ -11,6 +11,14 @@ pub enum ControlPlaneError {
     NoActiveRelease(String),
     #[error("invalid control-plane request: {0}")]
     Invalid(String),
+    #[error(
+        "idempotency key `{key}` was already used by `{submitted_by}` with different submission data ({differences})"
+    )]
+    IdempotencyConflict {
+        submitted_by: String,
+        key: String,
+        differences: String,
+    },
     #[error("serialization failed: {0}")]
     Serialization(#[from] serde_json::Error),
     #[error("Postgres operation failed: {0}")]

@@ -86,6 +86,7 @@ UPDATE virlang_submissions AS submission
 SET status = 'compiling',
     claimed_by = $1,
     claimed_until = now() + interval '30 seconds',
+    claimed_at = now(),
     attempts = attempts + 1
 FROM candidates
 WHERE submission.id = candidates.id

@@ -63,6 +63,77 @@ pub struct ValangSubmission {
     pub submitted_by: String,
 }
 
+/// One new inbox row. The digest is BLAKE3 over the exact UTF-8 source bytes;
+/// the daemon re-verifies it before compiling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSubmission {
+    pub id: Uuid,
+    pub source: String,
+    pub source_digest: String,
+    pub profile: String,
+    pub author_plane: String,
+    pub tenant_id: Option<String>,
+    pub submitted_by: String,
+    pub idempotency_key: String,
+}
+
+/// Whether a submit call inserted a new row or replayed an existing one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubmissionOutcome {
+    Created,
+    Replayed,
+}
+
+/// The stable result of a submit call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmissionReceipt {
+    pub submission_id: Uuid,
+    pub status: String,
+    pub source_digest: String,
+    pub outcome: SubmissionOutcome,
+}
+
+/// Stable JSON observation of one submission: its lifecycle, diagnostics, and
+/// the deployments/runners the daemon planned from its manifest. Field names
+/// and order are the `valled status` contract.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SubmissionStatus {
+    pub submission_id: Uuid,
+    pub status: String,
+    pub profile: String,
+    pub author_plane: String,
+    pub tenant_id: Option<String>,
+    pub submitted_by: String,
+    pub source_digest: String,
+    pub manifest_digest: Option<String>,
+    pub diagnostics: Option<serde_json::Value>,
+    pub created_at: DateTime<Utc>,
+    pub claimed_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub deployments: Vec<SubmissionDeploymentStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SubmissionDeploymentStatus {
+    pub deployment_id: Uuid,
+    pub system_id: String,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub runners: Vec<SubmissionRunnerStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SubmissionRunnerStatus {
+    pub runner_id: String,
+    pub runner_kind: String,
+    pub status: String,
+    pub plan_bucket: Option<String>,
+    pub plan_key: Option<String>,
+    pub plan_digest: Option<String>,
+    pub last_error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Topology {
     pub nodes: Vec<TopologyNode>,
