@@ -10,6 +10,7 @@ blake3 = "1"
 async-nats = "0.50"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 object_store = { version = "0.14", features = ["aws"] }
@@ -21,6 +22,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["serde", "v7"] }
 valle_core = { package = "core", path = "../core" }
 valang = { path = "../valang" }
+vspace = { path = "../vspace" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["sync"] }

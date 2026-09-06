@@ -50,6 +50,15 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 pub const INSERT_JOB: &str =
     "INSERT INTO jobs (id,execution_id,system,scope,payload) VALUES ($1,$2,$3,$4,$5)";
 
+pub const INSERT_SUBMISSION: &str = r#"
+INSERT INTO virlang_submissions
+    (id, source, source_digest, profile, author_plane, tenant_id,
+     submitted_by, idempotency_key)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (submitted_by, idempotency_key) DO NOTHING
+RETURNING id, status, source_digest
+"#;
+
 pub const INSERT_DISPATCH: &str =
     "INSERT INTO dispatch_outbox (id,job_id,subject,payload) VALUES ($1,$2,$3,$4)";
 

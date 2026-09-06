@@ -363,11 +363,11 @@ impl EcsWorld {
         system.validate()?;
         buffer.validate()?;
         anyhow::ensure!(
-            &buffer.world_id == &self.id,
+            buffer.world_id == self.id,
             "command buffer targets another world"
         );
         anyhow::ensure!(
-            &buffer.system_id == &system.id,
+            buffer.system_id == system.id,
             "command buffer names another system"
         );
         if self.applied.contains(&buffer.idempotency_key) {

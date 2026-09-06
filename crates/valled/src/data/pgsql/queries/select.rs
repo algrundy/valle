@@ -10,3 +10,32 @@ pub const RELEASE_EXISTS: &str =
 
 pub const SELECT_ACTIVE_ECS_SYSTEM_PLAN: &str =
     "SELECT plan FROM active_ecs_system_plans WHERE world_id = $1 AND system_id = $2";
+
+pub const SELECT_SUBMISSION_BY_IDEMPOTENCY_KEY: &str = r#"
+SELECT id, status, source_digest, profile, author_plane, tenant_id
+FROM virlang_submissions
+WHERE submitted_by = $1 AND idempotency_key = $2
+"#;
+
+pub const SELECT_SUBMISSION_STATUS: &str = r#"
+SELECT id, status, profile, author_plane, tenant_id, submitted_by,
+       source_digest, manifest_digest, diagnostics,
+       created_at, claimed_at, completed_at
+FROM virlang_submissions
+WHERE id = $1
+"#;
+
+pub const SELECT_SUBMISSION_DEPLOYMENTS: &str = r#"
+SELECT id, system_id, status, created_at
+FROM system_deployments
+WHERE manifest_digest = $1
+ORDER BY created_at, id
+"#;
+
+pub const SELECT_SUBMISSION_RUNNERS: &str = r#"
+SELECT deployment_id, worker_id, worker_kind,
+       plan_bucket, plan_key, plan_digest, status, last_error
+FROM deployment_workers
+WHERE manifest_digest = $1
+ORDER BY deployment_id, worker_id
+"#;

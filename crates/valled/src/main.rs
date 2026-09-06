@@ -1,8 +1,10 @@
 use std::time::Duration;
 
+use clap::Parser as _;
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::watch;
 use valled::{
+    cli::{Cli, Command},
     daemon::{VDaemon, config::VDaemonConfig},
     data::pgsql::postgres::PostgresRepository,
     deploy::actuate::Deployer,
@@ -14,8 +16,18 @@ use valled::{
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
         .init();
 
+    match Cli::parse().command {
+        // No subcommand runs the daemon, exactly as before; `run` names it.
+        None | Some(Command::Run) => run_daemon().await,
+        Some(Command::Submit(args)) => valled::cli::submit::run(&args).await,
+        Some(Command::Status(args)) => valled::cli::status::run(&args).await,
+    }
+}
+
+async fn run_daemon() -> anyhow::Result<()> {
     let ingress = IngressPolicy::from_environment()?;
     if ingress == IngressPolicy::InsecureDevelopmentOpenTcp {
         tracing::warn!(
