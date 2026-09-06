@@ -392,12 +392,10 @@ fn compiled_status_serializes_deployments_and_runners_in_a_stable_shape() {
 // database-backed idempotency
 // ---------------------------------------------------------------------
 
-async fn test_repository() -> Option<crate::data::pgsql::postgres::PostgresRepository> {
-    let Ok(url) = std::env::var("VALLED_TEST_DATABASE_URL") else {
-        eprintln!("skipping: VALLED_TEST_DATABASE_URL is not set");
-        return None;
-    };
-    Some(crate::cli::connect(&url).await.unwrap())
+async fn test_repository() -> crate::data::pgsql::postgres::PostgresRepository {
+    let url = std::env::var("VALLED_TEST_DATABASE_URL")
+        .expect("VALLED_TEST_DATABASE_URL must be set for database tests");
+    crate::cli::connect(&url).await.unwrap()
 }
 
 fn submission(key: &str, source: &str) -> NewSubmission {
@@ -414,10 +412,9 @@ fn submission(key: &str, source: &str) -> NewSubmission {
 }
 
 #[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
 async fn resubmitting_identical_data_replays_the_original_submission() {
-    let Some(repository) = test_repository().await else {
-        return;
-    };
+    let repository = test_repository().await;
     let key = format!("replay-{}", Uuid::now_v7());
 
     let first = repository
@@ -438,10 +435,9 @@ async fn resubmitting_identical_data_replays_the_original_submission() {
 }
 
 #[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
 async fn reusing_a_key_with_different_source_conflicts() {
-    let Some(repository) = test_repository().await else {
-        return;
-    };
+    let repository = test_repository().await;
     let key = format!("conflict-{}", Uuid::now_v7());
     repository
         .submit_submission(&submission(&key, "world one { version: 1.0.0 }"))
@@ -459,10 +455,9 @@ async fn reusing_a_key_with_different_source_conflicts() {
 }
 
 #[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
 async fn reusing_a_key_with_different_metadata_conflicts() {
-    let Some(repository) = test_repository().await else {
-        return;
-    };
+    let repository = test_repository().await;
     let key = format!("conflict-meta-{}", Uuid::now_v7());
     repository
         .submit_submission(&submission(&key, "world one { version: 1.0.0 }"))
@@ -482,10 +477,9 @@ async fn reusing_a_key_with_different_metadata_conflicts() {
 }
 
 #[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
 async fn a_fresh_submission_is_observable_through_status() {
-    let Some(repository) = test_repository().await else {
-        return;
-    };
+    let repository = test_repository().await;
     let key = format!("status-{}", Uuid::now_v7());
     let receipt = repository
         .submit_submission(&submission(&key, "world one { version: 1.0.0 }"))
