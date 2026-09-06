@@ -15,12 +15,6 @@ use crate::{
     service::aux::{build_authorized_job, validate_subject_segment},
 };
 
-use valle_core::releases::{
-
-    COMPONENT_DESCRIPTOR_PAYLOAD_KIND,
-    COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
-};
-
 pub struct ControlPlane {
     repository: Arc<PostgresRepository>,
 }
@@ -107,31 +101,38 @@ mod tests {
     use std::collections::BTreeSet;
 
     use valle_core::{
-        audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan}, components::{
-            AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId, HostCapability, WIT_CONTRACT_MEDIA_TYPE,
-        }, context::ExecutionContext, jobs::InvocationLimits, objects::{ContentDigest, DigestAlgorithm, ObjectRef, SignedObjectRef}, plans::{
+        audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
+        components::{
+            AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId,
+            HostCapability, WIT_CONTRACT_MEDIA_TYPE,
+        },
+        context::ExecutionContext,
+        jobs::InvocationLimits,
+        objects::{ContentDigest, ObjectRef, SignedObjectRef},
+        plans::{
             ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TramPlan,
             TransportPlan, WorkerPlan,
         },
+        releases::{COMPONENT_DESCRIPTOR_PAYLOAD_KIND, COMPONENT_DESCRIPTOR_SCHEMA_VERSION},
     };
 
     use super::*;
 
     fn descriptor_ref() -> anyhow::Result<SignedObjectRef> {
         Ok(SignedObjectRef {
-    payload_kind: COMPONENT_DESCRIPTOR_PAYLOAD_KIND.to_owned(),
-    schema_version: COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
-    object: ObjectRef::immutable(
-        "local",
-        "dev",
-        "descriptors/csv-to-json-0.1.0.json",
-        ContentDigest::blake3("a".repeat(64))?,
-        16,
-        "application/json",
-    )?,
-    signing_key_id: "development".into(),
-    signature: vec![1],
-},)
+            payload_kind: COMPONENT_DESCRIPTOR_PAYLOAD_KIND.to_owned(),
+            schema_version: COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
+            object: ObjectRef::immutable(
+                "local",
+                "dev",
+                "descriptors/csv-to-json-0.1.0.json",
+                ContentDigest::blake3("a".repeat(64))?,
+                16,
+                "application/json",
+            )?,
+            signing_key_id: "development".into(),
+            signature: vec![1],
+        })
     }
 
     fn release(capabilities: BTreeSet<HostCapability>) -> anyhow::Result<ComponentRelease> {

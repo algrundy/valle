@@ -21,6 +21,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["serde", "v7"] }
 valle_core = { package = "core", path = "../core" }
 valang = { path = "../valang" }
+vspace = { path = "../vspace" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["sync"] }

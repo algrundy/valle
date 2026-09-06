@@ -4583,6 +4583,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid 1.23.4",
  "valang",
+ "vspace",
 ]
 
 [[package]]
@@ -4612,6 +4613,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid 1.23.4",
  "valang",
+ "vspace",
 ]
 
 [[package]]
@@ -4683,6 +4685,14 @@ dependencies = [
 [[package]]
 name = "vproxy"
 version = "0.1.0"
+
+[[package]]
+name = "vspace"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.18",
+ "valang",
+]
 
 [[package]]
 name = "vworker"

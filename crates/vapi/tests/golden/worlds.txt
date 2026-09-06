@@ -1,0 +1,1 @@
+ListWorldsResponse { worlds: [WorldSummary { id: "sec-research", label: "10-K intelligence", valid: true, system_count: 4, blueprint_count: 8 }, WorldSummary { id: "market-risk", label: "Market risk scoring", valid: true, system_count: 2, blueprint_count: 3 }] }

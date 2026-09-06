@@ -2,13 +2,13 @@
 //!
 //! Every response here comes from actually compiling a world's Valang
 //! source with the real compiler (`valang::compile`) and deriving a graph
-//! from the resulting manifest — nothing is hand-authored fixture JSON, the
-//! same discipline the rest of `vapi` already follows for query execution.
-
-use std::collections::{BTreeMap, BTreeSet};
+//! from the resulting manifest with the shared `vspace` crate — nothing is
+//! hand-authored fixture JSON, the same discipline the rest of `vapi`
+//! already follows for query execution.
 
 use tonic::{Request, Response, Status};
-use valang::{BlueprintRef, ValangManifest, WorldManifest, compile};
+use valang::{ValangManifest, WorldManifest, compile};
+use vspace::{GraphError, NodeKind, derive_world_graph};
 
 use crate::{
     AppState,
@@ -124,114 +124,90 @@ fn compile_diagnostic(message: &str) -> QueryDiagnostic {
     }
 }
 
-/// Tracks what's known about one blueprint/fact reference as systems are
-/// walked: whether anything reads it, whether anything writes it, and
-/// whether a `fact-compiler` system is among its writers.
-struct BlueprintMeta {
-    reference: BlueprintRef,
-    read: bool,
-    written: bool,
-    is_fact: bool,
+fn graph_diagnostic(error: &GraphError) -> QueryDiagnostic {
+    QueryDiagnostic {
+        code: "graph_error".into(),
+        message: error.to_string(),
+        field: String::new(),
+    }
 }
 
-/// Builds the builder canvas for one already-resolved world: a node per
-/// bound system, a node per blueprint/fact any of those systems reads or
-/// writes, read/write edges between them, and the two summary counts the
-/// canvas header shows.
+/// Builds the builder canvas for one already-resolved world by deriving the
+/// shared `vspace` world graph and translating it into canvas protobufs: a
+/// node per bound system, a node per blueprint/fact any of those systems
+/// reads or writes, read/write edges between them, and the two summary
+/// counts the canvas header shows.
 ///
 /// `parallel_path_count` counts blueprints that are written but never read
 /// by another system in the same world — the world's independent terminal
 /// outputs, i.e. what actually fans out into separately-running branches.
 fn assemble(manifest: &ValangManifest, world: &WorldManifest, label: &str) -> SystemGraph {
-    let systems = manifest
-        .systems
-        .iter()
-        .map(|system| (system.id.as_str(), system))
-        .collect::<BTreeMap<_, _>>();
-
-    let mut nodes = Vec::new();
-    let mut edges = Vec::new();
-    let mut blueprints: BTreeMap<String, BlueprintMeta> = BTreeMap::new();
-
-    for binding in &world.systems {
-        // A world binding that names a system missing from this manifest
-        // would already fail deployment planning elsewhere; the builder
-        // canvas just skips it rather than duplicating that validation.
-        let Some(system) = systems.get(binding.system.as_str()).copied() else {
-            continue;
-        };
-        nodes.push(BuildNode {
-            id: system.id.clone(),
-            label: system.id.clone(),
-            kind: BuildNodeKind::System as i32,
-            role: system.role.clone().unwrap_or_default(),
-            detail: system.uses.render(),
-        });
-
-        // `reads` and the `match` composition query are both read-edges
-        // into this system; fold them into one deduplicated set before
-        // drawing edges, same as valled's deployment topology builder.
-        let reads = system
-            .reads
-            .iter()
-            .cloned()
-            .chain(match_names(&system.r#match.all))
-            .chain(match_names(&system.r#match.any))
-            .chain(match_names(&system.r#match.changed))
-            .collect::<BTreeSet<_>>();
-
-        for reference in &reads {
-            let id = reference.render();
-            blueprints
-                .entry(id.clone())
-                .or_insert_with(|| BlueprintMeta {
-                    reference: reference.clone(),
-                    read: false,
-                    written: false,
-                    is_fact: false,
-                })
-                .read = true;
-            edges.push(BuildEdge {
-                source_id: id,
-                target_id: system.id.clone(),
-            });
+    let graph = match derive_world_graph(manifest, world) {
+        Ok(graph) => graph,
+        Err(error) => {
+            return SystemGraph {
+                world_id: world.id.clone(),
+                world_label: label.into(),
+                valid: false,
+                nodes: vec![],
+                edges: vec![],
+                blueprint_count: 0,
+                parallel_path_count: 0,
+                diagnostics: vec![graph_diagnostic(&error)],
+            };
         }
-        for reference in &system.writes {
-            let id = reference.render();
-            let meta = blueprints.entry(id.clone()).or_insert_with(|| BlueprintMeta {
-                reference: reference.clone(),
-                read: false,
-                written: false,
-                is_fact: false,
-            });
-            meta.written = true;
-            if system.role.as_deref() == Some("fact-compiler") {
-                meta.is_fact = true;
+    };
+
+    let mut system_nodes = Vec::new();
+    let mut blueprint_nodes = Vec::new();
+    let mut parallel_path_count = 0;
+    for node in &graph.nodes {
+        match &node.kind {
+            NodeKind::World(_) => {}
+            NodeKind::System(system) => system_nodes.push(BuildNode {
+                id: system.id.clone(),
+                label: system.id.clone(),
+                kind: BuildNodeKind::System as i32,
+                role: system.role.clone().unwrap_or_default(),
+                detail: system.uses.render(),
+            }),
+            NodeKind::Resource(resource) => {
+                if resource.written && !resource.read {
+                    parallel_path_count += 1;
+                }
+                blueprint_nodes.push(BuildNode {
+                    id: node.id.clone(),
+                    label: resource.reference.name.clone(),
+                    kind: BuildNodeKind::Blueprint as i32,
+                    role: if resource.fact {
+                        "fact".into()
+                    } else {
+                        "data".into()
+                    },
+                    detail: resource.reference.version.clone().unwrap_or_default(),
+                });
             }
-            edges.push(BuildEdge {
-                source_id: system.id.clone(),
-                target_id: id,
-            });
         }
     }
+    blueprint_nodes.sort_by(|left, right| left.id.cmp(&right.id));
+    let blueprint_count = blueprint_nodes.len() as u32;
+    let mut nodes = system_nodes;
+    nodes.extend(blueprint_nodes);
 
-    let parallel_path_count = blueprints
-        .values()
-        .filter(|meta| meta.written && !meta.read)
-        .count() as u32;
-
-    for (id, meta) in &blueprints {
-        nodes.push(BuildNode {
-            id: id.clone(),
-            label: meta.reference.name.clone(),
-            kind: BuildNodeKind::Blueprint as i32,
-            role: if meta.is_fact { "fact".into() } else { "data".into() },
-            detail: meta.reference.version.clone().unwrap_or_default(),
-        });
-    }
-
-    edges.sort_by(|left, right| (&left.source_id, &left.target_id).cmp(&(&right.source_id, &right.target_id)));
-    edges.dedup_by(|left, right| left.source_id == right.source_id && left.target_id == right.target_id);
+    let mut edges: Vec<BuildEdge> = graph
+        .edges
+        .iter()
+        .map(|edge| BuildEdge {
+            source_id: edge.source.clone(),
+            target_id: edge.target.clone(),
+        })
+        .collect();
+    edges.sort_by(|left, right| {
+        (&left.source_id, &left.target_id).cmp(&(&right.source_id, &right.target_id))
+    });
+    edges.dedup_by(|left, right| {
+        left.source_id == right.source_id && left.target_id == right.target_id
+    });
 
     SystemGraph {
         world_id: world.id.clone(),
@@ -239,12 +215,129 @@ fn assemble(manifest: &ValangManifest, world: &WorldManifest, label: &str) -> Sy
         valid: true,
         nodes,
         edges,
-        blueprint_count: blueprints.len() as u32,
+        blueprint_count,
         parallel_path_count,
         diagnostics: vec![],
     }
 }
 
-fn match_names(names: &[String]) -> impl Iterator<Item = BlueprintRef> + '_ {
-    names.iter().cloned().map(BlueprintRef::unversioned)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use valang::{CompileOptions, LanguageProfile};
+
+    fn assemble_source(source: &str, world_id: &str) -> SystemGraph {
+        let manifest =
+            compile(source, CompileOptions::system(LanguageProfile::Valle)).expect("compiles");
+        let world = manifest
+            .worlds
+            .iter()
+            .find(|world| world.id == world_id)
+            .expect("world exists");
+        assemble(&manifest, world, "Test")
+    }
+
+    /// Regression (review finding): VAPI has always keyed blueprint nodes by
+    /// the *rendered* reference and never consulted declared components, so
+    /// a versioned reference onto a locally declared component must still
+    /// surface as its own versioned node — even though Valled collapses it.
+    #[test]
+    fn blueprint_nodes_keep_rendered_versioned_ids_for_declared_components() {
+        let graph = assemble_source(
+            r#"
+component raw {
+ version: 1.0.0
+ schema: "valle:raw@1"
+}
+system worker {
+ version: 1.0.0
+ uses: virgil:w@1.0.0
+ reads: [raw]
+ writes: [raw@1.0.0]
+}
+world demo {
+ version: 1.0.0
+ systems: [worker@1.0.0]
+}
+"#,
+            "demo",
+        );
+
+        assert!(graph.valid, "{:?}", graph.diagnostics);
+        let blueprints: Vec<(&str, &str)> = graph
+            .nodes
+            .iter()
+            .filter(|node| node.kind == BuildNodeKind::Blueprint as i32)
+            .map(|node| (node.id.as_str(), node.detail.as_str()))
+            .collect();
+        assert_eq!(blueprints, vec![("raw", ""), ("raw@1.0.0", "1.0.0")]);
+        assert_eq!(graph.blueprint_count, 2);
+        assert_eq!(graph.parallel_path_count, 1);
+
+        let edges: Vec<(&str, &str)> = graph
+            .edges
+            .iter()
+            .map(|edge| (edge.source_id.as_str(), edge.target_id.as_str()))
+            .collect();
+        assert_eq!(
+            edges,
+            vec![("raw", "worker"), ("worker", "raw@1.0.0")],
+            "edges must reference the rendered ids too"
+        );
+        let node_ids: std::collections::BTreeSet<&str> =
+            graph.nodes.iter().map(|node| node.id.as_str()).collect();
+        for edge in &graph.edges {
+            assert!(node_ids.contains(edge.source_id.as_str()));
+            assert!(node_ids.contains(edge.target_id.as_str()));
+        }
+    }
+
+    /// Regression (review finding): a resource whose id string equals a
+    /// system's id appears as both node kinds — neither swallows the other.
+    #[test]
+    fn a_system_named_like_a_resource_yields_both_nodes() {
+        let graph = assemble_source(
+            r#"
+system widget {
+ version: 1.0.0
+ uses: virgil:w@1.0.0
+ reads: [widget]
+ writes: [out]
+}
+world demo {
+ version: 1.0.0
+ systems: [widget@1.0.0]
+}
+"#,
+            "demo",
+        );
+
+        assert!(graph.valid, "{:?}", graph.diagnostics);
+        assert_eq!(
+            graph
+                .nodes
+                .iter()
+                .filter(|node| node.id == "widget")
+                .filter(|node| node.kind == BuildNodeKind::System as i32)
+                .count(),
+            1
+        );
+        assert_eq!(
+            graph
+                .nodes
+                .iter()
+                .filter(|node| node.id == "widget")
+                .filter(|node| node.kind == BuildNodeKind::Blueprint as i32)
+                .count(),
+            1
+        );
+        assert_eq!(graph.blueprint_count, 2);
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|edge| edge.source_id == "widget" && edge.target_id == "widget"),
+            "the self-referential read edge must survive"
+        );
+    }
 }

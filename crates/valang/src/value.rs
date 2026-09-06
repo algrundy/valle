@@ -57,6 +57,7 @@ impl Value {
         }
     }
 
+    #[allow(dead_code)] // kept as part of the accessor surface for this type
     pub fn as_int(&self) -> Option<i64> {
         match self {
             Value::Int(value) => Some(*value),
@@ -64,6 +65,7 @@ impl Value {
         }
     }
 
+    #[allow(dead_code)] // kept as part of the accessor surface for this type
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Value::Bool(value) => Some(*value),
@@ -71,6 +73,7 @@ impl Value {
         }
     }
 
+    #[allow(dead_code)] // kept as part of the accessor surface for this type
     pub fn as_list(&self) -> Option<&[Value]> {
         match self {
             Value::List(values) => Some(values),
@@ -89,6 +92,7 @@ impl Value {
     /// back to treating a bare `Ident` as "unversioned" — callers that
     /// accept either should match on both variants explicitly, so it's
     /// visible at the call site which one they actually got.
+    #[allow(dead_code)] // kept as part of the accessor surface for this type
     pub fn as_versioned(&self) -> Option<(&str, &str)> {
         match self {
             Value::VersionedIdent { name, version } => Some((name, version)),
@@ -96,6 +100,7 @@ impl Value {
         }
     }
 
+    #[allow(dead_code)] // kept as part of the accessor surface for this type
     pub fn as_expression(&self) -> Option<&str> {
         match self {
             Value::Expression(text) => Some(text),
