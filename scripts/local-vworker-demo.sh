@@ -34,6 +34,24 @@ say() {
   printf '\n==> %s\n' "$*"
 }
 
+stream_last_seq() {
+  stream_name=$1
+  if ! info_json=$(nats --server "$nats_url" stream info "$stream_name" --json 2>/dev/null); then
+    die "Failed to get info for stream '$stream_name'"
+  fi
+  echo "$info_json" | jq -r '.state.last_seq // 0'
+}
+
+baselines() {
+  require_command jq
+  require_command nats
+
+  output_last_seq=$(stream_last_seq VALLE_COMMANDS)
+  dead_letter_last_seq=$(stream_last_seq VALLE_RUN_DLQ)
+
+  printf '{"output_last_seq": %s, "dead_letter_last_seq": %s}\n' "$output_last_seq" "$dead_letter_last_seq"
+}
+
 die() {
   printf 'error: %s\n' "$*" >&2
   exit 1
@@ -491,6 +509,7 @@ Commands:
   status    Show worker, consumer, result, and dead-letter status
   logs      Follow the background worker log
   stop      Stop the background worker
+  baselines Show current last sequence numbers for COMMANDS and DLQ streams
 
 Normal first run:
   $0 demo
@@ -512,6 +531,7 @@ case "$command" in
   status) show_status ;;
   logs) show_logs ;;
   stop) stop_worker ;;
+  baselines) baselines ;;
   help|-h|--help|'') usage ;;
   *) usage >&2; exit 2 ;;
 esac

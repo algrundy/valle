@@ -29,6 +29,13 @@ const transport = createGrpcWebTransport({
 
 const queryClient = createClient(QueryService, transport);
 
+function unwrapView<T>(view: T | null | undefined, errorMessage: string): T {
+	if (view === null || view === undefined) {
+		throw new Error(errorMessage);
+	}
+	return view;
+}
+
 export async function loadApiFixtures(): Promise<ApiFixtures> {
 	const [tramGraph, document, xy, table] = await Promise.all([
 		queryClient.executeQuery({ preferredView: ApiViewKind.TRAM_GRAPH }),
@@ -38,10 +45,10 @@ export async function loadApiFixtures(): Promise<ApiFixtures> {
 	]);
 
 	return {
-		tramGraph: convertTramGraph(tramGraph),
-		document: convertDocument(document),
-		xy: convertXy(xy),
-		table: convertTable(table)
+		tramGraph: convertTramGraph(unwrapView(tramGraph.view, 'Missing view in tramGraph response')),
+		document: convertDocument(unwrapView(document.view, 'Missing view in document response')),
+		xy: convertXy(unwrapView(xy.view, 'Missing view in xy response')),
+		table: convertTable(unwrapView(table.view, 'Missing view in table response'))
 	};
 }
 
