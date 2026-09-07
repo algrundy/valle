@@ -38,6 +38,8 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(Command::Schedule(args)) => valled::cli::schedule::run(&args).await,
         Some(Command::Acceptance(args)) => valled::cli::accept::run(&args).await,
+        Some(Command::Undeploy(args)) => valled::cli::undeploy::run(&args).await,
+        Some(Command::Reconcile(args)) => valled::cli::reconcile::run(&args).await,
     }
 }
 

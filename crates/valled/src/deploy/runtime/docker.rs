@@ -28,7 +28,7 @@ use valle_core::{
 use crate::{
     deploy::{
         names::resource_name,
-        runtime::{RunnerHealth, RunnerInstance, RunnerOutcome, RuntimeActuator},
+        runtime::{InstanceProbe, RunnerHealth, RunnerInstance, RunnerOutcome, RuntimeActuator},
     },
     proto::{
         aux::{boolean, optional, required},
@@ -120,11 +120,44 @@ impl DockerRuntimeConfig {
             ),
         })
     }
+
+    /// Creates a config suitable for control operations (stopping or probing
+    /// containers) without requiring worker runtime launch secrets.
+    pub fn control_from_environment() -> Self {
+        Self {
+            docker_binary: optional("VALLE_DOCKER_BINARY", "docker"),
+            network: optional("VALLE_DOCKER_NETWORK", "valle_default"),
+            container_nats_url: String::new(),
+            control_nats_url: String::new(),
+            container_minio_endpoint: String::new(),
+            minio_region: String::new(),
+            minio_access_key: String::new(),
+            minio_secret_key: String::new(),
+            minio_allow_http: false,
+            minio_read_routes: String::new(),
+            output_store: String::new(),
+            output_bucket: String::new(),
+            descriptor_keys_json: String::new(),
+            clickhouse_url: None,
+            postgres_url: None,
+            health_timeout: Duration::from_secs(
+                optional("VALLE_DOCKER_HEALTH_TIMEOUT_SECONDS", "90")
+                    .parse()
+                    .unwrap_or(90),
+            ),
+            health_poll: Duration::from_millis(
+                optional("VALLE_DOCKER_HEALTH_POLL_MS", "1000")
+                    .parse()
+                    .unwrap_or(1000),
+            ),
+            stream_max_age: Duration::from_secs(86400),
+        }
+    }
 }
 
 pub struct DockerActuator {
     config: DockerRuntimeConfig,
-    jetstream: async_nats::jetstream::Context,
+    jetstream: Option<async_nats::jetstream::Context>,
 }
 
 impl DockerActuator {
@@ -148,7 +181,19 @@ impl DockerActuator {
         config: DockerRuntimeConfig,
         jetstream: async_nats::jetstream::Context,
     ) -> Self {
-        Self { config, jetstream }
+        Self {
+            config,
+            jetstream: Some(jetstream),
+        }
+    }
+
+    /// Creates an actuator configured for control/inspection operations without
+    /// requiring a NATS connection or worker credentials.
+    pub fn control_from_environment() -> Self {
+        Self {
+            config: DockerRuntimeConfig::control_from_environment(),
+            jetstream: None,
+        }
     }
 
     /// Verifies the worker image exists locally before anything is started.
@@ -272,7 +317,10 @@ impl DockerActuator {
         subjects: Vec<String>,
         retention: RetentionPolicy,
     ) -> anyhow::Result<async_nats::jetstream::stream::Stream> {
-        self.jetstream
+        let jetstream = self.jetstream.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("NATS JetStream client is not connected on this actuator")
+        })?;
+        jetstream
             .get_or_create_stream(async_nats::jetstream::stream::Config {
                 name: name.to_owned(),
                 subjects,
@@ -413,11 +461,14 @@ impl DockerActuator {
         loop {
             let mut pending = Vec::new();
             for instance in instances {
-                match self.probe(&instance.instance_name).await {
-                    Probe::Healthy => {}
-                    Probe::Pending => pending.push(instance.instance_name.clone()),
-                    Probe::Dead(reason) => {
+                match self.probe_instance(&instance.instance_name).await {
+                    Ok(InstanceProbe::Healthy { .. }) => {}
+                    Ok(InstanceProbe::Pending { .. }) => pending.push(instance.instance_name.clone()),
+                    Ok(InstanceProbe::Failed { reason, .. }) => {
                         return Err(format!("{} {reason}", instance.instance_name));
+                    }
+                    Err(error) => {
+                        return Err(format!("{} {error}", instance.instance_name));
                     }
                 }
             }
@@ -435,18 +486,40 @@ impl DockerActuator {
         }
     }
 
-    async fn probe(&self, container_name: &str) -> Probe {
+    pub async fn probe_instance(&self, container_name: &str) -> anyhow::Result<InstanceProbe> {
         let output = match self.docker(&["inspect", container_name]).await {
             Ok(output) if output.success => output,
-            Ok(output) => return Probe::Dead(format!("could not be inspected: {}", output.stderr)),
-            Err(error) => return Probe::Dead(error.to_string()),
+            Ok(output) => {
+                return Ok(InstanceProbe::Failed {
+                    instance_name: container_name.to_string(),
+                    reason: format!("could not be inspected: {}", output.stderr),
+                });
+            }
+            Err(error) => {
+                return Ok(InstanceProbe::Failed {
+                    instance_name: container_name.to_string(),
+                    reason: error.to_string(),
+                });
+            }
         };
         let Ok(inspected) = serde_json::from_str::<Value>(&output.stdout) else {
-            return Probe::Dead("produced unreadable inspect output".into());
+            return Ok(InstanceProbe::Failed {
+                instance_name: container_name.to_string(),
+                reason: "produced unreadable inspect output".into(),
+            });
         };
         let Some(state) = inspected.get(0).and_then(|entry| entry.get("State")) else {
-            return Probe::Dead("has no container state".into());
+            return Ok(InstanceProbe::Failed {
+                instance_name: container_name.to_string(),
+                reason: "has no container state".into(),
+            });
         };
+        let instance_id = inspected
+            .get(0)
+            .and_then(|entry| entry.get("Id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
 
         let running = state
             .get("Running")
@@ -455,7 +528,10 @@ impl DockerActuator {
         if !running {
             let code = state.get("ExitCode").and_then(Value::as_i64).unwrap_or(-1);
             let logs = self.log_tail(container_name).await;
-            return Probe::Dead(format!("exited with code {code}: {logs}"));
+            return Ok(InstanceProbe::Failed {
+                instance_name: container_name.to_string(),
+                reason: format!("exited with code {code}: {logs}"),
+            });
         }
 
         match state
@@ -463,20 +539,35 @@ impl DockerActuator {
             .and_then(|health| health.get("Status"))
             .and_then(Value::as_str)
         {
-            Some("healthy") => Probe::Healthy,
-            Some("unhealthy") => Probe::Dead(format!(
-                "is unhealthy: {}",
-                self.log_tail(container_name).await
-            )),
+            Some("healthy") => Ok(InstanceProbe::Healthy {
+                instance_id,
+                instance_name: container_name.to_string(),
+            }),
+            Some("unhealthy") => {
+                let logs = self.log_tail(container_name).await;
+                Ok(InstanceProbe::Failed {
+                    instance_name: container_name.to_string(),
+                    reason: format!("is unhealthy: {logs}"),
+                })
+            }
             // "starting", or an image with no HEALTHCHECK at all. In the
             // latter case fall back to the same probe the image would run.
-            Some(_) => Probe::Pending,
+            Some(_) => Ok(InstanceProbe::Pending {
+                instance_id,
+                instance_name: container_name.to_string(),
+            }),
             None => match self
                 .docker(&["exec", container_name, "vworker", "health"])
                 .await
             {
-                Ok(output) if output.success => Probe::Healthy,
-                _ => Probe::Pending,
+                Ok(output) if output.success => Ok(InstanceProbe::Healthy {
+                    instance_id,
+                    instance_name: container_name.to_string(),
+                }),
+                _ => Ok(InstanceProbe::Pending {
+                    instance_id,
+                    instance_name: container_name.to_string(),
+                }),
             },
         }
     }
@@ -640,12 +731,18 @@ impl RuntimeActuator for DockerActuator {
         self.remove(&names).await;
         Ok(())
     }
-}
 
-enum Probe {
-    Healthy,
-    Pending,
-    Dead(String),
+    async fn stop_world(&self, world_id: &str) -> anyhow::Result<()> {
+        self.remove_world_containers(world_id).await
+    }
+
+    async fn probe_instance(&self, instance_name: &str) -> anyhow::Result<InstanceProbe> {
+        self.probe_instance(instance_name).await
+    }
+
+    fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String {
+        container_name(world_id, runner_id, replica)
+    }
 }
 
 struct DockerOutput {
@@ -700,7 +797,7 @@ fn requires(runner: &crate::proto::deploy::DeployedRunner, capability: HostCapab
         .any(|binding| binding.capabilities.contains(&capability))
 }
 
-fn container_name(world_id: &str, runner_id: &str, replica: u32) -> String {
+pub fn container_name(world_id: &str, runner_id: &str, replica: u32) -> String {
     resource_name(&format!("valle-{world_id}-{runner_id}-{replica}"))
 }
 

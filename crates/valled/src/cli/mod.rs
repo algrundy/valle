@@ -3,10 +3,12 @@
 //! component that compiles and plans.
 
 pub mod accept;
+pub mod reconcile;
 pub mod release;
 pub mod schedule;
 pub mod status;
 pub mod submit;
+pub mod undeploy;
 
 use std::path::PathBuf;
 
@@ -43,6 +45,10 @@ pub enum Command {
     Schedule(ScheduleArgs),
     /// Run the end-to-end acceptance check against a live stack.
     Acceptance(AcceptanceArgs),
+    /// Stop a deployed world and remove its runtime instances, updating PostgreSQL.
+    Undeploy(UndeployArgs),
+    /// Reconcile live container state against recorded PostgreSQL status.
+    Reconcile(ReconcileArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -148,6 +154,32 @@ pub struct StatusArgs {
     /// The submission to inspect.
     #[arg(long, value_name = "UUID")]
     pub submission_id: Uuid,
+    /// PostgreSQL connection string.
+    #[arg(long, env = "DATABASE_URL", default_value = submit::DEFAULT_DATABASE_URL)]
+    pub database_url: String,
+}
+
+#[derive(Debug, Args)]
+pub struct UndeployArgs {
+    /// World id to stop and undeploy.
+    #[arg(long, value_name = "WORLD_ID")]
+    pub world_id: Option<String>,
+    /// Or a specific deployment to undeploy.
+    #[arg(long, value_name = "UUID")]
+    pub deployment_id: Option<Uuid>,
+    /// PostgreSQL connection string.
+    #[arg(long, env = "DATABASE_URL", default_value = submit::DEFAULT_DATABASE_URL)]
+    pub database_url: String,
+}
+
+#[derive(Debug, Args)]
+pub struct ReconcileArgs {
+    /// Optional world id to scope reconciliation to.
+    #[arg(long, value_name = "WORLD_ID")]
+    pub world_id: Option<String>,
+    /// Optional deployment id to scope reconciliation to.
+    #[arg(long, value_name = "UUID")]
+    pub deployment_id: Option<Uuid>,
     /// PostgreSQL connection string.
     #[arg(long, env = "DATABASE_URL", default_value = submit::DEFAULT_DATABASE_URL)]
     pub database_url: String,

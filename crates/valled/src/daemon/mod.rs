@@ -85,6 +85,11 @@ impl VDaemon {
                 wake = wake_rx.recv() => {
                     if wake.is_none() { break; }
                     self.drain_submissions().await?;
+                    if let Some(actuator) = &self.actuator {
+                        if let Err(error) = self.repository.reconcile_runtime(actuator.as_ref(), None, None).await {
+                            tracing::warn!(%error, "periodic runtime reconciliation failed");
+                        }
+                    }
                 }
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow() { break; }
@@ -94,6 +99,26 @@ impl VDaemon {
         notifier.await??;
         poller.await??;
         Ok(())
+    }
+
+    /// Runs a reconciliation pass against the attached actuator.
+    pub async fn reconcile(
+        &self,
+    ) -> Result<
+        crate::data::pgsql::pgpieces::runtime::ReconcileReport,
+        crate::proto::error::ControlPlaneError,
+    > {
+        let Some(actuator) = &self.actuator else {
+            return Ok(crate::data::pgsql::pgpieces::runtime::ReconcileReport {
+                reconciled_deployments: 0,
+                healthy_instances: 0,
+                failed_instances: 0,
+                deployments: Vec::new(),
+            });
+        };
+        self.repository
+            .reconcile_runtime(actuator.as_ref(), None, None)
+            .await
     }
 
     async fn drain_submissions(&self) -> anyhow::Result<()> {

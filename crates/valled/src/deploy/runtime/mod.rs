@@ -20,6 +20,23 @@ use uuid::Uuid;
 
 use crate::proto::deploy::DeploymentPlan;
 
+/// What probing one running instance returned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum InstanceProbe {
+    Healthy {
+        instance_id: String,
+        instance_name: String,
+    },
+    Pending {
+        instance_id: String,
+        instance_name: String,
+    },
+    Failed {
+        instance_name: String,
+        reason: String,
+    },
+}
+
 /// One running process created for a runner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RunnerInstance {
@@ -94,6 +111,29 @@ pub trait RuntimeActuator: Send + Sync {
 
     /// Remove everything this actuator created for one deployment.
     async fn stop(&self, deployment_id: Uuid) -> anyhow::Result<()>;
+
+    /// Remove everything this actuator created for one world.
+    async fn stop_world(&self, world_id: &str) -> anyhow::Result<()>;
+
+    /// Probe a single running instance by name.
+    async fn probe_instance(&self, instance_name: &str) -> anyhow::Result<InstanceProbe>;
+
+    /// Deterministic name for one runner instance in this runtime.
+    fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String;
+}
+
+/// Creates an actuator configured for control/inspection operations (stopping
+/// worlds, probing containers) without requiring worker runtime launch secrets
+/// like MinIO signing keys.
+pub fn control_actuator() -> anyhow::Result<std::sync::Arc<dyn RuntimeActuator>> {
+    match std::env::var("VALLE_RUNTIME")
+        .unwrap_or_else(|_| "docker".into())
+        .as_str()
+    {
+        "docker" => Ok(std::sync::Arc::new(docker::DockerActuator::control_from_environment())),
+        "plan-only" | "none" => Ok(std::sync::Arc::new(PlanOnlyActuator)),
+        value => anyhow::bail!("unknown VALLE_RUNTIME `{value}`; expected `docker` or `plan-only`"),
+    }
 }
 
 /// An actuator that plans but never launches. This is the honest default for
@@ -125,6 +165,21 @@ impl RuntimeActuator for PlanOnlyActuator {
 
     async fn stop(&self, _deployment_id: Uuid) -> anyhow::Result<()> {
         Ok(())
+    }
+
+    async fn stop_world(&self, _world_id: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn probe_instance(&self, instance_name: &str) -> anyhow::Result<InstanceProbe> {
+        Ok(InstanceProbe::Failed {
+            instance_name: instance_name.to_string(),
+            reason: "no runtime actuator is configured".into(),
+        })
+    }
+
+    fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String {
+        docker::container_name(world_id, runner_id, replica)
     }
 }
 
