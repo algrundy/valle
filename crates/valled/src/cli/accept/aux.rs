@@ -1,3 +1,4 @@
+
 //! Job-specific end-to-end acceptance for the local Docker runtime.
 
 use std::{sync::Arc, time::Duration};
@@ -7,204 +8,13 @@ use serde::{Deserialize, Serialize};
 use valle_core::transport::{ResultEnvelope, WorkEnvelope};
 
 use crate::{
-    proto::aux::{boolean, optional, required},
-    service::ControlPlane,
+    cli::accept::proto::{Check, DeadLetter, JobIdentity, POLL_INTERVAL}, proto::aux::{boolean, optional, required}, service::ControlPlane,
 };
 
 use super::{AcceptanceArgs, schedule};
 use crate::deploy::runtime::docker::{COMMANDS_STREAM, DEAD_LETTER_STREAM};
 
-const POLL_INTERVAL: Duration = Duration::from_millis(500);
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Check {
-    pub name: &'static str,
-    pub passed: bool,
-    pub detail: String,
-}
-
-impl Check {
-    fn pass(name: &'static str, detail: impl Into<String>) -> Self {
-        Self {
-            name,
-            passed: true,
-            detail: detail.into(),
-        }
-    }
-
-    fn fail(name: &'static str, detail: impl Into<String>) -> Self {
-        Self {
-            name,
-            passed: false,
-            detail: detail.into(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct AcceptanceReport {
-    pub world_id: String,
-    pub runner_id: String,
-    pub job_id: String,
-    pub execution_id: String,
-    pub trace_id: String,
-    pub passed: bool,
-    pub checks: Vec<Check>,
-}
-
-impl AcceptanceReport {
-    fn new(identity: &JobIdentity, checks: Vec<Check>) -> Self {
-        Self {
-            world_id: identity.world_id.clone(),
-            runner_id: identity.runner_id.clone(),
-            job_id: identity.job_id.clone(),
-            execution_id: identity.execution_id.clone(),
-            trace_id: identity.trace_id.clone(),
-            passed: checks.iter().all(|check| check.passed),
-            checks,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct JobIdentity {
-    world_id: String,
-    runner_id: String,
-    job_id: String,
-    execution_id: String,
-    trace_id: String,
-}
-
-impl JobIdentity {
-    fn matches_result(&self, result: &ResultEnvelope) -> bool {
-        result.system_id == self.world_id
-            && result.tram_id == self.runner_id
-            && result.job_id == self.job_id
-            && result.execution_id == self.execution_id
-            && result.trace_id == self.trace_id
-    }
-
-    fn matches_work(&self, work: &WorkEnvelope) -> bool {
-        work.system_id == self.world_id
-            && work.tram_id == self.runner_id
-            && work.job.id == self.job_id
-            && work.job.execution.execution_id == self.execution_id
-            && work.job.execution.trace_id == self.trace_id
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct DeadLetter {
-    reason: String,
-    payload: Vec<u8>,
-}
-
-pub async fn run(args: &AcceptanceArgs) -> anyhow::Result<()> {
-    let work = schedule::load_work(&args.work_file)?;
-    let world_id = work.world_id.clone();
-    let request = work.into_request()?;
-
-    let jetstream = async_nats::jetstream::new(async_nats::connect(&args.nats_url).await?);
-    let commands = jetstream
-        .get_stream(COMMANDS_STREAM)
-        .await
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "result stream `{COMMANDS_STREAM}` is unavailable; deploy the world first: {error}"
-            )
-        })?;
-    let dead_letters = jetstream
-        .get_stream(DEAD_LETTER_STREAM)
-        .await
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "dead-letter stream `{DEAD_LETTER_STREAM}` is unavailable; deploy the world first: {error}"
-            )
-        })?;
-    let result_baseline = commands.cached_info().state.last_sequence;
-    let dead_letter_baseline = dead_letters.cached_info().state.last_sequence;
-
-    let repository = super::connect(&args.database_url).await?;
-    let runner_check = await_runners_healthy(
-        &repository,
-        &world_id,
-        Duration::from_secs(args.timeout_seconds),
-    )
-    .await;
-    if !runner_check.passed {
-        anyhow::bail!("acceptance cannot schedule work: {}", runner_check.detail);
-    }
-
-    let control = ControlPlane::new(Arc::new(repository));
-    let dispatch = control.schedule(request).await?;
-    let commands_subject = dispatch
-        .subject
-        .strip_suffix(".runs")
-        .map(|prefix| format!("{prefix}.commands"))
-        .ok_or_else(|| anyhow::anyhow!("work subject does not end in `.runs`"))?;
-    let dead_letter_subject = format!("{}.dead", dispatch.subject);
-    let identity = JobIdentity {
-        world_id,
-        runner_id: dispatch.envelope.tram_id.clone(),
-        job_id: dispatch.envelope.job.id.clone(),
-        execution_id: dispatch.envelope.job.execution.execution_id.clone(),
-        trace_id: dispatch.envelope.job.execution.trace_id.clone(),
-    };
-
-    let mut checks = vec![runner_check];
-    match await_result(
-        &commands,
-        &commands_subject,
-        result_baseline,
-        &identity,
-        Duration::from_secs(args.timeout_seconds),
-    )
-    .await
-    {
-        Ok(Some(envelope)) => {
-            checks.push(Check::pass(
-                "result_published",
-                format!("matched result for job {}", identity.job_id),
-            ));
-            checks.extend(verify_outputs(args, &envelope).await);
-        }
-        Ok(None) => checks.push(Check::fail(
-            "result_published",
-            format!(
-                "no matching result reached `{commands_subject}` within {} seconds",
-                args.timeout_seconds
-            ),
-        )),
-        Err(error) => checks.push(Check::fail("result_published", error.to_string())),
-    }
-
-    checks.push(
-        matching_dead_letter(
-            &dead_letters,
-            &dead_letter_subject,
-            dead_letter_baseline,
-            &identity,
-        )
-        .await,
-    );
-
-    let report = AcceptanceReport::new(&identity, checks);
-    println!("{}", serde_json::to_string_pretty(&report)?);
-    anyhow::ensure!(
-        report.passed,
-        "acceptance failed: {}",
-        report
-            .checks
-            .iter()
-            .filter(|check| !check.passed)
-            .map(|check| check.name)
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    Ok(())
-}
-
-async fn await_runners_healthy(
+pub async fn await_runners_healthy(
     repository: &crate::data::pgsql::postgres::PostgresRepository,
     world_id: &str,
     timeout: Duration,
@@ -263,7 +73,7 @@ ORDER BY worker.worker_id
     }
 }
 
-async fn await_result(
+pub async fn await_result(
     stream: &async_nats::jetstream::stream::Stream,
     subject: &str,
     baseline: u64,
@@ -288,7 +98,7 @@ async fn await_result(
     }
 }
 
-async fn matching_dead_letter(
+pub async fn matching_dead_letter(
     stream: &async_nats::jetstream::stream::Stream,
     subject: &str,
     baseline: u64,
@@ -324,7 +134,7 @@ async fn matching_dead_letter(
     }
 }
 
-async fn first_message_at_or_after(
+pub async fn first_message_at_or_after(
     stream: &async_nats::jetstream::stream::Stream,
     subject: &str,
     sequence: u64,
@@ -345,7 +155,7 @@ async fn first_message_at_or_after(
     }
 }
 
-async fn verify_outputs(args: &AcceptanceArgs, envelope: &ResultEnvelope) -> Vec<Check> {
+pub async fn verify_outputs(args: &AcceptanceArgs, envelope: &ResultEnvelope) -> Vec<Check> {
     if envelope.outputs.len() != 1 {
         return vec![Check::fail(
             "output_contract",
@@ -451,7 +261,7 @@ async fn verify_outputs(args: &AcceptanceArgs, envelope: &ResultEnvelope) -> Vec
     checks
 }
 
-fn validate_csv_demo_records(bytes: &[u8], expected_records: u64) -> anyhow::Result<()> {
+pub fn validate_csv_demo_records(bytes: &[u8], expected_records: u64) -> anyhow::Result<()> {
     let actual: serde_json::Value = serde_json::from_slice(bytes)?;
     let records = actual
         .as_array()
@@ -471,12 +281,12 @@ fn validate_csv_demo_records(bytes: &[u8], expected_records: u64) -> anyhow::Res
     Ok(())
 }
 
-async fn read_object(store: &dyn ObjectStore, key: &str) -> anyhow::Result<Vec<u8>> {
+pub async fn read_object(store: &dyn ObjectStore, key: &str) -> anyhow::Result<Vec<u8>> {
     let result = store.get(&Path::parse(key)?).await?;
     Ok(result.bytes().await?.to_vec())
 }
 
-fn object_store(bucket: &str) -> anyhow::Result<Arc<dyn ObjectStore>> {
+pub fn object_store(bucket: &str) -> anyhow::Result<Arc<dyn ObjectStore>> {
     Ok(Arc::new(
         AmazonS3Builder::new()
             .with_endpoint(required("MINIO_ENDPOINT")?)
@@ -488,46 +298,4 @@ fn object_store(bucket: &str) -> anyhow::Result<Arc<dyn ObjectStore>> {
             .with_virtual_hosted_style_request(false)
             .build()?,
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn identity() -> JobIdentity {
-        JobIdentity {
-            world_id: "demo".into(),
-            runner_id: "csv".into(),
-            job_id: "job-1".into(),
-            execution_id: "execution-1".into(),
-            trace_id: "trace-1".into(),
-        }
-    }
-
-    #[test]
-    fn result_matching_uses_every_identity_field() {
-        let identity = identity();
-        let mut result = ResultEnvelope {
-            schema_version: 1,
-            system_id: identity.world_id.clone(),
-            tram_id: identity.runner_id.clone(),
-            job_id: identity.job_id.clone(),
-            execution_id: identity.execution_id.clone(),
-            trace_id: identity.trace_id.clone(),
-            binding_id: "csv-to-json".into(),
-            outputs: Vec::new(),
-        };
-        assert!(identity.matches_result(&result));
-        result.trace_id = "another-trace".into();
-        assert!(!identity.matches_result(&result));
-    }
-
-    #[test]
-    fn csv_demo_records_are_strictly_validated() -> anyhow::Result<()> {
-        let valid = br#"[{"cik":"0000320193","name":"Apple, Inc.","revenue":"391035000000"},{"cik":"0000789019","name":"Microsoft Corporation","revenue":"245122000000"}]"#;
-        validate_csv_demo_records(valid, 2)?;
-        let duplicated = br#"[{"cik":"0000320193","name":"Apple, Inc.","revenue":"391035000000"},{"cik":"0000320193","name":"Apple, Inc.","revenue":"391035000000"}]"#;
-        assert!(validate_csv_demo_records(duplicated, 2).is_err());
-        Ok(())
-    }
 }

@@ -2,7 +2,7 @@
 //! inbox. The CLI only submits and observes; the daemon remains the only
 //! component that compiles and plans.
 
-pub mod acceptance;
+pub mod accept;
 pub mod release;
 pub mod schedule;
 pub mod status;

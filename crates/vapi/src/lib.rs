@@ -1,5 +1,6 @@
 //! Shared valle API contracts, service implementations, and server assembly.
 
+pub mod catalog;
 pub mod fixtures;
 pub mod query_contract;
 pub mod server;

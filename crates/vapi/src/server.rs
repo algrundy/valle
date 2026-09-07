@@ -12,11 +12,12 @@ use crate::{
     AppState,
     proto::{
         FILE_DESCRIPTOR_SET, build_service_server::BuildServiceServer,
+        composer_service_server::ComposerServiceServer,
         document_service_server::DocumentServiceServer,
         execution_service_server::ExecutionServiceServer, query_service_server::QueryServiceServer,
         tram_service_server::TramServiceServer, upload_service_server::UploadServiceServer,
     },
-    services::{BuildApi, DocumentApi, ExecutionApi, QueryApi, TramApi, UploadApi},
+    services::{BuildApi, ComposerApi, DocumentApi, ExecutionApi, QueryApi, TramApi, UploadApi},
 };
 
 #[derive(Clone, Debug)]
@@ -75,7 +76,8 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
         .add_service(DocumentServiceServer::new(DocumentApi(state.clone())))
         .add_service(UploadServiceServer::new(UploadApi(state.clone())))
         .add_service(ExecutionServiceServer::new(ExecutionApi))
-        .add_service(BuildServiceServer::new(BuildApi(state)))
+        .add_service(BuildServiceServer::new(BuildApi(state.clone())))
+        .add_service(ComposerServiceServer::new(ComposerApi::new(state)))
         .serve_with_shutdown(config.address, shutdown_signal())
         .await?;
     Ok(())

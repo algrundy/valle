@@ -14,15 +14,18 @@ pub async fn finish_activation(
     submission_id: Uuid,
     digest: &str,
 ) -> Result<(), ControlPlaneError> {
+    
     sqlx::query(ACTIVATE_MANIFEST)
         .bind(digest)
         .execute(&mut **transaction)
         .await?;
+    
     sqlx::query(COMPLETE_SUBMISSION)
         .bind(submission_id)
         .bind(digest)
         .execute(&mut **transaction)
         .await?;
+    
     Ok(())
 }
 
@@ -36,6 +39,7 @@ pub fn validate_deployments(
         .iter()
         .map(|world| world.id.as_str())
         .collect::<BTreeSet<_>>();
+    
     if expected.is_empty() {
         return Err(ControlPlaneError::Invalid(
             "source contains no world".into(),
@@ -43,25 +47,30 @@ pub fn validate_deployments(
     }
 
     let mut actual = BTreeSet::new();
+    
     for deployment in deployments {
+    
         if deployment.manifest_digest != digest {
             return Err(ControlPlaneError::Invalid(format!(
                 "deployment for world `{}` references the wrong manifest",
                 deployment.world_id
             )));
         }
+    
         if !expected.contains(deployment.world_id.as_str()) {
             return Err(ControlPlaneError::Invalid(format!(
                 "deployment references unknown world `{}`",
                 deployment.world_id
             )));
         }
+    
         if !actual.insert(deployment.world_id.as_str()) {
             return Err(ControlPlaneError::Invalid(format!(
                 "duplicate deployment for world `{}`",
                 deployment.world_id
             )));
         }
+    
         if deployment
             .runners
             .iter()
@@ -72,11 +81,14 @@ pub fn validate_deployments(
                 deployment.world_id
             )));
         }
+    
     }
+    
     if actual != expected {
         return Err(ControlPlaneError::Invalid(
             "deployments do not cover every manifest world".into(),
         ));
     }
+    
     Ok(())
 }

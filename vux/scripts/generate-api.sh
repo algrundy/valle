@@ -19,10 +19,12 @@ if [ -n "$PROTO_INCLUDE" ]; then
 	protoc -I "$VAPI_PROTO_ROOT" -I "$PROTO_INCLUDE" \
 		--plugin=protoc-gen-es=./node_modules/.bin/protoc-gen-es \
 		--es_out=src/lib/api/gen --es_opt=target=ts \
-		"$VAPI_PROTO_ROOT/valle/v1/vapi.proto"
+		"$VAPI_PROTO_ROOT/valle/v1/vapi.proto" \
+		"$VAPI_PROTO_ROOT/valle/v1/composer.proto"
 else
 	protoc -I "$VAPI_PROTO_ROOT" \
 		--plugin=protoc-gen-es=./node_modules/.bin/protoc-gen-es \
 		--es_out=src/lib/api/gen --es_opt=target=ts \
-		"$VAPI_PROTO_ROOT/valle/v1/vapi.proto"
+		"$VAPI_PROTO_ROOT/valle/v1/vapi.proto" \
+		"$VAPI_PROTO_ROOT/valle/v1/composer.proto"
 fi

@@ -50,6 +50,7 @@ pub fn load_release(path: &Path) -> anyhow::Result<ComponentRelease> {
     release
         .validate()
         .with_context(|| format!("release file {} is not valid", path.display()))?;
+    
     Ok(release)
 }
 

@@ -1,0 +1,363 @@
+syntax = "proto3";
+
+package valle.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// The composer contract.
+//
+// The builder sends the graph a person actually drew. It does not send source
+// text, a syntax tree, or anything shaped like one — the client has no compiler
+// and no opinion about what the server does with a composition. Lowering,
+// naming, versioning and deployment all happen behind this boundary.
+//
+// Four choices are load-bearing, and they are all reversals of the obvious:
+//
+//  1. ONE DOCUMENT, TWO VERBS. `PlanComposition` and `CommitComposition` take
+//     the same `Composition`. Committing is planning plus a write, so the
+//     Validate button cannot drift from what Deploy will do — there is no
+//     second code path for it to drift into.
+//
+//  2. LAYOUT IS NOT MEANING. Coordinates live in `CanvasLayout`, which only
+//     Load and Save carry. A `Composition` has no positions at all, so two
+//     people who arrange the same graph differently produce the same bytes
+//     and the same `composition_digest`. Rearranging the canvas can never
+//     redeploy anything.
+//
+//  3. DIAGNOSTICS POINT AT SYMBOLS. Every diagnostic carries an `Anchor`
+//     naming the client's own symbol or link id, so the canvas can light up
+//     the exact ring that is wrong instead of printing a sentence about a
+//     line number in a file the user has never seen.
+//
+//  4. REVISIONS ARE CHECKED, NOT ASSUMED. Save carries the revision it was
+//     edited from and is refused if the stored document moved underneath it.
+//     A builder that silently loses work is worse than one that says no.
+// ---------------------------------------------------------------------------
+service ComposerService {
+  // Everything that can be dropped on the canvas, with the ports each piece
+  // exposes. The palette is server-owned so the client never hardcodes a
+  // catalog that can go stale.
+  rpc GetCatalog(GetCatalogRequest) returns (Catalog);
+
+  // Open a saved draft: its composition, its canvas layout, its revision.
+  rpc LoadComposition(LoadCompositionRequest) returns (CompositionDocument);
+
+  // Persist a draft. Refused when `base_revision` is behind the stored one.
+  rpc SaveComposition(SaveCompositionRequest) returns (SaveCompositionResponse);
+
+  // Dry run. Resolves the composition exactly as a commit would and reports
+  // what it would create — but writes nothing.
+  rpc PlanComposition(PlanCompositionRequest) returns (CompositionPlan);
+
+  // Make it real. Returns the same plan the dry run would have produced,
+  // plus the identity of what was actually deployed.
+  rpc CommitComposition(CommitCompositionRequest) returns (CommitReceipt);
+}
+
+// ---------------------------------------------------------------------------
+// What the person drew
+// ---------------------------------------------------------------------------
+
+// The authored graph, and nothing else. No coordinates, no styling, no
+// generated identifiers — everything here is a decision somebody made.
+message Composition {
+  // Bumped when the meaning of this message changes, so an old client's
+  // draft is rejected loudly rather than misread.
+  uint32 composition_version = 1;
+
+  string space_id = 2;
+  // Stable slug for the thing being built. The client picks it once, on
+  // first save, and never derives it from the title.
+  string composition_id = 3;
+  // What the person typed in the header. Free text; never an identifier.
+  string title = 4;
+
+  repeated Symbol symbols = 5;
+  repeated Link links = 6;
+
+  // Composition-wide settings (data visibility, retention, ...). Kept open
+  // so the server can add knobs without a client release.
+  google.protobuf.Struct settings = 7;
+}
+
+enum SymbolKind {
+  SYMBOL_KIND_UNSPECIFIED = 0;
+  // Brings data in from somewhere outside.
+  SYMBOL_KIND_TARGET = 1;
+  // Turns one shape of data into another.
+  SYMBOL_KIND_EXTRACTOR = 2;
+  // Distils records into a durable, cited claim.
+  SYMBOL_KIND_FACT = 3;
+  // Makes a body of text searchable.
+  SYMBOL_KIND_INDEXER = 4;
+  // A long-running dependency the pieces above talk to.
+  SYMBOL_KIND_SERVICE = 5;
+}
+
+// One ring on the canvas.
+message Symbol {
+  // Client-generated, stable for the life of the draft, and the id every
+  // diagnostic and plan entry points back at. Opaque to the server.
+  string id = 1;
+  SymbolKind kind = 2;
+  // The person's label for this piece ("Extract 10-K"). Display only.
+  string label = 3;
+  // Which catalog entry this ring installs, from `CatalogEntry.ref`. Empty
+  // means the person dropped a shape but has not chosen what fills it —
+  // legal in a draft, refused by a plan.
+  string catalog_ref = 4;
+  // Values for the entry's declared settings.
+  google.protobuf.Struct settings = 5;
+  // Optional second caption under the label ("ASTROLABE"). Display only.
+  string annotation = 6;
+}
+
+// A directed connection between two symbols. What flows across it is named,
+// not inferred, so an ambiguous graph is a client-side error the person can
+// see rather than a server-side guess they cannot.
+message Link {
+  string id = 1;
+  string from_symbol_id = 2;
+  string to_symbol_id = 3;
+  // The port on the source that feeds this link, from
+  // `CatalogEntry.produces`. Empty when the source exposes exactly one.
+  string from_port = 4;
+  // The port on the target being fed, from `CatalogEntry.consumes`.
+  string to_port = 5;
+}
+
+// Where the rings sit. Deliberately severed from `Composition`: this exists
+// so a reopened draft looks the way it was left, and for no other reason.
+message CanvasLayout {
+  repeated SymbolPlacement placements = 1;
+  // Whether branch order was flipped by "Arrange branches".
+  bool branches_reversed = 2;
+}
+
+message SymbolPlacement {
+  string symbol_id = 1;
+  double x = 2;
+  double y = 3;
+  // Set once a person drags a ring; until then the canvas auto-arranges it
+  // and this stays false, so adding a symbol upstream still re-flows the
+  // parts nobody has taken ownership of.
+  bool pinned = 4;
+}
+
+// A saved draft as the server holds it.
+message CompositionDocument {
+  Composition composition = 1;
+  CanvasLayout layout = 2;
+  // Monotonic, server-assigned. Pass it back as `base_revision` to save.
+  uint64 revision = 3;
+  google.protobuf.Timestamp updated_at = 4;
+  // Present once this composition has been deployed at least once.
+  string deployed_composition_digest = 5;
+}
+
+// ---------------------------------------------------------------------------
+// What can be drawn
+// ---------------------------------------------------------------------------
+
+message GetCatalogRequest { string space_id = 1; }
+
+message Catalog {
+  repeated CatalogEntry entries = 1;
+  // Digest of the catalog contents. A plan echoes the digest it resolved
+  // against, so a client holding a stale palette finds out.
+  string catalog_digest = 2;
+}
+
+message CatalogEntry {
+  // Opaque handle the client puts in `Symbol.catalog_ref` and never parses.
+  string ref = 1;
+  string label = 2;
+  string summary = 3;
+  SymbolKind kind = 4;
+  // Named inputs and outputs, in display order.
+  repeated Port consumes = 5;
+  repeated Port produces = 6;
+  repeated SettingField settings = 7;
+  // False when the entry is visible but not currently deployable — the
+  // palette shows it greyed rather than hiding it, so the person can see
+  // that the thing they want exists and is not ready.
+  bool available = 8;
+  string unavailable_reason = 9;
+}
+
+message Port {
+  string name = 1;
+  string label = 2;
+  // Human-readable shape of what crosses this port ("filing document",
+  // "revenue records"). For display and compatibility hints only.
+  string carries = 3;
+  bool required = 4;
+}
+
+message SettingField {
+  string name = 1;
+  string label = 2;
+  SettingKind kind = 3;
+  bool required = 4;
+  string help = 5;
+  // For SETTING_KIND_CHOICE.
+  repeated string choices = 6;
+}
+
+enum SettingKind {
+  SETTING_KIND_UNSPECIFIED = 0;
+  SETTING_KIND_TEXT = 1;
+  SETTING_KIND_NUMBER = 2;
+  SETTING_KIND_TOGGLE = 3;
+  SETTING_KIND_CHOICE = 4;
+  SETTING_KIND_TEXT_LIST = 5;
+}
+
+// ---------------------------------------------------------------------------
+// Load / save
+// ---------------------------------------------------------------------------
+
+message LoadCompositionRequest {
+  string space_id = 1;
+  string composition_id = 2;
+}
+
+message SaveCompositionRequest {
+  Composition composition = 1;
+  CanvasLayout layout = 2;
+  // The revision this edit started from. Zero means "creating it now" and
+  // is refused if the composition already exists.
+  uint64 base_revision = 3;
+}
+
+message SaveCompositionResponse {
+  uint64 revision = 1;
+  google.protobuf.Timestamp updated_at = 2;
+  // Set when the save was refused because the stored document moved on.
+  // The current document rides along so the client can merge without a
+  // second round trip.
+  bool conflict = 3;
+  CompositionDocument current = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Plan / commit
+// ---------------------------------------------------------------------------
+
+message PlanCompositionRequest { Composition composition = 1; }
+
+// What this composition would become. Every id in here is one the client
+// sent, so the canvas can render the plan onto the drawing rather than
+// beside it.
+message CompositionPlan {
+  bool deployable = 1;
+  repeated Diagnostic diagnostics = 2;
+
+  // Content address of the resolved composition. Stable across canvas
+  // rearrangement and across clients; the thing to compare when asking
+  // "is what I am looking at what is running?".
+  string composition_digest = 3;
+  string catalog_digest = 4;
+
+  // Independent chains of execution, in the order the canvas should read
+  // them top to bottom.
+  repeated PlanPath paths = 5;
+  // What would be started, one per independently scaled unit of work.
+  repeated PlanUnit units = 6;
+
+  PlanSummary summary = 7;
+}
+
+message PlanPath {
+  string id = 1;
+  // Symbols along this path, source first.
+  repeated string symbol_ids = 2;
+  // The last thing the path produces, for display ("Annual revenue").
+  string terminal_label = 3;
+}
+
+message PlanUnit {
+  string id = 1;
+  string label = 2;
+  // Which symbols this unit would run.
+  repeated string symbol_ids = 3;
+  // True when the unit stays resident rather than running per unit of work.
+  bool resident = 4;
+  uint32 replicas = 5;
+}
+
+message PlanSummary {
+  uint32 symbol_count = 1;
+  uint32 blueprint_count = 2;
+  uint32 parallel_path_count = 3;
+  uint32 unit_count = 4;
+}
+
+enum Severity {
+  SEVERITY_UNSPECIFIED = 0;
+  SEVERITY_INFO = 1;
+  SEVERITY_WARNING = 2;
+  SEVERITY_ERROR = 3;
+}
+
+// A problem, addressed to the thing on screen that has it.
+message Diagnostic {
+  string code = 1;
+  string message = 2;
+  Severity severity = 3;
+  Anchor anchor = 4;
+  // Optional plain-language next step ("connect a source to this symbol").
+  string remedy = 5;
+}
+
+// Where a diagnostic belongs. Exactly one is set; an empty anchor means the
+// composition as a whole.
+message Anchor {
+  oneof target {
+    string symbol_id = 1;
+    string link_id = 2;
+    // A settings field on the symbol named by `symbol_id_for_setting`.
+    string setting_name = 3;
+  }
+  string symbol_id_for_setting = 4;
+}
+
+enum CommitIntent {
+  COMMIT_INTENT_UNSPECIFIED = 0;
+  // Deploy it, failing if something is already deployed for this
+  // composition.
+  COMMIT_INTENT_DEPLOY = 1;
+  // Replace whatever is deployed for this composition.
+  COMMIT_INTENT_REDEPLOY = 2;
+  // Tear down what is deployed. The composition still has to be sent and
+  // still has to resolve, so retirement names exactly what it retires
+  // rather than trusting a stored pointer.
+  COMMIT_INTENT_RETIRE = 3;
+}
+
+message CommitCompositionRequest {
+  Composition composition = 1;
+  CommitIntent intent = 2;
+  // Idempotency: the same key with the same composition returns the first
+  // receipt instead of deploying twice. Client-generated per button press.
+  string request_key = 3;
+  // Refuse if the resolved composition does not hash to this. Lets the
+  // client commit exactly what it previewed, or fail — never something else.
+  string expected_composition_digest = 4;
+}
+
+message CommitReceipt {
+  bool accepted = 1;
+  // The plan that was committed, or the reason it was not.
+  CompositionPlan plan = 2;
+  // Server-side identity of the deployment, for watching it afterwards.
+  string deployment_id = 3;
+  // Feed this to ExecutionService.WatchExecution.
+  string execution_id = 4;
+  google.protobuf.Timestamp accepted_at = 5;
+  // Set when a previous request with the same `request_key` already did
+  // this work and this response is the replay of it.
+  bool replayed = 6;
+}
