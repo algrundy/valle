@@ -28,7 +28,10 @@ use valle_core::{
 use crate::{
     deploy::{
         names::resource_name,
-        runtime::{InstanceProbe, RunnerHealth, RunnerInstance, RunnerOutcome, RuntimeActuator},
+        runtime::{
+            ExpectedInstance, InstanceProbe, RunnerHealth, RunnerInstance, RunnerOutcome,
+            RuntimeActuator,
+        },
     },
     proto::{
         aux::{boolean, optional, required},
@@ -456,14 +459,28 @@ impl DockerActuator {
     /// Polls until every named container reports healthy, or the timeout
     /// expires. A container that has already exited fails immediately rather
     /// than burning the whole timeout.
-    async fn wait_for_health(&self, instances: &[RunnerInstance]) -> Result<(), String> {
+    async fn wait_for_health(
+        &self,
+        deployment: &DeploymentPlan,
+        runner: &crate::proto::deploy::DeployedRunner,
+        instances: &[RunnerInstance],
+    ) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + self.config.health_timeout;
         loop {
             let mut pending = Vec::new();
             for instance in instances {
-                match self.probe_instance(&instance.instance_name).await {
+                let expected = ExpectedInstance {
+                    deployment_id: deployment.deployment_id,
+                    world_id: deployment.world_id.clone(),
+                    runner_id: runner.plan.tram_id.clone(),
+                    replica: instance.replica,
+                    plan_digest: Some(runner.object.digest().hex().to_owned()),
+                };
+                match self.probe_expected_instance(&expected).await {
                     Ok(InstanceProbe::Healthy { .. }) => {}
-                    Ok(InstanceProbe::Pending { .. }) => pending.push(instance.instance_name.clone()),
+                    Ok(InstanceProbe::Pending { .. }) => {
+                        pending.push(instance.instance_name.clone())
+                    }
                     Ok(InstanceProbe::Failed { reason, .. }) => {
                         return Err(format!("{} {reason}", instance.instance_name));
                     }
@@ -486,8 +503,13 @@ impl DockerActuator {
         }
     }
 
-    pub async fn probe_instance(&self, container_name: &str) -> anyhow::Result<InstanceProbe> {
-        let output = match self.docker(&["inspect", container_name]).await {
+    pub async fn probe_expected_instance(
+        &self,
+        expected: &ExpectedInstance,
+    ) -> anyhow::Result<InstanceProbe> {
+        let container_name =
+            container_name(&expected.world_id, &expected.runner_id, expected.replica);
+        let output = match self.docker(&["inspect", &container_name]).await {
             Ok(output) if output.success => output,
             Ok(output) => {
                 return Ok(InstanceProbe::Failed {
@@ -514,6 +536,12 @@ impl DockerActuator {
                 reason: "has no container state".into(),
             });
         };
+        if let Err(reason) = verify_managed_labels(&inspected[0], expected) {
+            return Ok(InstanceProbe::Failed {
+                instance_name: container_name,
+                reason,
+            });
+        }
         let instance_id = inspected
             .get(0)
             .and_then(|entry| entry.get("Id"))
@@ -527,7 +555,7 @@ impl DockerActuator {
             .unwrap_or(false);
         if !running {
             let code = state.get("ExitCode").and_then(Value::as_i64).unwrap_or(-1);
-            let logs = self.log_tail(container_name).await;
+            let logs = self.log_tail(&container_name).await;
             return Ok(InstanceProbe::Failed {
                 instance_name: container_name.to_string(),
                 reason: format!("exited with code {code}: {logs}"),
@@ -544,7 +572,7 @@ impl DockerActuator {
                 instance_name: container_name.to_string(),
             }),
             Some("unhealthy") => {
-                let logs = self.log_tail(container_name).await;
+                let logs = self.log_tail(&container_name).await;
                 Ok(InstanceProbe::Failed {
                     instance_name: container_name.to_string(),
                     reason: format!("is unhealthy: {logs}"),
@@ -557,7 +585,7 @@ impl DockerActuator {
                 instance_name: container_name.to_string(),
             }),
             None => match self
-                .docker(&["exec", container_name, "vworker", "health"])
+                .docker(&["exec", &container_name, "vworker", "health"])
                 .await
             {
                 Ok(output) if output.success => Ok(InstanceProbe::Healthy {
@@ -590,10 +618,16 @@ impl DockerActuator {
         }
     }
 
-    async fn remove(&self, names: &[String]) {
+    async fn remove(&self, names: &[String]) -> anyhow::Result<()> {
         for name in names {
-            let _ = self.docker(&["rm", "--force", name]).await;
+            let output = self.docker(&["rm", "--force", name]).await?;
+            anyhow::ensure!(
+                output.success,
+                "could not remove managed container `{name}`: {}",
+                output.stderr
+            );
         }
+        Ok(())
     }
 
     async fn remove_world_containers(&self, world_id: &str) -> anyhow::Result<()> {
@@ -622,8 +656,7 @@ impl DockerActuator {
             .filter(|line| !line.is_empty())
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        self.remove(&containers).await;
-        Ok(())
+        self.remove(&containers).await
     }
 }
 
@@ -665,19 +698,23 @@ impl RuntimeActuator for DockerActuator {
             }
 
             if failure.is_none()
-                && let Err(reason) = self.wait_for_health(&instances).await
+                && let Err(reason) = self.wait_for_health(deployment, runner, &instances).await
             {
                 failure = Some(reason);
             }
 
-            if let Some(reason) = failure {
+            if let Some(mut reason) = failure {
                 let names = outcomes
                     .iter()
                     .flat_map(|outcome: &RunnerOutcome| outcome.instances.iter())
                     .chain(instances.iter())
                     .map(|instance| instance.instance_name.clone())
                     .collect::<Vec<_>>();
-                self.remove(&names).await;
+                if let Err(cleanup_error) = self.remove(&names).await {
+                    reason = format!(
+                        "{reason}; rollback could not remove every started container: {cleanup_error}"
+                    );
+                }
 
                 let failed_runner = runner.plan.tram_id.clone();
                 let rollback_reason = format!(
@@ -712,9 +749,18 @@ impl RuntimeActuator for DockerActuator {
     }
 
     async fn stop(&self, deployment_id: Uuid) -> anyhow::Result<()> {
-        let filter = format!("label={LABEL_DEPLOYMENT}={deployment_id}");
+        let managed_filter = format!("label={LABEL_MANAGED_BY}={MANAGED_BY}");
+        let deployment_filter = format!("label={LABEL_DEPLOYMENT}={deployment_id}");
         let output = self
-            .docker(&["ps", "--all", "--quiet", "--filter", &filter])
+            .docker(&[
+                "ps",
+                "--all",
+                "--quiet",
+                "--filter",
+                &managed_filter,
+                "--filter",
+                &deployment_filter,
+            ])
             .await?;
         anyhow::ensure!(
             output.success,
@@ -728,16 +774,54 @@ impl RuntimeActuator for DockerActuator {
             .filter(|line| !line.is_empty())
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        self.remove(&names).await;
-        Ok(())
+        self.remove(&names).await
     }
 
     async fn stop_world(&self, world_id: &str) -> anyhow::Result<()> {
         self.remove_world_containers(world_id).await
     }
 
-    async fn probe_instance(&self, instance_name: &str) -> anyhow::Result<InstanceProbe> {
-        self.probe_instance(instance_name).await
+    async fn probe_instance(&self, expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe> {
+        self.probe_expected_instance(expected).await
+    }
+
+    async fn prune_unexpected(
+        &self,
+        deployment_id: Uuid,
+        expected_names: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        let managed_filter = format!("label={LABEL_MANAGED_BY}={MANAGED_BY}");
+        let deployment_filter = format!("label={LABEL_DEPLOYMENT}={deployment_id}");
+        let output = self
+            .docker(&[
+                "ps",
+                "--all",
+                "--format",
+                "{{.Names}}",
+                "--filter",
+                &managed_filter,
+                "--filter",
+                &deployment_filter,
+            ])
+            .await?;
+        anyhow::ensure!(
+            output.success,
+            "could not inventory managed containers for deployment {deployment_id}: {}",
+            output.stderr
+        );
+        let expected = expected_names
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        let unexpected = output
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && !expected.contains(name))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        self.remove(&unexpected).await?;
+        Ok(unexpected)
     }
 
     fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String {
@@ -797,6 +881,38 @@ fn requires(runner: &crate::proto::deploy::DeployedRunner, capability: HostCapab
         .any(|binding| binding.capabilities.contains(&capability))
 }
 
+fn verify_managed_labels(inspected: &Value, expected: &ExpectedInstance) -> Result<(), String> {
+    let labels = inspected
+        .get("Config")
+        .and_then(|config| config.get("Labels"))
+        .and_then(Value::as_object)
+        .ok_or_else(|| "container has no readable ownership labels".to_owned())?;
+
+    let deployment_id = expected.deployment_id.to_string();
+    let replica = expected.replica.to_string();
+    let mut required = vec![
+        (LABEL_MANAGED_BY, MANAGED_BY),
+        (LABEL_DEPLOYMENT, deployment_id.as_str()),
+        (LABEL_WORLD, expected.world_id.as_str()),
+        (LABEL_RUNNER, expected.runner_id.as_str()),
+        (LABEL_REPLICA, replica.as_str()),
+    ];
+    if let Some(plan_digest) = expected.plan_digest.as_deref() {
+        required.push((LABEL_PLAN_DIGEST, plan_digest));
+    }
+
+    for (name, wanted) in required {
+        let actual = labels.get(name).and_then(Value::as_str);
+        if actual != Some(wanted) {
+            return Err(format!(
+                "container ownership mismatch for label `{name}`: expected `{wanted}`, found `{}`",
+                actual.unwrap_or("<missing>")
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn container_name(world_id: &str, runner_id: &str, replica: u32) -> String {
     resource_name(&format!("valle-{world_id}-{runner_id}-{replica}"))
 }
@@ -804,6 +920,16 @@ pub fn container_name(world_id: &str, runner_id: &str, replica: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn expected_instance() -> ExpectedInstance {
+        ExpectedInstance {
+            deployment_id: Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap(),
+            world_id: "demo".into(),
+            runner_id: "extract".into(),
+            replica: 0,
+            plan_digest: Some("abc123".into()),
+        }
+    }
 
     #[test]
     fn container_names_are_deterministic_and_dns_safe() {
@@ -841,5 +967,45 @@ mod tests {
         drop(file);
         assert!(!path.exists());
         Ok(())
+    }
+
+    #[test]
+    fn managed_labels_must_match_the_expected_deployment() {
+        let expected = expected_instance();
+        let inspected = serde_json::json!({
+            "Config": {"Labels": {
+                LABEL_MANAGED_BY: MANAGED_BY,
+                LABEL_DEPLOYMENT: expected.deployment_id.to_string(),
+                LABEL_WORLD: expected.world_id,
+                LABEL_RUNNER: expected.runner_id,
+                LABEL_REPLICA: expected.replica.to_string(),
+                LABEL_PLAN_DIGEST: expected.plan_digest,
+            }}
+        });
+        assert!(verify_managed_labels(&inspected, &expected_instance()).is_ok());
+
+        let mut wrong = inspected;
+        wrong["Config"]["Labels"][LABEL_DEPLOYMENT] = serde_json::json!(Uuid::nil().to_string());
+        let error = verify_managed_labels(&wrong, &expected_instance()).unwrap_err();
+        assert!(error.contains("ownership mismatch"));
+    }
+
+    #[tokio::test]
+    async fn container_removal_failure_is_not_silently_ignored() {
+        let mut config = DockerRuntimeConfig::control_from_environment();
+        config.docker_binary = "false".into();
+        let actuator = DockerActuator {
+            config,
+            jetstream: None,
+        };
+        let error = actuator
+            .remove(&["managed-container".into()])
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("could not remove managed container")
+        );
     }
 }

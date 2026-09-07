@@ -475,7 +475,9 @@ pub struct Lowering {
 pub fn lower(composition: &Composition) -> Result<Lowering, Diagnostic> {
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     let mut used: BTreeSet<String> = BTreeSet::new();
-    for symbol in &composition.symbols {
+    let mut symbols: Vec<_> = composition.symbols.iter().collect();
+    symbols.sort_by(|left, right| left.id.cmp(&right.id));
+    for symbol in &symbols {
         let base = slug(&symbol.label, &symbol.id);
         let mut name = base.clone();
         let mut suffix = 2;
@@ -510,7 +512,7 @@ pub fn lower(composition: &Composition) -> Result<Lowering, Diagnostic> {
     }
 
     let mut source = String::new();
-    for symbol in &composition.symbols {
+    for symbol in &symbols {
         let item = catalog::find(&symbol.catalog_ref).ok_or_else(|| Diagnostic {
             code: "unfilled_symbol".into(),
             message: format!("“{}” has no source chosen.", symbol.label),
@@ -815,18 +817,39 @@ mod tests {
     }
 
     fn two_step() -> Composition {
+
+        let mut sec = symbol(
+    "sym_a",
+    "SEC filings",
+    "catalog/sec-edgar-target",
+    SymbolKind::Target,
+);
+
+sec.settings = Some(prost_types::Struct {
+    fields: BTreeMap::from([(
+        "forms".into(),
+        prost_types::Value {
+            kind: Some(prost_types::value::Kind::ListValue(
+                prost_types::ListValue {
+                    values: vec![prost_types::Value {
+                        kind: Some(prost_types::value::Kind::StringValue(
+                            "10-K".into(),
+                        )),
+                    }],
+                },
+            )),
+        },
+    )]),
+});
+
+        
         Composition {
             composition_version: 1,
             space_id: "sec-research".into(),
             composition_id: "ten-k".into(),
             title: "10-K intelligence".into(),
             symbols: vec![
-                symbol(
-                    "sym_a",
-                    "SEC filings",
-                    "catalog/sec-edgar-target",
-                    SymbolKind::Target,
-                ),
+                sec,
                 symbol(
                     "sym_b",
                     "Extract 10-K",
@@ -835,7 +858,7 @@ mod tests {
                 ),
             ],
             links: vec![link("link_1", "sym_a", "sym_b", "documents")],
-            settings: None,
+            settings : None,
         }
     }
 
@@ -853,16 +876,17 @@ mod tests {
 
     /// Symbol order is a canvas concern, not a meaning one.
     #[test]
-    fn reordering_symbols_does_not_change_the_digest() {
+    fn reordering_symbols_does_not_change_lowering() {
         let composition = two_step();
-        let mut shuffled = composition.clone();
-        shuffled.symbols.reverse();
-        assert_eq!(
-            lower(&composition).expect("lowers").digest,
-            lower(&shuffled).expect("lowers").digest
-        );
-    }
+        let mut reordered = composition.clone();
+        reordered.symbols.reverse();
 
+        let original = lower(&composition).expect("original lowers");
+        let reordered = lower(&reordered).expect("reordered lowers");
+
+        assert_eq!(original.source, reordered.source);
+        assert_eq!(original.digest, reordered.digest);
+    }
     /// A link names one blueprint on both sides — that is the only way a
     /// blueprint comes into existence.
     #[test]

@@ -162,10 +162,10 @@ pub struct StatusArgs {
 #[derive(Debug, Args)]
 pub struct UndeployArgs {
     /// World id to stop and undeploy.
-    #[arg(long, value_name = "WORLD_ID")]
+    #[arg(long, value_name = "WORLD_ID", conflicts_with = "deployment_id")]
     pub world_id: Option<String>,
     /// Or a specific deployment to undeploy.
-    #[arg(long, value_name = "UUID")]
+    #[arg(long, value_name = "UUID", conflicts_with = "world_id")]
     pub deployment_id: Option<Uuid>,
     /// PostgreSQL connection string.
     #[arg(long, env = "DATABASE_URL", default_value = submit::DEFAULT_DATABASE_URL)]

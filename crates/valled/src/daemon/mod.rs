@@ -112,6 +112,7 @@ impl VDaemon {
             return Ok(crate::data::pgsql::pgpieces::runtime::ReconcileReport {
                 reconciled_deployments: 0,
                 healthy_instances: 0,
+                pending_instances: 0,
                 failed_instances: 0,
                 deployments: Vec::new(),
             });

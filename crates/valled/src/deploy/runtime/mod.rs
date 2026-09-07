@@ -45,6 +45,20 @@ pub struct RunnerInstance {
     pub instance_name: String,
 }
 
+/// The runtime identity Valled expects for one replica.
+///
+/// Actuators must verify this metadata rather than trusting a deterministic
+/// process name. A stale or unrelated process with the same name is not an
+/// instance of this deployment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedInstance {
+    pub deployment_id: Uuid,
+    pub world_id: String,
+    pub runner_id: String,
+    pub replica: u32,
+    pub plan_digest: Option<String>,
+}
+
 /// Whether a runner's processes came up.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -115,8 +129,17 @@ pub trait RuntimeActuator: Send + Sync {
     /// Remove everything this actuator created for one world.
     async fn stop_world(&self, world_id: &str) -> anyhow::Result<()>;
 
-    /// Probe a single running instance by name.
-    async fn probe_instance(&self, instance_name: &str) -> anyhow::Result<InstanceProbe>;
+    /// Probe one expected instance and verify that its runtime ownership
+    /// metadata matches the authoritative deployment.
+    async fn probe_instance(&self, expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe>;
+
+    /// Remove managed instances belonging to this deployment that are not in
+    /// the authoritative expected-name set. Returns the removed names.
+    async fn prune_unexpected(
+        &self,
+        deployment_id: Uuid,
+        expected_names: &[String],
+    ) -> anyhow::Result<Vec<String>>;
 
     /// Deterministic name for one runner instance in this runtime.
     fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String;
@@ -130,7 +153,26 @@ pub fn control_actuator() -> anyhow::Result<std::sync::Arc<dyn RuntimeActuator>>
         .unwrap_or_else(|_| "docker".into())
         .as_str()
     {
-        "docker" => Ok(std::sync::Arc::new(docker::DockerActuator::control_from_environment())),
+        "docker" => Ok(std::sync::Arc::new(
+            docker::DockerActuator::control_from_environment(),
+        )),
+        "plan-only" | "none" => Ok(std::sync::Arc::new(PlanOnlyActuator)),
+        value => anyhow::bail!("unknown VALLE_RUNTIME `{value}`; expected `docker` or `plan-only`"),
+    }
+}
+
+/// Creates the fully configured actuator used when reconciliation may need to
+/// recreate runtime instances. Unlike [`control_actuator`], this requires the
+/// worker launch configuration and a live topology connection.
+pub async fn reconciliation_actuator() -> anyhow::Result<std::sync::Arc<dyn RuntimeActuator>> {
+    match std::env::var("VALLE_RUNTIME")
+        .unwrap_or_else(|_| "docker".into())
+        .as_str()
+    {
+        "docker" => Ok(std::sync::Arc::new(
+            docker::DockerActuator::connect(docker::DockerRuntimeConfig::from_environment()?)
+                .await?,
+        )),
         "plan-only" | "none" => Ok(std::sync::Arc::new(PlanOnlyActuator)),
         value => anyhow::bail!("unknown VALLE_RUNTIME `{value}`; expected `docker` or `plan-only`"),
     }
@@ -171,11 +213,23 @@ impl RuntimeActuator for PlanOnlyActuator {
         Ok(())
     }
 
-    async fn probe_instance(&self, instance_name: &str) -> anyhow::Result<InstanceProbe> {
+    async fn probe_instance(&self, expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe> {
         Ok(InstanceProbe::Failed {
-            instance_name: instance_name.to_string(),
+            instance_name: self.instance_name(
+                &expected.world_id,
+                &expected.runner_id,
+                expected.replica,
+            ),
             reason: "no runtime actuator is configured".into(),
         })
+    }
+
+    async fn prune_unexpected(
+        &self,
+        _deployment_id: Uuid,
+        _expected_names: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        Ok(Vec::new())
     }
 
     fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String {

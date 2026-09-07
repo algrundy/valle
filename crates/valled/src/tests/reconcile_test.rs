@@ -5,8 +5,13 @@ use uuid::Uuid;
 
 use crate::{
     cli::{Cli, Command},
-    data::pgsql::pgpieces::runtime::{ReconcileReport, ReconciledDeployment, ReconciledRunner, UndeployReport},
-    deploy::runtime::{InstanceProbe, PlanOnlyActuator, RunnerOutcome, RuntimeActuator, docker::container_name},
+    data::pgsql::pgpieces::runtime::{
+        ReconcileReport, ReconciledDeployment, ReconciledRunner, UndeployReport,
+    },
+    deploy::runtime::{
+        ExpectedInstance, InstanceProbe, PlanOnlyActuator, RunnerOutcome, RuntimeActuator,
+        docker::container_name,
+    },
     proto::deploy::DeploymentPlan,
 };
 
@@ -39,6 +44,22 @@ fn undeploy_subcommand_parses_deployment_id() {
     };
     assert_eq!(args.world_id, None);
     assert_eq!(args.deployment_id, Some(id));
+}
+
+#[test]
+fn undeploy_rejects_two_targets() {
+    let id = Uuid::now_v7().to_string();
+    assert!(
+        parse(&[
+            "valled",
+            "undeploy",
+            "--world-id",
+            "demo",
+            "--deployment-id",
+            &id,
+        ])
+        .is_err()
+    );
 }
 
 #[test]
@@ -85,7 +106,13 @@ async fn plan_only_actuator_reconcile_and_undeploy() {
     );
 
     let probe = actuator
-        .probe_instance("valle-my-world-my-runner-0")
+        .probe_instance(&ExpectedInstance {
+            deployment_id: Uuid::nil(),
+            world_id: "my-world".into(),
+            runner_id: "my-runner".into(),
+            replica: 0,
+            plan_digest: None,
+        })
         .await
         .unwrap();
     match probe {
@@ -100,14 +127,8 @@ async fn plan_only_actuator_reconcile_and_undeploy() {
 
 #[test]
 fn deterministic_container_names() {
-    assert_eq!(
-        container_name("demo", "extract", 0),
-        "valle-demo-extract-0"
-    );
-    assert_eq!(
-        container_name("demo", "extract", 1),
-        "valle-demo-extract-1"
-    );
+    assert_eq!(container_name("demo", "extract", 0), "valle-demo-extract-0");
+    assert_eq!(container_name("demo", "extract", 1), "valle-demo-extract-1");
 }
 
 // ---------------------------------------------------------------------
@@ -142,6 +163,7 @@ fn reconcile_report_serializes_cleanly() {
     let report = ReconcileReport {
         reconciled_deployments: 1,
         healthy_instances: 0,
+        pending_instances: 0,
         failed_instances: 1,
         deployments: vec![ReconciledDeployment {
             deployment_id: dep_id,
@@ -162,6 +184,7 @@ fn reconcile_report_serializes_cleanly() {
         serde_json::json!({
             "reconciled_deployments": 1,
             "healthy_instances": 0,
+            "pending_instances": 0,
             "failed_instances": 1,
             "deployments": [{
                 "deployment_id": "00000000-0000-0000-0000-000000000001",
@@ -209,18 +232,28 @@ impl RuntimeActuator for MockActuator {
         Ok(())
     }
 
-    async fn probe_instance(&self, instance_name: &str) -> anyhow::Result<InstanceProbe> {
+    async fn probe_instance(&self, expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe> {
+        let instance_name =
+            self.instance_name(&expected.world_id, &expected.runner_id, expected.replica);
         if self.healthy.load(Ordering::SeqCst) {
             Ok(InstanceProbe::Healthy {
                 instance_id: format!("mock-id-{instance_name}"),
-                instance_name: instance_name.to_string(),
+                instance_name,
             })
         } else {
             Ok(InstanceProbe::Failed {
-                instance_name: instance_name.to_string(),
+                instance_name: instance_name.clone(),
                 reason: format!("container `{instance_name}` does not exist"),
             })
         }
+    }
+
+    async fn prune_unexpected(
+        &self,
+        _deployment_id: Uuid,
+        _expected_names: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        Ok(Vec::new())
     }
 
     fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String {
@@ -411,4 +444,3 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
         .unwrap();
     assert_eq!(after_undeploy.reconciled_deployments, 0);
 }
-

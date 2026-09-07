@@ -19,15 +19,15 @@ use crate::{
                 SELECT_DEPLOYMENT_WORKERS_FOR_RECONCILE,
             },
             update::{
-                DELETE_DEPLOYMENT_RUNTIME_INSTANCES, DELETE_RUNTIME_INSTANCES,
-                DELETE_RUNTIME_INSTANCE_REPLICA, DELETE_WORLD_ACTIVE_SYSTEM_PLANS,
+                DELETE_DEPLOYMENT_RUNTIME_INSTANCES, DELETE_RUNTIME_INSTANCE_REPLICA,
+                DELETE_RUNTIME_INSTANCES, DELETE_WORLD_ACTIVE_SYSTEM_PLANS,
                 SET_DEPLOYMENT_RUNTIME_STATUS, SET_RUNNER_RUNTIME_STATUS, STOP_DEPLOYMENT,
                 STOP_DEPLOYMENT_WORKERS, STOP_WORLD_DEPLOYMENTS,
             },
         },
     },
-    deploy::runtime::{InstanceProbe, RunnerOutcome, RuntimeActuator},
-    proto::error::ControlPlaneError,
+    deploy::runtime::{ExpectedInstance, InstanceProbe, RunnerOutcome, RuntimeActuator},
+    proto::{deploy::DeploymentPlan, error::ControlPlaneError},
 };
 
 /// Summary of stopping a world or deployment.
@@ -45,6 +45,7 @@ pub struct UndeployReport {
 pub struct ReconcileReport {
     pub reconciled_deployments: usize,
     pub healthy_instances: usize,
+    pub pending_instances: usize,
     pub failed_instances: usize,
     pub deployments: Vec<ReconciledDeployment>,
 }
@@ -245,6 +246,7 @@ impl PostgresRepository {
             id: Uuid,
             system_id: String,
             status: String,
+            deployment_plan: Option<sqlx::types::Json<DeploymentPlan>>,
             #[allow(dead_code)]
             created_at: DateTime<Utc>,
         }
@@ -255,6 +257,7 @@ impl PostgresRepository {
             deployment_id: Uuid,
             worker_id: String,
             desired_replicas: i32,
+            plan_digest: Option<String>,
             status: String,
             last_error: Option<String>,
         }
@@ -267,27 +270,63 @@ impl PostgresRepository {
 
         let mut reconciled_deployments = Vec::new();
         let mut total_healthy = 0;
+        let mut total_pending = 0;
         let mut total_failed = 0;
 
         for deployment in deployments {
+            let mut deployment_healthy = 0;
+            let mut deployment_pending = 0;
+            let mut deployment_failed = 0;
             let workers = sqlx::query_as::<_, WorkerRow>(SELECT_DEPLOYMENT_WORKERS_FOR_RECONCILE)
                 .bind(deployment.id)
                 .fetch_all(&self.pool)
                 .await?;
 
+            let expected_names = workers
+                .iter()
+                .flat_map(|worker| {
+                    (0..worker.desired_replicas.max(0) as u32).map(|replica| {
+                        actuator.instance_name(&deployment.system_id, &worker.worker_id, replica)
+                    })
+                })
+                .collect::<Vec<_>>();
+            actuator
+                .prune_unexpected(deployment.id, &expected_names)
+                .await
+                .map_err(|error| {
+                    ControlPlaneError::Internal(anyhow::anyhow!(
+                        "failed to prune deployment {} runtime drift: {error}",
+                        deployment.id
+                    ))
+                })?;
+
             let mut all_workers_healthy = true;
+            let mut any_worker_pending = false;
             let mut runner_reports = Vec::new();
 
             for worker in workers {
                 let desired = worker.desired_replicas.max(0) as u32;
                 let mut healthy_replicas = 0;
                 let mut worker_error = None;
+                let mut worker_pending = false;
 
                 for replica in 0..desired {
-                    let instance_name =
-                        actuator.instance_name(&deployment.system_id, &worker.worker_id, replica);
-                    let probe = actuator.probe_instance(&instance_name).await.map_err(|e| {
-                        ControlPlaneError::Internal(anyhow::anyhow!("failed to probe {instance_name}: {e}"))
+                    let expected = ExpectedInstance {
+                        deployment_id: deployment.id,
+                        world_id: deployment.system_id.clone(),
+                        runner_id: worker.worker_id.clone(),
+                        replica,
+                        plan_digest: worker.plan_digest.clone(),
+                    };
+                    let instance_name = actuator.instance_name(
+                        &expected.world_id,
+                        &expected.runner_id,
+                        expected.replica,
+                    );
+                    let probe = actuator.probe_instance(&expected).await.map_err(|e| {
+                        ControlPlaneError::Internal(anyhow::anyhow!(
+                            "failed to probe {instance_name}: {e}"
+                        ))
                     })?;
 
                     match probe {
@@ -296,7 +335,7 @@ impl PostgresRepository {
                             instance_name,
                         } => {
                             healthy_replicas += 1;
-                            total_healthy += 1;
+                            deployment_healthy += 1;
                             sqlx::query(INSERT_RUNTIME_INSTANCE)
                                 .bind(deployment.id)
                                 .bind(&worker.worker_id)
@@ -320,7 +359,8 @@ impl PostgresRepository {
                                 .bind(&instance_name)
                                 .execute(&self.pool)
                                 .await?;
-                            total_failed += 1;
+                            deployment_pending += 1;
+                            worker_pending = true;
                             if worker_error.is_none() {
                                 worker_error =
                                     Some(format!("instance `{instance_name}` is starting"));
@@ -330,7 +370,7 @@ impl PostgresRepository {
                             instance_name,
                             reason,
                         } => {
-                            total_failed += 1;
+                            deployment_failed += 1;
                             sqlx::query(DELETE_RUNTIME_INSTANCE_REPLICA)
                                 .bind(deployment.id)
                                 .bind(&worker.worker_id)
@@ -351,10 +391,16 @@ impl PostgresRepository {
                     ("healthy", None)
                 } else if desired == 0 {
                     ("healthy", None)
+                } else if worker_pending {
+                    all_workers_healthy = false;
+                    any_worker_pending = true;
+                    ("starting", worker_error)
                 } else {
                     all_workers_healthy = false;
                     let err = worker_error.unwrap_or_else(|| {
-                        format!("insufficient replicas: expected {desired}, found {healthy_replicas}")
+                        format!(
+                            "insufficient replicas: expected {desired}, found {healthy_replicas}"
+                        )
                     });
                     ("failed", Some(err))
                 };
@@ -378,11 +424,99 @@ impl PostgresRepository {
                 });
             }
 
-            let new_deployment_status = if all_workers_healthy && !runner_reports.is_empty() {
+            let mut new_deployment_status = if all_workers_healthy && !runner_reports.is_empty() {
                 "healthy"
+            } else if any_worker_pending {
+                "starting"
             } else {
                 "failed"
             };
+
+            // A probe pass first records exactly what was observed. If the
+            // deployment drifted and its immutable plan is available, apply
+            // that plan again. Docker's apply operation replaces the world's
+            // managed containers, so this converges missing, unhealthy,
+            // stale-plan, and partial-replica states in one bounded action.
+            if new_deployment_status == "failed"
+                && let Some(sqlx::types::Json(plan)) = deployment.deployment_plan.as_ref()
+            {
+                let repair = async {
+                    actuator.ensure_topology(plan).await?;
+                    actuator.apply(plan).await
+                }
+                .await;
+
+                match repair {
+                    Ok(outcomes) if !outcomes.is_empty() => {
+                        let desired_by_runner = runner_reports
+                            .iter()
+                            .map(|runner| (runner.runner_id.clone(), runner.desired_replicas))
+                            .collect::<std::collections::BTreeMap<_, _>>();
+                        for outcome in &outcomes {
+                            self.record_runner_outcome(deployment.id, actuator.kind(), outcome)
+                                .await?;
+                        }
+                        let repaired_healthy = outcomes
+                            .iter()
+                            .all(|outcome| outcome.health.status() == "healthy");
+                        new_deployment_status = if repaired_healthy {
+                            "healthy"
+                        } else {
+                            "failed"
+                        };
+                        deployment_healthy = outcomes
+                            .iter()
+                            .filter(|outcome| outcome.health.status() == "healthy")
+                            .map(|outcome| outcome.instances.len())
+                            .sum();
+                        deployment_pending = 0;
+                        deployment_failed = outcomes
+                            .iter()
+                            .filter(|outcome| outcome.health.status() != "healthy")
+                            .count();
+                        runner_reports = outcomes
+                            .into_iter()
+                            .map(|outcome| {
+                                let desired_replicas = desired_by_runner
+                                    .get(&outcome.runner_id)
+                                    .copied()
+                                    .unwrap_or(outcome.instances.len() as u32);
+                                ReconciledRunner {
+                                    runner_id: outcome.runner_id,
+                                    status: outcome.health.status().into(),
+                                    desired_replicas,
+                                    healthy_replicas: if outcome.health.status() == "healthy" {
+                                        outcome.instances.len() as u32
+                                    } else {
+                                        0
+                                    },
+                                    last_error: outcome.health.reason().map(str::to_owned),
+                                }
+                            })
+                            .collect();
+                    }
+                    Ok(_) => {
+                        new_deployment_status = "failed";
+                    }
+                    Err(error) => {
+                        new_deployment_status = "failed";
+                        if let Some(runner) = runner_reports.first_mut() {
+                            runner.last_error = Some(format!("runtime repair failed: {error}"));
+                            sqlx::query(SET_RUNNER_RUNTIME_STATUS)
+                                .bind(deployment.id)
+                                .bind(&runner.runner_id)
+                                .bind("failed")
+                                .bind(&runner.last_error)
+                                .execute(&self.pool)
+                                .await?;
+                        }
+                    }
+                }
+            }
+
+            total_healthy += deployment_healthy;
+            total_pending += deployment_pending;
+            total_failed += deployment_failed;
 
             if deployment.status != new_deployment_status {
                 sqlx::query(SET_DEPLOYMENT_RUNTIME_STATUS)
@@ -403,6 +537,7 @@ impl PostgresRepository {
         Ok(ReconcileReport {
             reconciled_deployments: reconciled_deployments.len(),
             healthy_instances: total_healthy,
+            pending_instances: total_pending,
             failed_instances: total_failed,
             deployments: reconciled_deployments,
         })

@@ -41,7 +41,7 @@ ORDER BY deployment_id, worker_id
 "#;
 
 pub const SELECT_ACTIVE_DEPLOYMENTS: &str = r#"
-SELECT id, system_id, status, created_at
+SELECT id, system_id, status, deployment_plan, created_at
 FROM system_deployments
 WHERE status != 'stopped'
   AND ($1::text IS NULL OR system_id = $1)
@@ -50,7 +50,7 @@ ORDER BY created_at, id
 "#;
 
 pub const SELECT_DEPLOYMENT_WORKERS_FOR_RECONCILE: &str = r#"
-SELECT deployment_id, worker_id, desired_replicas, status, last_error
+SELECT deployment_id, worker_id, desired_replicas, plan_digest, status, last_error
 FROM deployment_workers
 WHERE deployment_id = $1
 ORDER BY worker_id
@@ -60,4 +60,3 @@ pub const COUNT_ACTIVE_DEPLOYMENTS_FOR_WORLD: &str = r#"
 SELECT COUNT(*) FROM system_deployments
 WHERE system_id = $1 AND status != 'stopped'
 "#;
-
