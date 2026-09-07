@@ -1,4 +1,3 @@
-
 //! Job-specific end-to-end acceptance for the local Docker runtime.
 
 use std::{sync::Arc, time::Duration};
@@ -8,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use valle_core::transport::{ResultEnvelope, WorkEnvelope};
 
 use crate::{
-    cli::accept::proto::{Check, DeadLetter, JobIdentity, POLL_INTERVAL}, proto::aux::{boolean, optional, required}, service::ControlPlane,
+    cli::accept::proto::{Check, DeadLetter, JobIdentity, POLL_INTERVAL},
+    proto::aux::{boolean, optional, required},
+    service::ControlPlane,
 };
 
 use super::{AcceptanceArgs, schedule};

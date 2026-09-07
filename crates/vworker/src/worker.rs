@@ -314,7 +314,8 @@ impl Worker {
             .resolve(&descriptor.wit_contract)
             .await
             .map_err(|error| WorkerError::Artifact(error.to_string()))?;
-        self.record_object_read(job, &descriptor.wit_contract).await?;
+        self.record_object_read(job, &descriptor.wit_contract)
+            .await?;
 
         let component = self
             .artifacts
@@ -360,11 +361,7 @@ impl Worker {
                     .compile(&descriptor, &component, &wit_contract)
                     .await
                     .map_err(|error| WorkerError::Compilation(error.to_string()))?;
-                components.insert(
-                    cache_key,
-                    component.size_bytes(),
-                    Arc::clone(&compiled),
-                );
+                components.insert(cache_key, component.size_bytes(), Arc::clone(&compiled));
                 (compiled, false)
             }
         };

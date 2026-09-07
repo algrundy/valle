@@ -121,8 +121,7 @@ pub const SET_DEPLOYMENT_RUNTIME_STATUS: &str =
 pub const DELETE_RUNTIME_INSTANCES: &str =
     "DELETE FROM runtime_instances WHERE deployment_id = $1 AND worker_id = $2";
 
-pub const STOP_WORLD_DEPLOYMENTS: &str =
-    "UPDATE system_deployments SET status = 'stopped' WHERE system_id = $1 AND status != 'stopped' RETURNING id";
+pub const STOP_WORLD_DEPLOYMENTS: &str = "UPDATE system_deployments SET status = 'stopped' WHERE system_id = $1 AND status != 'stopped' RETURNING id";
 
 pub const STOP_DEPLOYMENT: &str =
     "UPDATE system_deployments SET status = 'stopped' WHERE id = $1 RETURNING id, system_id";

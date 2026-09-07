@@ -2,7 +2,6 @@ mod aux;
 pub mod keyring;
 mod proto;
 
-
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -26,7 +25,11 @@ use valle_core::{
     },
 };
 
-use crate::adapters::cache::{aux::{cache_key, make_read_only, verify_bytes, verify_file}, keyring::DescriptorKeyring, proto::{CacheEntry, CacheState}};
+use crate::adapters::cache::{
+    aux::{cache_key, make_read_only, verify_bytes, verify_file},
+    keyring::DescriptorKeyring,
+    proto::{CacheEntry, CacheState},
+};
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 

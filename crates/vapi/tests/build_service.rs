@@ -26,8 +26,18 @@ async fn list_worlds_reports_every_fixture_as_valid() {
         assert!(world.system_count > 0);
         assert!(world.blueprint_count > 0);
     }
-    assert!(response.worlds.iter().any(|world| world.id == "sec-research"));
-    assert!(response.worlds.iter().any(|world| world.id == "market-risk"));
+    assert!(
+        response
+            .worlds
+            .iter()
+            .any(|world| world.id == "sec-research")
+    );
+    assert!(
+        response
+            .worlds
+            .iter()
+            .any(|world| world.id == "market-risk")
+    );
 }
 
 #[tokio::test]

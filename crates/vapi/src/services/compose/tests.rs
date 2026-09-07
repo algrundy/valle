@@ -1,0 +1,238 @@
+use std::collections::BTreeMap;
+
+use prost_types::{ListValue, Struct, Value, value::Kind};
+use tonic::Request;
+
+use super::{ComposerApi, lower::lower, manifest::resolve};
+use crate::{
+    AppState,
+    proto::{
+        CommitCompositionRequest, CommitIntent, Composition, Link, PlanCompositionRequest, Symbol,
+        SymbolKind, composer_service_server::ComposerService,
+    },
+};
+
+fn text(text: &str) -> Value {
+    Value {
+        kind: Some(Kind::StringValue(text.into())),
+    }
+}
+
+fn text_list(items: &[&str]) -> Value {
+    Value {
+        kind: Some(Kind::ListValue(ListValue {
+            values: items.iter().map(|item| text(item)).collect(),
+        })),
+    }
+}
+
+fn settings(fields: &[(&str, Value)]) -> Struct {
+    Struct {
+        fields: fields
+            .iter()
+            .map(|(name, value)| ((*name).into(), value.clone()))
+            .collect::<BTreeMap<_, _>>(),
+    }
+}
+
+fn symbol(id: &str, label: &str, catalog_ref: &str, kind: SymbolKind) -> Symbol {
+    Symbol {
+        id: id.into(),
+        kind: kind as i32,
+        label: label.into(),
+        catalog_ref: catalog_ref.into(),
+        annotation: String::new(),
+        settings: None,
+    }
+}
+
+fn complete_composition() -> Composition {
+    let mut source = symbol(
+        "sym_a",
+        "SEC filings",
+        "catalog/sec-edgar-target",
+        SymbolKind::Target,
+    );
+
+    source.settings = Some(settings(&[("forms", text_list(&["10-K"]))]));
+
+    let extractor = symbol(
+        "sym_b",
+        "Extract 10-K",
+        "catalog/filing-extractor",
+        SymbolKind::Extractor,
+    );
+
+    Composition {
+        composition_version: 1,
+        space_id: "sec-research".into(),
+        composition_id: "ten-k".into(),
+        title: "10-K intelligence".into(),
+        symbols: vec![source, extractor],
+        links: vec![Link {
+            id: "link_1".into(),
+            from_symbol_id: "sym_a".into(),
+            to_symbol_id: "sym_b".into(),
+            from_port: "documents".into(),
+            to_port: "documents".into(),
+        }],
+        settings: None,
+    }
+}
+
+fn diagnostic_codes(plan: &crate::proto::CompositionPlan) -> Vec<&str> {
+    plan.diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code.as_str())
+        .collect()
+}
+
+#[test]
+fn a_complete_composition_is_deployable() {
+    let plan = resolve(&complete_composition());
+
+    assert!(plan.deployable, "{:#?}", plan.diagnostics);
+    assert!(plan.diagnostics.is_empty());
+    assert_eq!(plan.paths.len(), 1);
+    assert!(!plan.composition_digest.is_empty());
+
+    let summary = plan.summary.expect("plan has a summary");
+    assert_eq!(summary.symbol_count, 2);
+    assert_eq!(summary.parallel_path_count, 1);
+}
+
+#[test]
+fn missing_forms_prevents_deployment() {
+    let mut composition = complete_composition();
+    composition.symbols[0].settings = None;
+
+    let plan = resolve(&composition);
+
+    assert!(!plan.deployable);
+    assert!(
+        diagnostic_codes(&plan).contains(&"missing_setting"),
+        "{:#?}",
+        plan.diagnostics
+    );
+
+    let diagnostic = plan
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == "missing_setting")
+        .expect("missing-setting diagnostic");
+
+    let anchor = diagnostic.anchor.as_ref().expect("diagnostic is anchored");
+    assert_eq!(anchor.symbol_id_for_setting, "sym_a");
+}
+
+#[test]
+fn lowering_the_same_composition_is_deterministic() {
+    let composition = complete_composition();
+
+    let first = lower(&composition).expect("first lowering succeeds");
+    let second = lower(&composition).expect("second lowering succeeds");
+
+    assert_eq!(first.source, second.source);
+    assert_eq!(first.digest, second.digest);
+}
+
+#[test]
+fn symbol_order_does_not_change_lowering() {
+    let composition = complete_composition();
+    let mut reordered = composition.clone();
+    reordered.symbols.reverse();
+
+    let original = lower(&composition).expect("original lowers");
+    let reordered = lower(&reordered).expect("reordered composition lowers");
+
+    assert_eq!(original.source, reordered.source);
+    assert_eq!(original.digest, reordered.digest);
+}
+
+#[test]
+fn resolve_compiles_the_lowered_valang() {
+    let composition = complete_composition();
+    let lowering = lower(&composition).expect("composition lowers");
+
+    valang::compile(&lowering.source, crate::catalog::compile_options())
+        .unwrap_or_else(|error| panic!("{error}\n\n{}", lowering.source));
+
+    let plan = resolve(&composition);
+    assert!(plan.deployable, "{:#?}", plan.diagnostics);
+}
+
+#[tokio::test]
+async fn public_api_plans_commits_and_replays_a_composition() {
+    let api = ComposerApi::new(AppState::default());
+    let composition = complete_composition();
+
+    // Vux first asks Composer what the drawing would become.
+    let plan = api
+        .plan_composition(Request::new(PlanCompositionRequest {
+            composition: Some(composition.clone()),
+        }))
+        .await
+        .expect("planning request succeeds")
+        .into_inner();
+
+    assert!(plan.deployable, "{:#?}", plan.diagnostics);
+
+    // Vux commits exactly the digest that it just previewed.
+    let request = CommitCompositionRequest {
+        composition: Some(composition.clone()),
+        intent: CommitIntent::Deploy as i32,
+        request_key: "test-deploy-1".into(),
+        expected_composition_digest: plan.composition_digest.clone(),
+    };
+
+    let receipt = api
+        .commit_composition(Request::new(request.clone()))
+        .await
+        .expect("commit request succeeds")
+        .into_inner();
+
+    assert!(receipt.accepted);
+    assert!(!receipt.replayed);
+    assert!(!receipt.deployment_id.is_empty());
+    assert!(!receipt.execution_id.is_empty());
+
+    let committed_plan = receipt.plan.as_ref().expect("receipt contains plan");
+    assert_eq!(committed_plan.composition_digest, plan.composition_digest);
+
+    // A repeated button press with the same key returns the first result.
+    let replay = api
+        .commit_composition(Request::new(request))
+        .await
+        .expect("replayed request succeeds")
+        .into_inner();
+
+    assert!(replay.accepted);
+    assert!(replay.replayed);
+    assert_eq!(replay.deployment_id, receipt.deployment_id);
+    assert_eq!(replay.execution_id, receipt.execution_id);
+}
+
+#[tokio::test]
+async fn public_api_rejects_a_digest_that_was_not_previewed() {
+    let api = ComposerApi::new(AppState::default());
+
+    let receipt = api
+        .commit_composition(Request::new(CommitCompositionRequest {
+            composition: Some(complete_composition()),
+            intent: CommitIntent::Deploy as i32,
+            request_key: "wrong-digest".into(),
+            expected_composition_digest: "not-the-previewed-digest".into(),
+        }))
+        .await
+        .expect("commit request returns a receipt")
+        .into_inner();
+
+    assert!(!receipt.accepted);
+
+    let plan = receipt.plan.expect("rejected receipt contains plan");
+    assert!(
+        diagnostic_codes(&plan).contains(&"digest_mismatch"),
+        "{:#?}",
+        plan.diagnostics
+    );
+}

@@ -17,7 +17,10 @@ pub struct PublisherTokens {
 
 impl PublisherTokens {
     pub fn load(publishers: &[PublisherConfig]) -> anyhow::Result<Self> {
-        anyhow::ensure!(!publishers.is_empty(), "no publishers configured; every caller would be rejected");
+        anyhow::ensure!(
+            !publishers.is_empty(),
+            "no publishers configured; every caller would be rejected"
+        );
         let mut entries = Vec::with_capacity(publishers.len());
         let mut seen_ids = std::collections::BTreeSet::new();
         for publisher in publishers {
@@ -28,7 +31,10 @@ impl PublisherTokens {
                 publisher.id
             );
             let hash = parse_blake3_hex(&publisher.token_blake3).map_err(|error| {
-                anyhow::anyhow!("publisher `{}` has an invalid token_blake3: {error}", publisher.id)
+                anyhow::anyhow!(
+                    "publisher `{}` has an invalid token_blake3: {error}",
+                    publisher.id
+                )
             })?;
             entries.push((publisher.id.clone(), hash));
         }

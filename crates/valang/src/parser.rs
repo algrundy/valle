@@ -125,9 +125,9 @@ fn value(pair: Pair<'_, Rule>, source: &str) -> Result<Value, CompileError> {
         }
         Rule::versioned_ident => {
             let text = pair.as_str();
-            let (name, version) = text.split_once('@').expect(
-                "the versioned_ident grammar rule guarantees exactly one `@` separator",
-            );
+            let (name, version) = text
+                .split_once('@')
+                .expect("the versioned_ident grammar rule guarantees exactly one `@` separator");
             Ok(Value::VersionedIdent {
                 name: name.to_owned(),
                 version: version.to_owned(),

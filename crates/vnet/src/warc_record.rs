@@ -43,7 +43,10 @@ pub fn build_response_record(capture: &AssembledCapture) -> Result<Vec<u8>, Vnet
         .header(WarcHeader::WarcType, "response")
         .header(WarcHeader::TargetURI, metadata.target_uri.as_str())
         .header(WarcHeader::Date, metadata.fetched_at.to_rfc3339())
-        .header(WarcHeader::RecordID, format!("<urn:uuid:{}>", uuid::Uuid::now_v7()));
+        .header(
+            WarcHeader::RecordID,
+            format!("<urn:uuid:{}>", uuid::Uuid::now_v7()),
+        );
 
     if let Some(content_type) = &metadata.content_type {
         builder = builder.header(WarcHeader::ContentType, content_type.as_str());
@@ -73,14 +76,11 @@ pub fn build_response_record(capture: &AssembledCapture) -> Result<Vec<u8>, Vnet
         .build()
         .map_err(|error| VnetError::WarcAssembly(error.to_string()))?;
 
-    let record = record
-        .into_raw_parts();
+    let record = record.into_raw_parts();
     let mut bytes = record.0.to_string().into_bytes();
     bytes.extend_from_slice(&record.1);
 
     Ok(bytes)
-
-    
 }
 
 #[cfg(test)]

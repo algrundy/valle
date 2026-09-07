@@ -54,19 +54,19 @@ async fn run_daemon() -> anyhow::Result<()> {
 
     let database_url =
         std::env::var("DATABASE_URL").unwrap_or_else(|_| "http://127.0.0.1:5432".into());
-    
+
     let pool = PgPoolOptions::new()
         .max_connections(10)
         .connect(&database_url)
         .await?;
-    
+
     sqlx::migrate!().run(&pool).await?;
-    
+
     let repository = PostgresRepository::new(pool);
     let poll_interval = Duration::from_millis(environment_u64("VALLED_POLL_MS", 5_000)?);
     let batch_size = environment_i64("VALLED_CLAIM_BATCH", 32)?;
     let deployer = Deployer::new(DeploymentConfig::from_environment()?)?;
-    
+
     let daemon = VDaemon::new(
         repository.clone(),
         VDaemonConfig {
@@ -80,24 +80,24 @@ async fn run_daemon() -> anyhow::Result<()> {
     let nats_url = std::env::var("NATS_URL").unwrap_or_else(|_| "nats://127.0.0.1:4222".into());
     let relay = OutboxRelay::new(repository, async_nats::connect(nats_url).await?, 100)?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    
+
     let daemon_task = tokio::spawn({
         let database_url = database_url.clone();
         async move { daemon.run(&database_url, shutdown_rx).await }
     });
-    
+
     let relay_task = tokio::spawn(async move { relay.run(Duration::from_millis(250)).await });
 
     tracing::info!("valled internal daemon started");
-    
+
     tokio::signal::ctrl_c().await?;
-    
+
     shutdown_tx.send(true).ok();
-    
+
     daemon_task.await??;
-    
+
     relay_task.abort();
-    
+
     Ok(())
 }
 

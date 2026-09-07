@@ -97,10 +97,7 @@ impl CaptureAssembler {
     /// completes the body; the in-flight entry is removed either way if this
     /// was the final chunk (including on the size-ceiling error path, so a
     /// runaway capture doesn't linger).
-    pub fn ingest(
-        &mut self,
-        chunk: IncomingChunk,
-    ) -> Result<Option<AssembledCapture>, VnetError> {
+    pub fn ingest(&mut self, chunk: IncomingChunk) -> Result<Option<AssembledCapture>, VnetError> {
         let entry = self
             .in_flight
             .get_mut(&chunk.capture_id)

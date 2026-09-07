@@ -61,8 +61,7 @@ pub fn lower(contract: &QueryContract) -> Result<FrontendQueryContract, QueryCon
     // silently ignoring a caller-supplied `none`/`any`/`changed` here would
     // be a correctness bug (a query could return rows the caller meant to
     // exclude), so an unsupported field is a hard rejection, not a no-op.
-    if !components.any.is_empty() || !components.none.is_empty() || !components.changed.is_empty()
-    {
+    if !components.any.is_empty() || !components.none.is_empty() || !components.changed.is_empty() {
         return Err(QueryContractError::new(
             "components",
             "queries only support `all` targets; `any`/`none`/`changed` no longer apply",

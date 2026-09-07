@@ -1,8 +1,5 @@
-
-
 use bytes::{Bytes, BytesMut};
 use futures_util::StreamExt;
-
 
 pub struct ClickhouseReadClient {
     http: reqwest::Client,

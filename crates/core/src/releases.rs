@@ -88,7 +88,10 @@ pub fn descriptor_signature_payload(reference: &SignedObjectRef) -> anyhow::Resu
 mod tests {
     use super::*;
     use crate::{
-        components::{AbiVersion, ComponentId, ComponentVersion, ContractId, WIT_CONTRACT_MEDIA_TYPE}, objects::{ContentDigest, DigestAlgorithm},
+        components::{
+            AbiVersion, ComponentId, ComponentVersion, ContractId, WIT_CONTRACT_MEDIA_TYPE,
+        },
+        objects::{ContentDigest, DigestAlgorithm},
     };
     use std::collections::BTreeSet;
 
@@ -140,7 +143,6 @@ mod tests {
 
     #[test]
     fn release_identity_must_match_descriptor() -> anyhow::Result<()> {
-
         let wit_contract = ObjectRef::immutable(
             "primary",
             "virgil-components",

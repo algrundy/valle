@@ -1,5 +1,5 @@
-use crate::deploy::runtime::control_actuator;
 use super::UndeployArgs;
+use crate::deploy::runtime::control_actuator;
 
 pub async fn run(args: &UndeployArgs) -> anyhow::Result<()> {
     let repository = super::connect(&args.database_url).await?;
@@ -22,4 +22,3 @@ pub async fn run(args: &UndeployArgs) -> anyhow::Result<()> {
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
-

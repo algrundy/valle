@@ -11,7 +11,8 @@ async fn main() -> anyhow::Result<()> {
 
     match Startup::parse().command {
         Command::Check(bootstrap) => {
-            let store: MinioPlanStore = MinioPlanStore::from_environment(bootstrap.plan_bucket.clone())?;
+            let store: MinioPlanStore =
+                MinioPlanStore::from_environment(bootstrap.plan_bucket.clone())?;
             let source = bootstrap.load_plan(&store).await?;
             println!("{}", serde_json::to_string_pretty(&source.summary())?);
             Ok(())

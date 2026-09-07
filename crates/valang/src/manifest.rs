@@ -302,12 +302,14 @@ pub(crate) fn known_fields(kind: &str) -> BTreeSet<&'static str> {
     match kind {
         "component" => ["version", "schema", "storage"].into_iter().collect(),
         "system" => [
-            "version", "uses", "role", "on", "match", "reads", "writes", "run-on", "bind",
-            "with", "rules",
+            "version", "uses", "role", "on", "match", "reads", "writes", "run-on", "bind", "with",
+            "rules",
         ]
         .into_iter()
         .collect(),
-        "world" => ["version", "systems", "facts", "scope"].into_iter().collect(),
+        "world" => ["version", "systems", "facts", "scope"]
+            .into_iter()
+            .collect(),
         "query" => ["world", "all", "where", "select", "order-by", "limit"]
             .into_iter()
             .collect(),
@@ -315,7 +317,14 @@ pub(crate) fn known_fields(kind: &str) -> BTreeSet<&'static str> {
             .into_iter()
             .collect(),
         "facts" => [
-            "world", "assert", "supersede", "retract", "identity", "values", "evidence", "reason",
+            "world",
+            "assert",
+            "supersede",
+            "retract",
+            "identity",
+            "values",
+            "evidence",
+            "reason",
         ]
         .into_iter()
         .collect(),

@@ -11,15 +11,25 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use tokio::sync::Mutex;
 use valle_core::{
-    artifacts::{ArtifactResolver, VerifiedArtifact}, audit::{AuditEvent, AuditEventKind, AuditFailurePolicy, AuditSink, WorkerIdentity}, components::{
-        AbiVersion, ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId, HostCapability, WIT_CONTRACT_MEDIA_TYPE,
-    }, context::ExecutionContext, jobs::{InvocationLimits, Job, TypedObjectRef}, objects::{ContentDigest, ObjectRef, SignedObjectRef}, plans::{ComponentBinding, TramPlan}, runtime::{CompiledVactComponent, ComponentFailure, ComponentInput, ComponentOutput, VactRuntime}, transport::{Delivery, FailureDisposition, ResultPublisher, WorkSource},
+    artifacts::{ArtifactResolver, VerifiedArtifact},
+    audit::{AuditEvent, AuditEventKind, AuditFailurePolicy, AuditSink, WorkerIdentity},
+    components::{
+        AbiVersion, ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId,
+        HostCapability, WIT_CONTRACT_MEDIA_TYPE,
+    },
+    context::ExecutionContext,
+    jobs::{InvocationLimits, Job, TypedObjectRef},
+    objects::{ContentDigest, ObjectRef, SignedObjectRef},
+    plans::{ComponentBinding, TramPlan},
+    runtime::{
+        CompiledVactComponent, ComponentFailure, ComponentInput, ComponentOutput, VactRuntime,
+    },
+    transport::{Delivery, FailureDisposition, ResultPublisher, WorkSource},
 };
 use vworker::{PinnedPlanAuthorizer, Worker, WorkerConfig};
 
 use valle_core::releases::{
-    COMPONENT_DESCRIPTOR_PAYLOAD_KIND,
-    COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
+    COMPONENT_DESCRIPTOR_PAYLOAD_KIND, COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
 };
 
 struct NoWork;

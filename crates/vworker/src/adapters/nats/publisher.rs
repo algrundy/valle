@@ -2,7 +2,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload, path::Path};
-use valle_core::{jobs::Job, objects::{ContentDigest, ObjectRef}, runtime::ComponentOutput, transport::{PublishedOutput, ResultEnvelope, ResultPublisher}};
+use valle_core::{
+    jobs::Job,
+    objects::{ContentDigest, ObjectRef},
+    runtime::ComponentOutput,
+    transport::{PublishedOutput, ResultEnvelope, ResultPublisher},
+};
 
 use crate::adapters::nats::aux::{validate_exact_subject, validate_object_prefix};
 

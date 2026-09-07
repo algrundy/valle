@@ -21,10 +21,10 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, RecordBatch, StringArray, TimestampMillisecondArray, UInt16Array};
 use arrow_array::builder::BinaryBuilder;
+use arrow_array::{ArrayRef, RecordBatch, StringArray, TimestampMillisecondArray, UInt16Array};
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
-use object_store::{path::Path as ObjectPath, ObjectStore};
+use object_store::{ObjectStore, path::Path as ObjectPath};
 use parquet::arrow::async_writer::AsyncArrowWriter;
 
 use crate::capture::AssembledCapture;

@@ -443,11 +443,17 @@ fn lower_fact_mutation(
 
     if matches!(action, FactAction::Assert | FactAction::Supersede) {
         let values_object = opt_object(declaration, "values");
-        if values_object.as_ref().is_none_or(|object| object.is_empty()) {
+        if values_object
+            .as_ref()
+            .is_none_or(|object| object.is_empty())
+        {
             return err(
                 declaration,
                 source,
-                format!("`{}` requires a non-empty `values` object", action.keyword()),
+                format!(
+                    "`{}` requires a non-empty `values` object",
+                    action.keyword()
+                ),
             );
         }
     }
@@ -525,8 +531,7 @@ fn parse_predicate(
         return err(
             declaration,
             source,
-            "predicates require `component.field|operator|value` or `field|operator|value`"
-                .into(),
+            "predicates require `component.field|operator|value` or `field|operator|value`".into(),
         );
     }
     let (component, field) = component_field
@@ -599,10 +604,7 @@ fn req_text<'a>(
     let value = req(declaration, name, source)?;
     value.as_text().ok_or_else(|| {
         CompileError::new(
-            format!(
-                "`{name}` must be text, found {}",
-                value.kind_name()
-            ),
+            format!("`{name}` must be text, found {}", value.kind_name()),
             source,
             declaration.location.offset,
         )
@@ -613,13 +615,8 @@ fn opt_text<'a>(declaration: &'a ParsedDeclaration, name: &str) -> Option<&'a st
     opt(declaration, name).and_then(Value::as_text)
 }
 
-fn opt_object(
-    declaration: &ParsedDeclaration,
-    name: &str,
-) -> Option<BTreeMap<String, Value>> {
-    opt(declaration, name)
-        .and_then(Value::as_object)
-        .cloned()
+fn opt_object(declaration: &ParsedDeclaration, name: &str) -> Option<BTreeMap<String, Value>> {
+    opt(declaration, name).and_then(Value::as_object).cloned()
 }
 
 /// A field whose value must be an object (`bind`, `with`, `rules`,

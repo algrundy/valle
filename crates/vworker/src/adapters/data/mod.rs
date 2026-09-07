@@ -1,14 +1,16 @@
-pub mod chread;
 mod aux;
+pub mod chread;
 pub mod pgread;
-
 
 use std::{collections::BTreeSet, sync::Arc};
 
-
 use valle_core::{components::HostCapability, plans::TramPlan};
 
-use crate::adapters::data::{aux::{optional, required}, chread::ClickhouseReadClient, pgread::PostgresReadClient};
+use crate::adapters::data::{
+    aux::{optional, required},
+    chread::ClickhouseReadClient,
+    pgread::PostgresReadClient,
+};
 
 #[derive(Default)]
 pub struct DataClients {

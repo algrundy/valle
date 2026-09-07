@@ -4,7 +4,10 @@
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Debug, Parser)]
-#[command(name = "vnet", about = "Capture harvester: WARC assembly + Parquet batching")]
+#[command(
+    name = "vnet",
+    about = "Capture harvester: WARC assembly + Parquet batching"
+)]
 pub struct Startup {
     #[command(subcommand)]
     pub command: Command,

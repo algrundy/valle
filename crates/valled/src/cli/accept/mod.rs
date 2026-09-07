@@ -2,7 +2,6 @@
 mod aux;
 mod proto;
 
-
 use std::{sync::Arc, time::Duration};
 
 use object_store::{ObjectStore, ObjectStoreExt, aws::AmazonS3Builder, path::Path};
@@ -10,12 +9,16 @@ use serde::{Deserialize, Serialize};
 use valle_core::transport::{ResultEnvelope, WorkEnvelope};
 
 use crate::{
-    cli::accept::{aux::{await_result, await_runners_healthy, matching_dead_letter, verify_outputs}, proto::{AcceptanceReport, Check, JobIdentity}}, proto::aux::{boolean, optional, required}, service::ControlPlane,
+    cli::accept::{
+        aux::{await_result, await_runners_healthy, matching_dead_letter, verify_outputs},
+        proto::{AcceptanceReport, Check, JobIdentity},
+    },
+    proto::aux::{boolean, optional, required},
+    service::ControlPlane,
 };
 
 use super::{AcceptanceArgs, schedule};
 use crate::deploy::runtime::docker::{COMMANDS_STREAM, DEAD_LETTER_STREAM};
-
 
 pub async fn run(args: &AcceptanceArgs) -> anyhow::Result<()> {
     let work = schedule::load_work(&args.work_file)?;

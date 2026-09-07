@@ -1,6 +1,4 @@
-
 use sqlx::{PgPool, postgres::PgPoolOptions};
-
 
 pub struct PostgresReadClient {
     pub pool: PgPool,

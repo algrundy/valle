@@ -158,15 +158,17 @@ fn system_plane_example_world_binds_its_versioned_systems_and_facts() {
             "index-10k",
         ]
     );
-    assert!(world.systems.iter().all(|binding| binding.version == "1.0.0"));
+    assert!(
+        world
+            .systems
+            .iter()
+            .all(|binding| binding.version == "1.0.0")
+    );
 }
 
 #[test]
 fn world_rejects_a_system_binding_at_the_wrong_version() {
-    let source = SYSTEM_PLANE.replace(
-        "fetch-10k-filings@1.0.0,",
-        "fetch-10k-filings@9.9.9,",
-    );
+    let source = SYSTEM_PLANE.replace("fetch-10k-filings@1.0.0,", "fetch-10k-filings@9.9.9,");
     assert!(compile(&source, CompileOptions::system(LanguageProfile::Valle)).is_err());
 }
 
@@ -250,7 +252,10 @@ fn client_plane_example_supersedes_a_fact_with_evidence() {
     );
 
     let mut identity = BTreeMap::new();
-    identity.insert("company-cik".to_string(), ConfigValue::Text("0000320193".into()));
+    identity.insert(
+        "company-cik".to_string(),
+        ConfigValue::Text("0000320193".into()),
+    );
     identity.insert("fiscal-year".to_string(), ConfigValue::Int(2025));
     assert_eq!(mutation.identity, identity);
 
@@ -271,10 +276,7 @@ fn client_plane_example_supersedes_a_fact_with_evidence() {
 
 #[test]
 fn fact_mutation_requires_evidence() {
-    let source = CLIENT_PLANE.replace(
-        "evidence: user:document/83af...\n",
-        "",
-    );
+    let source = CLIENT_PLANE.replace("evidence: user:document/83af...\n", "");
     assert!(compile(&source, CompileOptions::client(LanguageProfile::Valle)).is_err());
 }
 

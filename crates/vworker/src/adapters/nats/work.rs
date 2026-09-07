@@ -1,4 +1,7 @@
-use std::{collections::HashMap, sync::atomic::{AtomicU64, Ordering}};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -162,4 +165,4 @@ impl WorkSource for NatsWorkSource {
         }
         Ok(())
     }
- }
+}

@@ -30,7 +30,10 @@ impl TrustedSigningKeys {
             let bytes = STANDARD
                 .decode(entry.public_key_base64.trim())
                 .map_err(|error| {
-                    anyhow::anyhow!("signing key `{}` is not valid base64: {error}", entry.key_id)
+                    anyhow::anyhow!(
+                        "signing key `{}` is not valid base64: {error}",
+                        entry.key_id
+                    )
                 })?;
             let bytes: [u8; 32] = bytes.try_into().map_err(|bytes: Vec<u8>| {
                 anyhow::anyhow!(
@@ -40,7 +43,10 @@ impl TrustedSigningKeys {
                 )
             })?;
             let verifying_key = VerifyingKey::from_bytes(&bytes).map_err(|error| {
-                anyhow::anyhow!("signing key `{}` is not a valid Ed25519 point: {error}", entry.key_id)
+                anyhow::anyhow!(
+                    "signing key `{}` is not a valid Ed25519 point: {error}",
+                    entry.key_id
+                )
             })?;
             anyhow::ensure!(
                 keys.insert(entry.key_id.clone(), verifying_key).is_none(),

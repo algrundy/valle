@@ -14,7 +14,6 @@ use crate::{
 use super::{AcceptanceArgs, schedule};
 use crate::deploy::runtime::docker::{COMMANDS_STREAM, DEAD_LETTER_STREAM};
 
-
 pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
