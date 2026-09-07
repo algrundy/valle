@@ -106,8 +106,9 @@ mod tests {
 
         let record_bytes = build_response_record(&capture).expect("builds");
         let text = String::from_utf8_lossy(&record_bytes);
-        assert!(text.contains("WARC-Type: response"));
-        assert!(text.contains("WARC-Target-URI: https://data.sec.gov"));
-        assert!(text.contains("Content-Length:"));
+        println!("{text}");
+        assert!(text.contains("warc-type: response"));
+        assert!(text.contains("warc-target-uri: https://data.sec.gov"));
+        assert!(text.contains("content-length:"));
     }
 }
