@@ -14,6 +14,8 @@ mod aux;
 mod lower;
 mod manifest;
 mod proto;
+
+#[cfg(test)]
 mod tests;
 mod validation;
 

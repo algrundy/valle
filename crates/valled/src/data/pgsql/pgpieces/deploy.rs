@@ -4,9 +4,7 @@ use uuid::Uuid;
 use crate::{
     data::pgsql::queries::{
         insert::{INSERT_DEPLOYMENT_WORKER, INSERT_SYSTEM_DEPLOYMENT},
-        update::{
-            DELETE_DEPLOYMENT_RUNTIME_INSTANCES, STOP_DEPLOYMENT_WORKERS, STOP_WORLD_DEPLOYMENTS,
-        },
+        update::SUPERSEDE_WORLD_DEPLOYMENTS,
     },
     proto::{deploy::DeploymentPlan, domain::ValangSubmission, error::ControlPlaneError},
 };
@@ -34,20 +32,14 @@ pub async fn insert_world_deployment(
     // authoritative deployment per world so periodic reconciliation cannot
     // make two historical deployments repeatedly replace each other's
     // containers.
-    let superseded = sqlx::query_scalar::<_, Uuid>(STOP_WORLD_DEPLOYMENTS)
+    // Record stop intent for the previous deployment, but keep its worker and
+    // runtime rows until the reconciler has removed the runtime resources.
+    // Changing desired_state inside this transaction also frees the partial
+    // unique index before the replacement is inserted.
+    sqlx::query(SUPERSEDE_WORLD_DEPLOYMENTS)
         .bind(&deployment.world_id)
-        .fetch_all(&mut **transaction)
+        .execute(&mut **transaction)
         .await?;
-    for deployment_id in superseded {
-        sqlx::query(STOP_DEPLOYMENT_WORKERS)
-            .bind(deployment_id)
-            .execute(&mut **transaction)
-            .await?;
-        sqlx::query(DELETE_DEPLOYMENT_RUNTIME_INSTANCES)
-            .bind(deployment_id)
-            .execute(&mut **transaction)
-            .await?;
-    }
 
     sqlx::query(INSERT_SYSTEM_DEPLOYMENT)
         .bind(deployment.deployment_id)

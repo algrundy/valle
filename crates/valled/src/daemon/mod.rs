@@ -114,6 +114,7 @@ impl VDaemon {
                 healthy_instances: 0,
                 pending_instances: 0,
                 failed_instances: 0,
+                orphaned_instances_removed: Vec::new(),
                 deployments: Vec::new(),
             });
         };

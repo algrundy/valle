@@ -34,9 +34,9 @@ ON CONFLICT DO NOTHING
 
 pub const INSERT_SYSTEM_DEPLOYMENT: &str = r#"
 INSERT INTO system_deployments
-    (id, manifest_digest, system_id, tenant_id, deployment_plan, target_cohort, status)
+    (id, manifest_digest, system_id, tenant_id, deployment_plan, target_cohort, desired_state, status)
 -- valled emits an intent; only an external runtime agent may make it active.
-VALUES ($1, $2, $3, $4, $5, 'default', 'planned')
+VALUES ($1, $2, $3, $4, $5, 'default', 'running', 'planned')
 "#;
 
 pub const INSERT_DEPLOYMENT_WORKER: &str = r#"

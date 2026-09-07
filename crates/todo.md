@@ -1,5 +1,5 @@
 For this current composer work, finish these in order:
-1. Replace is_blank() with the recursive implementation.
+<!-- 1. Replace is_blank() with the recursive implementation.
 2. Add focused tests for:
    - missing kind
    - protobuf null
@@ -14,9 +14,8 @@ For this current composer work, finish these in order:
 5. Add a separate test proving the same composition without forms is not deployable and produces missing_setting.
 6. Run all vapi tests.
 7. Run the whole workspace test suite and ensure this work didn’t change unrelated behavior.
-After that, the demo path should be tackled in this order:
-1. Complete undeploy/reconcile beyond PostgreSQL.
-2. Add the service lane to vworker.
+<!-- 1. Complete undeploy/reconcile beyond PostgreSQL. -->
+1. Add the service lane to vworker.
 3. Stabilize the Vux composition contract.
 4. Have Vux resolve and lower a composition into canonical Valang.
 5. Persist that Valang as an immutable, versioned world.

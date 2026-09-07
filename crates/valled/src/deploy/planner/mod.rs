@@ -22,6 +22,7 @@ pub fn compile(
     let mut deployments = Vec::with_capacity(manifest.worlds.len());
 
     for world in &manifest.worlds {
+        let deployment_id = Uuid::now_v7();
         let mut runners = Vec::<(TramPlan, u32, u32)>::new();
         for declared in &world.systems {
             let system = manifest
@@ -34,7 +35,7 @@ pub fn compile(
                 "system `{}` version does not match its world binding",
                 system.id
             );
-            let candidate = runner(world, system)?;
+            let candidate = runner(world, system, deployment_id)?;
             let minimum_replicas = configured_number(system, "minimum_replicas", 1)?;
             let maximum_replicas = configured_number(system, "maximum_replicas", minimum_replicas)?;
             anyhow::ensure!(
@@ -76,7 +77,7 @@ pub fn compile(
             .collect::<Result<_, _>>()?;
         deployments.push(DeploymentPlan {
             schema_version: 3,
-            deployment_id: Uuid::now_v7(),
+            deployment_id,
             // Compatibility field: in v3 this carries the world id.
             world_id: world.id.clone(),
             manifest_digest: manifest_digest.into(),

@@ -121,10 +121,50 @@ pub const SET_DEPLOYMENT_RUNTIME_STATUS: &str =
 pub const DELETE_RUNTIME_INSTANCES: &str =
     "DELETE FROM runtime_instances WHERE deployment_id = $1 AND worker_id = $2";
 
-pub const STOP_WORLD_DEPLOYMENTS: &str = "UPDATE system_deployments SET status = 'stopped' WHERE system_id = $1 AND status != 'stopped' RETURNING id";
+pub const SUPERSEDE_WORLD_DEPLOYMENTS: &str = r#"
+UPDATE system_deployments
+SET desired_state = 'stopped',
+    status = 'stopping',
+    stop_requested_at = now(),
+    runtime_error = NULL
+WHERE system_id = $1 AND desired_state = 'running'
+RETURNING id
+"#;
 
-pub const STOP_DEPLOYMENT: &str =
-    "UPDATE system_deployments SET status = 'stopped' WHERE id = $1 RETURNING id, system_id";
+pub const REQUEST_UNDEPLOY_WORLD: &str = r#"
+UPDATE system_deployments
+SET desired_state = 'stopped',
+    status = 'stopping',
+    stop_requested_at = now(),
+    runtime_error = NULL
+WHERE system_id = $1 AND desired_state = 'running'
+RETURNING id
+"#;
+
+pub const REQUEST_UNDEPLOY_DEPLOYMENT: &str = r#"
+UPDATE system_deployments
+SET desired_state = 'stopped',
+    status = 'stopping',
+    stop_requested_at = now(),
+    runtime_error = NULL
+WHERE id = $1 AND desired_state = 'running'
+RETURNING id, system_id
+"#;
+
+pub const FINISH_UNDEPLOY_DEPLOYMENT: &str = r#"
+UPDATE system_deployments
+SET status = 'stopped',
+    stopped_at = now(),
+    runtime_error = NULL
+WHERE id = $1 AND desired_state = 'stopped' AND status = 'stopping'
+"#;
+
+pub const RECORD_UNDEPLOY_FAILURE: &str = r#"
+UPDATE system_deployments
+SET status = 'stopping',
+    runtime_error = $2
+WHERE id = $1 AND desired_state = 'stopped' AND status = 'stopping'
+"#;
 
 pub const STOP_DEPLOYMENT_WORKERS: &str =
     "UPDATE deployment_workers SET status = 'stopped' WHERE deployment_id = $1";

@@ -30,7 +30,7 @@ use crate::{
         names::resource_name,
         runtime::{
             ExpectedInstance, InstanceProbe, RunnerHealth, RunnerInstance, RunnerOutcome,
-            RuntimeActuator,
+            RuntimeActuator, RuntimeCleanup,
         },
     },
     proto::{
@@ -48,10 +48,10 @@ const LABEL_RUNNER: &str = "valle.dev/runner-id";
 const LABEL_REPLICA: &str = "valle.dev/replica";
 const LABEL_PLAN_DIGEST: &str = "valle.dev/plan-digest";
 const MANAGED_BY: &str = "valled";
-pub(crate) const RUNS_STREAM: &str = "VALLE_RUNS";
-pub(crate) const COMMANDS_STREAM: &str = "VALLE_COMMANDS";
-pub(crate) const DEAD_LETTER_STREAM: &str = "VALLE_RUN_DLQ";
-pub(crate) const AUDIT_STREAM: &str = "VALLE_AUDIT_V3";
+pub const RUNS_STREAM: &str = "VALLE_RUNS";
+pub const COMMANDS_STREAM: &str = "VALLE_COMMANDS";
+pub const DEAD_LETTER_STREAM: &str = "VALLE_RUN_DLQ";
+pub const AUDIT_STREAM: &str = "VALLE_AUDIT_V3";
 
 #[derive(Debug, Clone)]
 pub struct DockerRuntimeConfig {
@@ -131,7 +131,7 @@ impl DockerRuntimeConfig {
             docker_binary: optional("VALLE_DOCKER_BINARY", "docker"),
             network: optional("VALLE_DOCKER_NETWORK", "valle_default"),
             container_nats_url: String::new(),
-            control_nats_url: String::new(),
+            control_nats_url: optional("NATS_URL", "nats://127.0.0.1:4222"),
             container_minio_endpoint: String::new(),
             minio_region: String::new(),
             minio_access_key: String::new(),
@@ -188,6 +188,20 @@ impl DockerActuator {
             config,
             jetstream: Some(jetstream),
         }
+    }
+
+    /// Connects an actuator for control operations, optionally connecting to NATS
+    /// JetStream if reachable for consumer cleanup.
+    pub async fn control_connect() -> anyhow::Result<Self> {
+        let config = DockerRuntimeConfig::control_from_environment();
+        let jetstream = match async_nats::connect(&config.control_nats_url).await {
+            Ok(client) => Some(async_nats::jetstream::new(client)),
+            Err(error) => {
+                tracing::debug!("NATS not available for control actuator: {error}");
+                None
+            }
+        };
+        Ok(Self { config, jetstream })
     }
 
     /// Creates an actuator configured for control/inspection operations without
@@ -621,11 +635,12 @@ impl DockerActuator {
     async fn remove(&self, names: &[String]) -> anyhow::Result<()> {
         for name in names {
             let output = self.docker(&["rm", "--force", name]).await?;
-            anyhow::ensure!(
-                output.success,
-                "could not remove managed container `{name}`: {}",
-                output.stderr
-            );
+            if !output.success && !output.stderr.contains("No such container") {
+                anyhow::bail!(
+                    "could not remove managed container `{name}`: {}",
+                    output.stderr
+                );
+            }
         }
         Ok(())
     }
@@ -657,6 +672,42 @@ impl DockerActuator {
             .map(str::to_owned)
             .collect::<Vec<_>>();
         self.remove(&containers).await
+    }
+
+    pub async fn remove_deployment_containers(
+        &self,
+        deployment_id: Uuid,
+    ) -> anyhow::Result<Vec<String>> {
+        let managed_filter = format!("label={LABEL_MANAGED_BY}={MANAGED_BY}");
+        let deployment_filter = format!("label={LABEL_DEPLOYMENT}={deployment_id}");
+        let output = self
+            .docker(&[
+                "ps",
+                "--all",
+                "--format",
+                "{{.Names}}",
+                "--filter",
+                &managed_filter,
+                "--filter",
+                &deployment_filter,
+            ])
+            .await?;
+        anyhow::ensure!(
+            output.success,
+            "could not list containers for deployment {deployment_id}: {}",
+            output.stderr
+        );
+        let names = output
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        if !names.is_empty() {
+            self.remove(&names).await?;
+        }
+        Ok(names)
     }
 }
 
@@ -748,33 +799,63 @@ impl RuntimeActuator for DockerActuator {
         Ok(outcomes)
     }
 
-    async fn stop(&self, deployment_id: Uuid) -> anyhow::Result<()> {
-        let managed_filter = format!("label={LABEL_MANAGED_BY}={MANAGED_BY}");
-        let deployment_filter = format!("label={LABEL_DEPLOYMENT}={deployment_id}");
-        let output = self
-            .docker(&[
-                "ps",
-                "--all",
-                "--quiet",
-                "--filter",
-                &managed_filter,
-                "--filter",
-                &deployment_filter,
-            ])
+    async fn cleanup(&self, deployment: &DeploymentPlan) -> anyhow::Result<RuntimeCleanup> {
+        let instances_removed = self
+            .remove_deployment_containers(deployment.deployment_id)
             .await?;
-        anyhow::ensure!(
-            output.success,
-            "could not list containers for deployment {deployment_id}: {}",
-            output.stderr
-        );
-        let names = output
-            .stdout
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        self.remove(&names).await
+
+        let mut consumers_removed = Vec::new();
+        if let Some(jetstream) = &self.jetstream {
+            let stream = match jetstream.get_stream(RUNS_STREAM).await {
+                Ok(stream) => Some(stream),
+                Err(error) if stream_does_not_exist(&error) => None,
+                Err(error) => {
+                    anyhow::bail!(
+                        "could not inspect stream `{RUNS_STREAM}` during cleanup: {error}"
+                    )
+                }
+            };
+            if let Some(stream) = stream {
+                for runner in &deployment.runners {
+                    let InputTransport::Nats { consumer, .. } = &runner.plan.transport.input else {
+                        continue;
+                    };
+                    match stream.delete_consumer(consumer).await {
+                        Ok(_) => consumers_removed.push(consumer.clone()),
+                        Err(error) if consumer_does_not_exist(&error) => {
+                            tracing::debug!(
+                                "consumer `{consumer}` was already deleted or not found"
+                            );
+                        }
+                        Err(error) => {
+                            anyhow::bail!("could not delete consumer `{consumer}`: {error}")
+                        }
+                    }
+                }
+            }
+        } else {
+            let has_nats = deployment
+                .runners
+                .iter()
+                .any(|r| matches!(&r.plan.transport.input, InputTransport::Nats { .. }));
+            if has_nats {
+                anyhow::bail!(
+                    "cannot clean up NATS consumers for deployment {}: NATS JetStream is not connected on this actuator",
+                    deployment.deployment_id
+                );
+            }
+        }
+
+        Ok(RuntimeCleanup {
+            instances_removed,
+            consumers_removed,
+        })
+    }
+
+    async fn stop(&self, deployment_id: Uuid) -> anyhow::Result<()> {
+        self.remove_deployment_containers(deployment_id)
+            .await
+            .map(|_| ())
     }
 
     async fn stop_world(&self, world_id: &str) -> anyhow::Result<()> {
@@ -824,9 +905,80 @@ impl RuntimeActuator for DockerActuator {
         Ok(unexpected)
     }
 
+    async fn sweep_orphans(
+        &self,
+        active_deployments: &std::collections::HashSet<Uuid>,
+    ) -> anyhow::Result<Vec<String>> {
+        let managed_filter = format!("label={LABEL_MANAGED_BY}={MANAGED_BY}");
+        let output = self
+            .docker(&[
+                "ps",
+                "--all",
+                "--format",
+                "{{.Names}}\t{{.Label \"valle.dev/deployment-id\"}}",
+                "--filter",
+                &managed_filter,
+            ])
+            .await?;
+        anyhow::ensure!(
+            output.success,
+            "could not inventory managed containers for orphan sweep: {}",
+            output.stderr
+        );
+
+        let mut orphans = Vec::new();
+        for line in output
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+        {
+            let mut parts = line.split('\t');
+            let name = parts.next().unwrap_or("").trim();
+            let dep_str = parts.next().unwrap_or("").trim();
+            if name.is_empty() {
+                continue;
+            }
+            let is_orphan = match Uuid::parse_str(dep_str) {
+                Ok(dep_id) => !active_deployments.contains(&dep_id),
+                Err(_) => true,
+            };
+            if is_orphan {
+                orphans.push(name.to_owned());
+            }
+        }
+
+        if !orphans.is_empty() {
+            self.remove(&orphans).await?;
+        }
+        Ok(orphans)
+    }
+
     fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String {
         container_name(world_id, runner_id, replica)
     }
+}
+
+fn stream_does_not_exist(error: &async_nats::jetstream::context::GetStreamError) -> bool {
+    use async_nats::jetstream::{ErrorCode, context::GetStreamErrorKind};
+
+    matches!(
+        error.kind(),
+        GetStreamErrorKind::JetStream(error)
+            if error.code() == 404 || error.error_code() == ErrorCode::STREAM_NOT_FOUND
+    )
+}
+
+fn consumer_does_not_exist(error: &async_nats::jetstream::stream::ConsumerError) -> bool {
+    use async_nats::jetstream::{ErrorCode, stream::ConsumerErrorKind};
+
+    matches!(
+        error.kind(),
+        ConsumerErrorKind::JetStream(error)
+            if error.code() == 404
+                || error.error_code() == ErrorCode::CONSUMER_NOT_FOUND
+                || error.error_code() == ErrorCode::CONSUMER_DOES_NOT_EXIST
+    )
 }
 
 struct DockerOutput {

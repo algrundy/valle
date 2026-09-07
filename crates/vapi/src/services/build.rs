@@ -297,17 +297,17 @@ world demo {
     fn a_system_named_like_a_resource_yields_both_nodes() {
         let graph = assemble_source(
             r#"
-system widget {
- version: 1.0.0
- uses: virgil:w@1.0.0
- reads: [widget]
- writes: [out]
-}
-world demo {
- version: 1.0.0
- systems: [widget@1.0.0]
-}
-"#,
+                system widget {
+                version: 1.0.0
+                uses: virgil:w@1.0.0
+                reads: [widget]
+                writes: [out]
+                }
+                world demo {
+                version: 1.0.0
+                systems: [widget@1.0.0]
+                }
+                "#,
             "demo",
         );
 

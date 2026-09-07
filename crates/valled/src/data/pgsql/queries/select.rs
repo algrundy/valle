@@ -41,9 +41,9 @@ ORDER BY deployment_id, worker_id
 "#;
 
 pub const SELECT_ACTIVE_DEPLOYMENTS: &str = r#"
-SELECT id, system_id, status, deployment_plan, created_at
+SELECT id, system_id, desired_state, status, deployment_plan, runtime_error, created_at
 FROM system_deployments
-WHERE status != 'stopped'
+WHERE (status != 'stopped' OR desired_state != 'stopped')
   AND ($1::text IS NULL OR system_id = $1)
   AND ($2::uuid IS NULL OR id = $2)
 ORDER BY created_at, id
@@ -56,7 +56,23 @@ WHERE deployment_id = $1
 ORDER BY worker_id
 "#;
 
-pub const COUNT_ACTIVE_DEPLOYMENTS_FOR_WORLD: &str = r#"
+pub const COUNT_RUNNING_DEPLOYMENTS_FOR_WORLD: &str = r#"
 SELECT COUNT(*) FROM system_deployments
-WHERE system_id = $1 AND status != 'stopped'
+WHERE system_id = $1 AND desired_state = 'running'
+"#;
+
+pub const COUNT_UNFINISHED_DEPLOYMENTS_FOR_WORLD: &str = r#"
+SELECT COUNT(*) FROM system_deployments
+WHERE system_id = $1 AND (desired_state != 'stopped' OR status != 'stopped')
+"#;
+
+pub const SELECT_RUNNING_DEPLOYMENT_IDS: &str = r#"
+SELECT id FROM system_deployments
+WHERE desired_state = 'running'
+"#;
+
+pub const SELECT_DEPLOYMENT_STATE: &str = r#"
+SELECT id, system_id, desired_state, status, runtime_error
+FROM system_deployments
+WHERE id = $1
 "#;

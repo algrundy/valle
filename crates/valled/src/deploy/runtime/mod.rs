@@ -15,10 +15,17 @@
 pub mod docker;
 
 use async_trait::async_trait;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::proto::deploy::DeploymentPlan;
+
+/// Summary of resources removed during deployment cleanup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeCleanup {
+    pub instances_removed: Vec<String>,
+    pub consumers_removed: Vec<String>,
+}
 
 /// What probing one running instance returned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -123,7 +130,11 @@ pub trait RuntimeActuator: Send + Sync {
     /// others. An `Err` here means the actuation could not be attempted at all.
     async fn apply(&self, deployment: &DeploymentPlan) -> anyhow::Result<Vec<RunnerOutcome>>;
 
-    /// Remove everything this actuator created for one deployment.
+    /// Clean up deployment-owned runtime resources (containers and NATS consumers)
+    /// described by this plan.
+    async fn cleanup(&self, deployment: &DeploymentPlan) -> anyhow::Result<RuntimeCleanup>;
+
+    /// Remove everything this actuator created for one deployment (fallback for legacy rows).
     async fn stop(&self, deployment_id: Uuid) -> anyhow::Result<()>;
 
     /// Remove everything this actuator created for one world.
@@ -141,20 +152,27 @@ pub trait RuntimeActuator: Send + Sync {
         expected_names: &[String],
     ) -> anyhow::Result<Vec<String>>;
 
+    /// Find and remove all managed instances whose deployment ID is not among
+    /// `active_deployments` (the set of deployments desiring `running`).
+    async fn sweep_orphans(
+        &self,
+        active_deployments: &std::collections::HashSet<Uuid>,
+    ) -> anyhow::Result<Vec<String>>;
+
     /// Deterministic name for one runner instance in this runtime.
     fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String;
 }
 
 /// Creates an actuator configured for control/inspection operations (stopping
-/// worlds, probing containers) without requiring worker runtime launch secrets
-/// like MinIO signing keys.
-pub fn control_actuator() -> anyhow::Result<std::sync::Arc<dyn RuntimeActuator>> {
+/// worlds, probing containers, cleaning up deployment resources) without requiring
+/// worker runtime launch secrets like MinIO signing keys.
+pub async fn control_actuator() -> anyhow::Result<std::sync::Arc<dyn RuntimeActuator>> {
     match std::env::var("VALLE_RUNTIME")
         .unwrap_or_else(|_| "docker".into())
         .as_str()
     {
         "docker" => Ok(std::sync::Arc::new(
-            docker::DockerActuator::control_from_environment(),
+            docker::DockerActuator::control_connect().await?,
         )),
         "plan-only" | "none" => Ok(std::sync::Arc::new(PlanOnlyActuator)),
         value => anyhow::bail!("unknown VALLE_RUNTIME `{value}`; expected `docker` or `plan-only`"),
@@ -205,6 +223,10 @@ impl RuntimeActuator for PlanOnlyActuator {
             .collect())
     }
 
+    async fn cleanup(&self, _deployment: &DeploymentPlan) -> anyhow::Result<RuntimeCleanup> {
+        Ok(RuntimeCleanup::default())
+    }
+
     async fn stop(&self, _deployment_id: Uuid) -> anyhow::Result<()> {
         Ok(())
     }
@@ -228,6 +250,13 @@ impl RuntimeActuator for PlanOnlyActuator {
         &self,
         _deployment_id: Uuid,
         _expected_names: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    async fn sweep_orphans(
+        &self,
+        _active_deployments: &std::collections::HashSet<Uuid>,
     ) -> anyhow::Result<Vec<String>> {
         Ok(Vec::new())
     }

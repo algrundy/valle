@@ -141,18 +141,22 @@ fn undeploy_report_serializes_cleanly() {
         world_id: Some("demo".into()),
         deployment_id: None,
         status: "stopped".into(),
-        deployments_stopped: 1,
-        instances_removed: 2,
+        requested: true,
+        completed: true,
+        instances_removed: vec!["valle-demo-extract-0".into()],
+        consumers_removed: vec!["vworker-demo-extract".into()],
+        error: None,
     };
     let value = serde_json::to_value(&report).unwrap();
     assert_eq!(
         value,
         serde_json::json!({
             "world_id": "demo",
-            "deployment_id": null,
             "status": "stopped",
-            "deployments_stopped": 1,
-            "instances_removed": 2
+            "requested": true,
+            "completed": true,
+            "instances_removed": ["valle-demo-extract-0"],
+            "consumers_removed": ["vworker-demo-extract"]
         })
     );
 }
@@ -165,10 +169,14 @@ fn reconcile_report_serializes_cleanly() {
         healthy_instances: 0,
         pending_instances: 0,
         failed_instances: 1,
+        orphaned_instances_removed: Vec::new(),
         deployments: vec![ReconciledDeployment {
             deployment_id: dep_id,
             world_id: "demo".into(),
+            desired_state: "running".into(),
             status: "failed".into(),
+            cleanup: None,
+            last_error: None,
             runners: vec![ReconciledRunner {
                 runner_id: "csv".into(),
                 status: "failed".into(),
@@ -189,6 +197,7 @@ fn reconcile_report_serializes_cleanly() {
             "deployments": [{
                 "deployment_id": "00000000-0000-0000-0000-000000000001",
                 "world_id": "demo",
+                "desired_state": "running",
                 "status": "failed",
                 "runners": [{
                     "runner_id": "csv",
@@ -206,8 +215,13 @@ fn reconcile_report_serializes_cleanly() {
 // Database-backed reconciliation & undeploy tests
 // ---------------------------------------------------------------------
 
+#[derive(Default)]
 struct MockActuator {
     healthy: AtomicBool,
+    fail_cleanup: AtomicBool,
+    cleaned_up: std::sync::Arc<std::sync::Mutex<Vec<Uuid>>>,
+    pruned: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    orphans_removed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 #[async_trait::async_trait]
@@ -220,11 +234,68 @@ impl RuntimeActuator for MockActuator {
         Ok(())
     }
 
-    async fn apply(&self, _deployment: &DeploymentPlan) -> anyhow::Result<Vec<RunnerOutcome>> {
-        Ok(Vec::new())
+    async fn apply(&self, deployment: &DeploymentPlan) -> anyhow::Result<Vec<RunnerOutcome>> {
+        Ok(deployment
+            .runners
+            .iter()
+            .map(|r| RunnerOutcome {
+                runner_id: r.plan.tram_id.clone(),
+                health: if self.healthy.load(Ordering::SeqCst) {
+                    crate::deploy::runtime::RunnerHealth::Healthy
+                } else {
+                    crate::deploy::runtime::RunnerHealth::failed("mock apply failed")
+                },
+                instances: (0..r.desired_replicas)
+                    .map(|replica| crate::deploy::runtime::RunnerInstance {
+                        replica,
+                        instance_id: format!("mock-id-{}-{replica}", r.plan.tram_id),
+                        instance_name: self.instance_name(
+                            &deployment.world_id,
+                            &r.plan.tram_id,
+                            replica,
+                        ),
+                    })
+                    .collect(),
+            })
+            .collect())
     }
 
-    async fn stop(&self, _deployment_id: Uuid) -> anyhow::Result<()> {
+    async fn cleanup(
+        &self,
+        deployment: &DeploymentPlan,
+    ) -> anyhow::Result<crate::deploy::runtime::RuntimeCleanup> {
+        if self.fail_cleanup.load(Ordering::SeqCst) {
+            anyhow::bail!("mock cleanup failed intentionally");
+        }
+        self.cleaned_up
+            .lock()
+            .unwrap()
+            .push(deployment.deployment_id);
+        let instances = deployment
+            .runners
+            .iter()
+            .flat_map(|r| {
+                (0..r.desired_replicas).map(|replica| {
+                    self.instance_name(&deployment.world_id, &r.plan.tram_id, replica)
+                })
+            })
+            .collect::<Vec<_>>();
+        let consumers = deployment
+            .runners
+            .iter()
+            .filter_map(|r| match &r.plan.transport.input {
+                valle_core::plans::InputTransport::Nats { consumer, .. } => Some(consumer.clone()),
+                _ => None,
+            })
+            .collect();
+        Ok(crate::deploy::runtime::RuntimeCleanup {
+            instances_removed: instances,
+            consumers_removed: consumers,
+        })
+    }
+
+    async fn stop(&self, deployment_id: Uuid) -> anyhow::Result<()> {
+        self.cleaned_up.lock().unwrap().push(deployment_id);
         Ok(())
     }
 
@@ -253,7 +324,16 @@ impl RuntimeActuator for MockActuator {
         _deployment_id: Uuid,
         _expected_names: &[String],
     ) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
+        let pruned = self.pruned.lock().unwrap().clone();
+        Ok(pruned)
+    }
+
+    async fn sweep_orphans(
+        &self,
+        _active_deployments: &std::collections::HashSet<Uuid>,
+    ) -> anyhow::Result<Vec<String>> {
+        let removed = self.orphans_removed.lock().unwrap().clone();
+        Ok(removed)
     }
 
     fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String {
@@ -293,8 +373,8 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
     .unwrap();
 
     sqlx::query(
-        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, status) \
-         VALUES ($1, $2, $3, 'system', 'default', 'healthy')",
+        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status) \
+         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy')",
     )
     .bind(deployment_id)
     .bind(&digest)
@@ -329,6 +409,7 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
     // 2. Now simulate container deleted: mock actuator reports Failed
     let mock = MockActuator {
         healthy: AtomicBool::new(false),
+        ..Default::default()
     };
 
     let report = repository
@@ -403,11 +484,15 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
     .unwrap();
     assert_eq!(instance_count, 1);
 
-    // 4. Test undeploy_world
-    let undeploy_report = repository.undeploy_world(&world_id).await.unwrap();
-    assert_eq!(undeploy_report.status, "stopped");
-    assert_eq!(undeploy_report.deployments_stopped, 1);
-    assert_eq!(undeploy_report.instances_removed, 1);
+    // 4. Request undeploy and let reconciliation perform runtime cleanup
+    let undeploy_request = repository.request_undeploy_world(&world_id).await.unwrap();
+    assert_eq!(undeploy_request.status, "stopping");
+    let undeploy_report = repository
+        .reconcile_runtime(&mock, Some(&world_id), Some(deployment_id))
+        .await
+        .unwrap();
+    assert_eq!(undeploy_report.deployments[0].status, "stopped");
+    assert_eq!(mock.cleaned_up.lock().unwrap().as_slice(), &[deployment_id]);
 
     let dep_status: String =
         sqlx::query_scalar("SELECT status FROM system_deployments WHERE id = $1")
@@ -443,4 +528,270 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
         .await
         .unwrap();
     assert_eq!(after_undeploy.reconciled_deployments, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
+async fn undeploy_phased_lifecycle_and_failure_retry() {
+    let url = std::env::var("VALLED_TEST_DATABASE_URL")
+        .expect("VALLED_TEST_DATABASE_URL must be set for database tests");
+    let repository = crate::cli::connect(&url).await.unwrap();
+
+    let world_id = format!("test-phased-{}", Uuid::now_v7());
+    let deployment_id = Uuid::now_v7();
+    let digest = format!("digest-{}", Uuid::now_v7());
+
+    // Insert deployment
+    sqlx::query(
+        "INSERT INTO system_manifests (digest, source_digest, source_size, manifest_size, manifest) \
+         VALUES ($1, 'src', 10, 10, '{}')",
+    )
+    .bind(&digest)
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO system_manifest_systems (manifest_digest, system_id, ordinal) VALUES ($1, $2, 0)",
+    )
+    .bind(&digest)
+    .bind(&world_id)
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status) \
+         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy')",
+    )
+    .bind(deployment_id)
+    .bind(&digest)
+    .bind(&world_id)
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO deployment_workers (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, maximum_replicas, desired_replicas, status) \
+         VALUES ($1, $2, 'w1', 'runner', 1, 1, 1, 'healthy')",
+    )
+    .bind(deployment_id)
+    .bind(&digest)
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO runtime_instances (deployment_id, worker_id, replica, runtime_kind, instance_id, instance_name) \
+         VALUES ($1, 'w1', 0, 'mock', 'i1', 'valle-inst-0')",
+    )
+    .bind(deployment_id)
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    // 1. Request undeploy records desired_state = stopped, status = stopping before cleanup begins
+    let req = repository
+        .request_undeploy_deployment(deployment_id)
+        .await
+        .unwrap();
+    assert_eq!(req.status, "stopping");
+
+    let (desired_state, status): (String, String) =
+        sqlx::query_as("SELECT desired_state, status FROM system_deployments WHERE id = $1")
+            .bind(deployment_id)
+            .fetch_one(repository.pool())
+            .await
+            .unwrap();
+    assert_eq!(desired_state, "stopped");
+    assert_eq!(status, "stopping");
+
+    // Runtime instances remain while cleanup is incomplete
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM runtime_instances WHERE deployment_id = $1")
+            .bind(deployment_id)
+            .fetch_one(repository.pool())
+            .await
+            .unwrap();
+    assert_eq!(count, 1);
+
+    // 2. Failed cleanup leaves status = stopping and records error
+    let mock = MockActuator {
+        fail_cleanup: AtomicBool::new(true),
+        ..Default::default()
+    };
+    let report = repository
+        .reconcile_runtime(&mock, Some(&world_id), Some(deployment_id))
+        .await
+        .unwrap();
+    assert_eq!(report.deployments[0].status, "stopping");
+    assert!(
+        report.deployments[0]
+            .last_error
+            .as_ref()
+            .unwrap()
+            .contains("mock cleanup failed")
+    );
+
+    let (status, runtime_error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, runtime_error FROM system_deployments WHERE id = $1")
+            .bind(deployment_id)
+            .fetch_one(repository.pool())
+            .await
+            .unwrap();
+    assert_eq!(status, "stopping");
+    assert!(runtime_error.unwrap().contains("mock cleanup failed"));
+
+    // 3. Later reconciliation retries and succeeds
+    mock.fail_cleanup.store(false, Ordering::SeqCst);
+    let report = repository
+        .reconcile_runtime(&mock, Some(&world_id), Some(deployment_id))
+        .await
+        .unwrap();
+    assert_eq!(report.deployments[0].status, "stopped");
+
+    let (status, runtime_error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, runtime_error FROM system_deployments WHERE id = $1")
+            .bind(deployment_id)
+            .fetch_one(repository.pool())
+            .await
+            .unwrap();
+    assert_eq!(status, "stopped");
+    assert_eq!(runtime_error, None);
+
+    // Runtime instances are gone after cleanup succeeds
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM runtime_instances WHERE deployment_id = $1")
+            .bind(deployment_id)
+            .fetch_one(repository.pool())
+            .await
+            .unwrap();
+    assert_eq!(count, 0);
+
+    // 4. Calling undeploy twice is harmless and idempotent
+    let req2 = repository
+        .request_undeploy_deployment(deployment_id)
+        .await
+        .unwrap();
+    assert_eq!(req2.status, "stopped");
+    assert_eq!(req2.deployments_requested, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
+async fn one_running_deployment_per_world_enforced() {
+    let url = std::env::var("VALLED_TEST_DATABASE_URL")
+        .expect("VALLED_TEST_DATABASE_URL must be set for database tests");
+    let repository = crate::cli::connect(&url).await.unwrap();
+
+    let world_id = format!("test-unique-{}", Uuid::now_v7());
+    let dep1 = Uuid::now_v7();
+    let dep2 = Uuid::now_v7();
+    let digest = format!("digest-{}", Uuid::now_v7());
+
+    sqlx::query(
+        "INSERT INTO system_manifests (digest, source_digest, source_size, manifest_size, manifest) \
+         VALUES ($1, 'src', 10, 10, '{}')",
+    )
+    .bind(&digest)
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO system_manifest_systems (manifest_digest, system_id, ordinal) VALUES ($1, $2, 0)",
+    )
+    .bind(&digest)
+    .bind(&world_id)
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    // Insert first running deployment: succeeds
+    sqlx::query(
+        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status) \
+         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy')",
+    )
+    .bind(dep1)
+    .bind(&digest)
+    .bind(&world_id)
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    // Insert second running deployment for same world: should fail due to unique index
+    let duplicate_result = sqlx::query(
+        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status) \
+         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy')",
+    )
+    .bind(dep2)
+    .bind(&digest)
+    .bind(&world_id)
+    .execute(repository.pool())
+    .await;
+
+    assert!(
+        duplicate_result.is_err(),
+        "expected unique index violation for two running deployments for same world"
+    );
+
+    sqlx::query(
+        "INSERT INTO deployment_workers (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, maximum_replicas, desired_replicas, status) \
+         VALUES ($1, $2, 'w1', 'runner', 1, 1, 1, 'healthy')",
+    )
+    .bind(dep1)
+    .bind(&digest)
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO runtime_instances (deployment_id, worker_id, replica, runtime_kind, instance_id, instance_name) \
+         VALUES ($1, 'w1', 0, 'mock', 'i1', 'valle-replacement-w1-0')",
+    )
+    .bind(dep1)
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    // Superseding transitions the old deployment into the cleanup lifecycle.
+    // It must not erase the runtime inventory before cleanup succeeds.
+    sqlx::query(
+        "UPDATE system_deployments \
+         SET desired_state = 'stopped', status = 'stopping', \
+             stop_requested_at = now(), runtime_error = NULL \
+         WHERE system_id = $1 AND desired_state = 'running'",
+    )
+    .bind(&world_id)
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status) \
+         VALUES ($1, $2, $3, 'system', 'default', 'running', 'planned')",
+    )
+    .bind(dep2)
+    .bind(&digest)
+    .bind(&world_id)
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    let (desired_state, status): (String, String) =
+        sqlx::query_as("SELECT desired_state, status FROM system_deployments WHERE id = $1")
+            .bind(dep1)
+            .fetch_one(repository.pool())
+            .await
+            .unwrap();
+    assert_eq!(desired_state, "stopped");
+    assert_eq!(status, "stopping");
+
+    let runtime_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM runtime_instances WHERE deployment_id = $1")
+            .bind(dep1)
+            .fetch_one(repository.pool())
+            .await
+            .unwrap();
+    assert_eq!(runtime_rows, 1);
 }

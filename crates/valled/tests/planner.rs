@@ -346,8 +346,53 @@ fn local_csv_demo_compiles_to_the_worker_release_and_routes() -> anyhow::Result<
         runner.transport.input,
         InputTransport::Nats {
             subject: "valle.worlds.valled-demo.csv.runs".into(),
-            consumer: "vworker-valled-demo-csv".into(),
+            consumer: format!(
+                "vworker-valled-demo-csv-{}",
+                deployment.deployment_id.simple()
+            ),
         }
+    );
+    Ok(())
+}
+
+#[test]
+fn each_deployment_owns_a_distinct_durable_consumer() -> anyhow::Result<()> {
+    let manifest = valang::compile(
+        include_str!("../examples/local-csv.val"),
+        CompileOptions::system(LanguageProfile::Valle),
+    )?;
+    let first = planner::compile("demo-manifest", &manifest, &config())?;
+    let second = planner::compile("demo-manifest", &manifest, &config())?;
+
+    let first_deployment = &first[0];
+    let second_deployment = &second[0];
+    let InputTransport::Nats {
+        consumer: first_consumer,
+        ..
+    } = &first_deployment.runners[0].plan.transport.input
+    else {
+        panic!("expected NATS input");
+    };
+    let InputTransport::Nats {
+        consumer: second_consumer,
+        ..
+    } = &second_deployment.runners[0].plan.transport.input
+    else {
+        panic!("expected NATS input");
+    };
+
+    assert_ne!(
+        first_deployment.deployment_id,
+        second_deployment.deployment_id
+    );
+    assert_ne!(first_consumer, second_consumer);
+    assert!(
+        first_consumer.ends_with(&first_deployment.deployment_id.simple().to_string()),
+        "consumer should carry its deployment identity"
+    );
+    assert!(
+        second_consumer.ends_with(&second_deployment.deployment_id.simple().to_string()),
+        "consumer should carry its deployment identity"
     );
     Ok(())
 }

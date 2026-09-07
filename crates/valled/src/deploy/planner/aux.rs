@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use uuid::Uuid;
 use valang::{BlueprintRef, ConfigValue, Scope, SystemManifest, WorldManifest};
 use valle_core::{
     audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
@@ -54,7 +55,11 @@ pub fn deployed_runner(
 /// `runner` to `run-on` (the permitted execution pool), and `query` to
 /// `match`; the grouping semantics are unchanged — several systems that name
 /// the same `run-on` pool still collapse into one runner in `planner::compile`.
-pub fn runner(world: &WorldManifest, system: &SystemManifest) -> anyhow::Result<TramPlan> {
+pub fn runner(
+    world: &WorldManifest,
+    system: &SystemManifest,
+    deployment_id: Uuid,
+) -> anyhow::Result<TramPlan> {
     let plan = TramPlan {
         schema_version: 4,
         // Compatibility names on the runner wire contract.
@@ -65,7 +70,16 @@ pub fn runner(world: &WorldManifest, system: &SystemManifest) -> anyhow::Result<
         transport: TransportPlan {
             input: InputTransport::Nats {
                 subject: format!("valle.worlds.{}.{}.runs", world.id, system.run_on),
-                consumer: format!("vworker-{}-{}", world.id, system.run_on),
+                // A durable consumer is deleted when its deployment is
+                // undeployed. Including the deployment identity prevents an
+                // older deployment's cleanup from deleting its replacement's
+                // consumer.
+                consumer: format!(
+                    "vworker-{}-{}-{}",
+                    world.id,
+                    system.run_on,
+                    deployment_id.simple()
+                ),
             },
             output: OutputTransport::Nats {
                 subject: format!("valle.worlds.{}.{}.commands", world.id, system.run_on),

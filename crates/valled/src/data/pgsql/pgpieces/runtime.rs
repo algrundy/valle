@@ -15,29 +15,50 @@ use crate::{
         queries::{
             insert::INSERT_RUNTIME_INSTANCE,
             select::{
-                COUNT_ACTIVE_DEPLOYMENTS_FOR_WORLD, SELECT_ACTIVE_DEPLOYMENTS,
-                SELECT_DEPLOYMENT_WORKERS_FOR_RECONCILE,
+                COUNT_RUNNING_DEPLOYMENTS_FOR_WORLD, COUNT_UNFINISHED_DEPLOYMENTS_FOR_WORLD,
+                SELECT_ACTIVE_DEPLOYMENTS, SELECT_DEPLOYMENT_STATE,
+                SELECT_DEPLOYMENT_WORKERS_FOR_RECONCILE, SELECT_RUNNING_DEPLOYMENT_IDS,
             },
             update::{
                 DELETE_DEPLOYMENT_RUNTIME_INSTANCES, DELETE_RUNTIME_INSTANCE_REPLICA,
                 DELETE_RUNTIME_INSTANCES, DELETE_WORLD_ACTIVE_SYSTEM_PLANS,
-                SET_DEPLOYMENT_RUNTIME_STATUS, SET_RUNNER_RUNTIME_STATUS, STOP_DEPLOYMENT,
-                STOP_DEPLOYMENT_WORKERS, STOP_WORLD_DEPLOYMENTS,
+                FINISH_UNDEPLOY_DEPLOYMENT, RECORD_UNDEPLOY_FAILURE, REQUEST_UNDEPLOY_DEPLOYMENT,
+                REQUEST_UNDEPLOY_WORLD, SET_DEPLOYMENT_RUNTIME_STATUS, SET_RUNNER_RUNTIME_STATUS,
+                STOP_DEPLOYMENT_WORKERS,
             },
         },
     },
-    deploy::runtime::{ExpectedInstance, InstanceProbe, RunnerOutcome, RuntimeActuator},
+    deploy::runtime::{
+        ExpectedInstance, InstanceProbe, RunnerOutcome, RuntimeActuator, RuntimeCleanup,
+    },
     proto::{deploy::DeploymentPlan, error::ControlPlaneError},
 };
 
-/// Summary of stopping a world or deployment.
+/// Summary of requesting an undeploy operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UndeployReport {
+pub struct UndeployRequest {
     pub world_id: Option<String>,
     pub deployment_id: Option<Uuid>,
     pub status: String,
-    pub deployments_stopped: usize,
-    pub instances_removed: usize,
+    pub deployments_requested: usize,
+}
+
+/// Summary of stopping a world or deployment for CLI reporting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndeployReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deployment_id: Option<Uuid>,
+    pub status: String,
+    pub requested: bool,
+    pub completed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instances_removed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumers_removed: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Summary of a runtime reconciliation pass.
@@ -47,6 +68,8 @@ pub struct ReconcileReport {
     pub healthy_instances: usize,
     pub pending_instances: usize,
     pub failed_instances: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orphaned_instances_removed: Vec<String>,
     pub deployments: Vec<ReconciledDeployment>,
 }
 
@@ -54,7 +77,12 @@ pub struct ReconcileReport {
 pub struct ReconciledDeployment {
     pub deployment_id: Uuid,
     pub world_id: String,
+    pub desired_state: String,
     pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup: Option<RuntimeCleanup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
     pub runners: Vec<ReconciledRunner>,
 }
 
@@ -131,33 +159,25 @@ impl PostgresRepository {
         Ok(())
     }
 
-    /// Stops all deployments for a world in PostgreSQL: marks deployments and
-    /// workers stopped, clears runtime instance records, and deletes active
-    /// ECS system plans so work can no longer be scheduled against it.
-    pub async fn undeploy_world(
+    /// Atomically records stop intent for a world in PostgreSQL: sets desired_state
+    /// to 'stopped', status to 'stopping', records stop_requested_at, clears any
+    /// previous runtime error, and drops active ECS system plans so no new work can
+    /// be scheduled. Runtime instances remain intact until cleanup completes.
+    pub async fn request_undeploy_world(
         &self,
         world_id: &str,
-    ) -> Result<UndeployReport, ControlPlaneError> {
+    ) -> Result<UndeployRequest, ControlPlaneError> {
         let mut transaction = self.pool.begin().await?;
 
-        let stopped_deployments = sqlx::query_scalar::<_, Uuid>(STOP_WORLD_DEPLOYMENTS)
+        let requested = sqlx::query_scalar::<_, Uuid>(REQUEST_UNDEPLOY_WORLD)
             .bind(world_id)
             .fetch_all(&mut *transaction)
             .await?;
 
-        let mut instances_removed = 0;
-        for deployment_id in &stopped_deployments {
-            sqlx::query(STOP_DEPLOYMENT_WORKERS)
-                .bind(deployment_id)
-                .execute(&mut *transaction)
-                .await?;
-
-            let deleted = sqlx::query(DELETE_DEPLOYMENT_RUNTIME_INSTANCES)
-                .bind(deployment_id)
-                .execute(&mut *transaction)
-                .await?;
-            instances_removed += deleted.rows_affected() as usize;
-        }
+        let remaining: i64 = sqlx::query_scalar(COUNT_UNFINISHED_DEPLOYMENTS_FOR_WORLD)
+            .bind(world_id)
+            .fetch_one(&mut *transaction)
+            .await?;
 
         sqlx::query(DELETE_WORLD_ACTIVE_SYSTEM_PLANS)
             .bind(world_id)
@@ -166,67 +186,120 @@ impl PostgresRepository {
 
         transaction.commit().await?;
 
-        Ok(UndeployReport {
+        let status = if requested.is_empty() && remaining == 0 {
+            "stopped".to_string()
+        } else {
+            "stopping".to_string()
+        };
+
+        Ok(UndeployRequest {
             world_id: Some(world_id.to_string()),
             deployment_id: None,
-            status: "stopped".into(),
-            deployments_stopped: stopped_deployments.len(),
-            instances_removed,
+            status,
+            deployments_requested: requested.len(),
         })
     }
 
-    /// Stops one specific deployment in PostgreSQL: marks it and its workers
-    /// stopped, clears runtime instance records, and deletes active ECS system
-    /// plans if no other active deployment remains for its world.
-    pub async fn undeploy_deployment(
+    /// Atomically records stop intent for a specific deployment in PostgreSQL: sets
+    /// desired_state to 'stopped', status to 'stopping', records stop_requested_at,
+    /// clears previous error, and deletes active ECS system plans if no other active
+    /// deployment remains for its world. Runtime instances remain intact until cleanup.
+    pub async fn request_undeploy_deployment(
         &self,
         deployment_id: Uuid,
-    ) -> Result<UndeployReport, ControlPlaneError> {
+    ) -> Result<UndeployRequest, ControlPlaneError> {
         let mut transaction = self.pool.begin().await?;
 
-        let world_row = sqlx::query_as::<_, (Uuid, String)>(STOP_DEPLOYMENT)
+        let row = sqlx::query_as::<_, (Uuid, String)>(REQUEST_UNDEPLOY_DEPLOYMENT)
             .bind(deployment_id)
             .fetch_optional(&mut *transaction)
             .await?;
 
-        let (deployments_stopped, world_id) = match world_row {
-            Some((_, world_id)) => (1, Some(world_id)),
-            None => (0, None),
+        let (deployments_requested, world_id, status) = match row {
+            Some((_, wid)) => {
+                let remaining: i64 = sqlx::query_scalar(COUNT_RUNNING_DEPLOYMENTS_FOR_WORLD)
+                    .bind(&wid)
+                    .fetch_one(&mut *transaction)
+                    .await?;
+                if remaining == 0 {
+                    sqlx::query(DELETE_WORLD_ACTIVE_SYSTEM_PLANS)
+                        .bind(&wid)
+                        .execute(&mut *transaction)
+                        .await?;
+                }
+                (1, Some(wid), "stopping".to_string())
+            }
+            None => {
+                let existing = sqlx::query_as::<_, (Uuid, String, String, String, Option<String>)>(
+                    SELECT_DEPLOYMENT_STATE,
+                )
+                .bind(deployment_id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+                match existing {
+                    Some((_, wid, _, status, _)) => (0, Some(wid), status),
+                    None => {
+                        return Err(ControlPlaneError::Invalid(format!(
+                            "deployment `{deployment_id}` does not exist"
+                        )));
+                    }
+                }
+            }
         };
+
+        transaction.commit().await?;
+
+        Ok(UndeployRequest {
+            world_id,
+            deployment_id: Some(deployment_id),
+            status,
+            deployments_requested,
+        })
+    }
+
+    /// Atomically finalizes undeploy after runtime cleanup succeeds: marks deployment
+    /// workers stopped, clears runtime instance records, sets deployment status to
+    /// stopped, records stopped_at, and clears any runtime error.
+    async fn finish_undeploy(&self, deployment_id: Uuid) -> Result<(), ControlPlaneError> {
+        let mut transaction = self.pool.begin().await?;
 
         sqlx::query(STOP_DEPLOYMENT_WORKERS)
             .bind(deployment_id)
             .execute(&mut *transaction)
             .await?;
 
-        let deleted = sqlx::query(DELETE_DEPLOYMENT_RUNTIME_INSTANCES)
+        sqlx::query(DELETE_DEPLOYMENT_RUNTIME_INSTANCES)
             .bind(deployment_id)
             .execute(&mut *transaction)
             .await?;
-        let instances_removed = deleted.rows_affected() as usize;
 
-        if let Some(ref wid) = world_id {
-            let remaining: i64 = sqlx::query_scalar(COUNT_ACTIVE_DEPLOYMENTS_FOR_WORLD)
-                .bind(wid)
-                .fetch_one(&mut *transaction)
-                .await?;
-            if remaining == 0 {
-                sqlx::query(DELETE_WORLD_ACTIVE_SYSTEM_PLANS)
-                    .bind(wid)
-                    .execute(&mut *transaction)
-                    .await?;
-            }
+        let finished = sqlx::query(FINISH_UNDEPLOY_DEPLOYMENT)
+            .bind(deployment_id)
+            .execute(&mut *transaction)
+            .await?;
+        if finished.rows_affected() != 1 {
+            return Err(ControlPlaneError::Invalid(format!(
+                "deployment `{deployment_id}` is not awaiting runtime cleanup"
+            )));
         }
 
         transaction.commit().await?;
+        Ok(())
+    }
 
-        Ok(UndeployReport {
-            world_id,
-            deployment_id: Some(deployment_id),
-            status: "stopped".into(),
-            deployments_stopped,
-            instances_removed,
-        })
+    /// Records a cleanup failure on a stopping deployment, preserving status as
+    /// 'stopping' and saving the error message so the next reconciliation pass retries.
+    async fn record_undeploy_failure(
+        &self,
+        deployment_id: Uuid,
+        error: &str,
+    ) -> Result<(), ControlPlaneError> {
+        sqlx::query(RECORD_UNDEPLOY_FAILURE)
+            .bind(deployment_id)
+            .bind(error)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Reconciles live container states against recorded PostgreSQL state.
@@ -245,8 +318,11 @@ impl PostgresRepository {
         struct DeploymentRow {
             id: Uuid,
             system_id: String,
+            desired_state: String,
             status: String,
             deployment_plan: Option<sqlx::types::Json<DeploymentPlan>>,
+            #[allow(dead_code)]
+            runtime_error: Option<String>,
             #[allow(dead_code)]
             created_at: DateTime<Utc>,
         }
@@ -274,6 +350,69 @@ impl PostgresRepository {
         let mut total_failed = 0;
 
         for deployment in deployments {
+            if deployment.desired_state == "stopped" {
+                if deployment.status == "stopped" {
+                    reconciled_deployments.push(ReconciledDeployment {
+                        deployment_id: deployment.id,
+                        world_id: deployment.system_id,
+                        desired_state: deployment.desired_state,
+                        status: "stopped".into(),
+                        cleanup: Some(RuntimeCleanup::default()),
+                        last_error: None,
+                        runners: Vec::new(),
+                    });
+                    continue;
+                }
+
+                let cleanup_result =
+                    if let Some(sqlx::types::Json(plan)) = &deployment.deployment_plan {
+                        actuator.cleanup(plan).await
+                    } else {
+                        match actuator.stop(deployment.id).await {
+                            Ok(()) => Ok(RuntimeCleanup {
+                                instances_removed: Vec::new(),
+                                consumers_removed: Vec::new(),
+                            }),
+                            Err(err) => Err(err),
+                        }
+                    };
+
+                match cleanup_result {
+                    Ok(cleanup) => {
+                        self.finish_undeploy(deployment.id).await?;
+                        reconciled_deployments.push(ReconciledDeployment {
+                            deployment_id: deployment.id,
+                            world_id: deployment.system_id,
+                            desired_state: deployment.desired_state,
+                            status: "stopped".into(),
+                            cleanup: Some(cleanup),
+                            last_error: None,
+                            runners: Vec::new(),
+                        });
+                    }
+                    Err(error) => {
+                        let err_str = error.to_string();
+                        tracing::warn!(
+                            deployment_id = %deployment.id,
+                            error = %err_str,
+                            "failed to clean up stopping deployment runtime resources"
+                        );
+                        self.record_undeploy_failure(deployment.id, &err_str)
+                            .await?;
+                        reconciled_deployments.push(ReconciledDeployment {
+                            deployment_id: deployment.id,
+                            world_id: deployment.system_id,
+                            desired_state: deployment.desired_state,
+                            status: "stopping".into(),
+                            cleanup: None,
+                            last_error: Some(err_str),
+                            runners: Vec::new(),
+                        });
+                    }
+                }
+                continue;
+            }
+
             let mut deployment_healthy = 0;
             let mut deployment_pending = 0;
             let mut deployment_failed = 0;
@@ -529,9 +668,29 @@ impl PostgresRepository {
             reconciled_deployments.push(ReconciledDeployment {
                 deployment_id: deployment.id,
                 world_id: deployment.system_id,
+                desired_state: deployment.desired_state,
                 status: new_deployment_status.into(),
+                cleanup: None,
+                last_error: None,
                 runners: runner_reports,
             });
+        }
+
+        let mut orphaned_instances_removed = Vec::new();
+        if world_id.is_none() && deployment_id.is_none() {
+            let active_running_ids = sqlx::query_scalar::<_, Uuid>(SELECT_RUNNING_DEPLOYMENT_IDS)
+                .fetch_all(&self.pool)
+                .await?
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>();
+            match actuator.sweep_orphans(&active_running_ids).await {
+                Ok(orphans) => {
+                    orphaned_instances_removed = orphans;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "orphan container sweep failed");
+                }
+            }
         }
 
         Ok(ReconcileReport {
@@ -539,6 +698,7 @@ impl PostgresRepository {
             healthy_instances: total_healthy,
             pending_instances: total_pending,
             failed_instances: total_failed,
+            orphaned_instances_removed,
             deployments: reconciled_deployments,
         })
     }
