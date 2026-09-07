@@ -445,10 +445,12 @@ fn symbol_anchor(symbol_id: &str) -> Anchor {
 }
 
 fn is_blank(value: &prost_types::Value) -> bool {
+    use prost_types::value::Kind;
+
     match &value.kind {
-        Some(prost_types::value::Kind::StringValue(text)) => text.trim().is_empty(),
-        Some(prost_types::value::Kind::ListValue(list)) => list.values.is_empty(),
-        None => true,
+        None | Some(Kind::NullValue(_)) => true,
+        Some(Kind::StringValue(text)) => text.trim().is_empty(),
+        Some(Kind::ListValue(list)) => list.values.iter().all(is_blank),
         _ => false,
     }
 }
