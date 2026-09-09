@@ -368,13 +368,10 @@ impl PostgresRepository {
                     if let Some(sqlx::types::Json(plan)) = &deployment.deployment_plan {
                         actuator.cleanup(plan).await
                     } else {
-                        match actuator.stop(deployment.id).await {
-                            Ok(()) => Ok(RuntimeCleanup {
-                                instances_removed: Vec::new(),
-                                consumers_removed: Vec::new(),
-                            }),
-                            Err(err) => Err(err),
-                        }
+                        Err(anyhow::anyhow!(
+                            "deployment {} has no stored plan; refusing ambiguous runtime cleanup",
+                            deployment.id
+                        ))
                     };
 
                 match cleanup_result {

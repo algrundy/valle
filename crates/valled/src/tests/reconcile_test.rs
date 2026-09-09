@@ -122,7 +122,7 @@ async fn plan_only_actuator_reconcile_and_undeploy() {
         _ => panic!("expected failed probe on plan-only actuator"),
     }
 
-    assert!(actuator.stop_world("my-world").await.is_ok());
+
 }
 
 #[test]
@@ -294,14 +294,6 @@ impl RuntimeActuator for MockActuator {
         })
     }
 
-    async fn stop(&self, deployment_id: Uuid) -> anyhow::Result<()> {
-        self.cleaned_up.lock().unwrap().push(deployment_id);
-        Ok(())
-    }
-
-    async fn stop_world(&self, _world_id: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
 
     async fn probe_instance(&self, expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe> {
         let instance_name =
