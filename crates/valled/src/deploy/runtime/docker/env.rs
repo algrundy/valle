@@ -15,6 +15,7 @@ impl WorkerEnvironment {
         deployment: &DeploymentPlan,
         runner: &DeployedRunner,
         instance_name: &str,
+        replica: u32,
     ) -> Self {
         let mut values = BTreeMap::from([
             (
@@ -38,6 +39,13 @@ impl WorkerEnvironment {
                 deployment.deployment_id.to_string(),
             ),
             ("VWORKER_INSTANCE_ID".into(), instance_name.to_owned()),
+            // Event-driven runtime status (see `valle_core::runtime_status`)
+            // needs to know what kind of runtime it is running under and its
+            // own identity; a worker must never infer these by parsing its
+            // own container name.
+            ("VWORKER_RUNTIME_KIND".into(), "docker".into()),
+            ("VWORKER_INSTANCE_NAME".into(), instance_name.to_owned()),
+            ("VWORKER_REPLICA".into(), replica.to_string()),
             (
                 "VWORKER_MINIO_READ_ROUTES".into(),
                 config.minio_read_routes.clone(),

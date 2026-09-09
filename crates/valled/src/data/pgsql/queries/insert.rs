@@ -87,3 +87,28 @@ SET runtime_kind = EXCLUDED.runtime_kind,
     instance_name = EXCLUDED.instance_name,
     observed_at = now()
 "#;
+
+pub const INSERT_RUNTIME_EVENT_INBOX: &str = r#"
+INSERT INTO runtime_event_inbox
+    (event_id, deployment_id, worker_id, instance_id, sequence, occurred_at, payload)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (event_id) DO NOTHING
+RETURNING event_id
+"#;
+
+pub const UPSERT_RUNTIME_OBSERVATION: &str = r#"
+INSERT INTO runtime_observations
+    (deployment_id, worker_id, instance_id, instance_name, runtime_kind, replica,
+     plan_digest, status, last_sequence, last_event_at, last_seen_at, last_error)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11)
+ON CONFLICT (deployment_id, worker_id, instance_id) DO UPDATE
+SET instance_name = EXCLUDED.instance_name,
+    runtime_kind = EXCLUDED.runtime_kind,
+    replica = EXCLUDED.replica,
+    plan_digest = EXCLUDED.plan_digest,
+    status = EXCLUDED.status,
+    last_sequence = EXCLUDED.last_sequence,
+    last_event_at = EXCLUDED.last_event_at,
+    last_seen_at = EXCLUDED.last_seen_at,
+    last_error = EXCLUDED.last_error
+"#;

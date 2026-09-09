@@ -40,7 +40,14 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> Value {
                 env("VWORKER_PLAN_KEY", runner.object.object_key()),
                 env("VWORKER_PLAN_BLAKE3", runner.object.digest().hex()),
                 env("VWORKER_DEPLOYMENT_ID", &deployment_id),
-                field_env("VWORKER_INSTANCE_ID", "metadata.name"),
+                // Event-driven runtime status needs its own identity and
+                // runtime kind; a worker must never infer these by parsing
+                // its own pod name. Pod UID is used for instance identity
+                // rather than name: it is the identity Kubernetes itself
+                // treats as unique, unlike a Deployment-managed pod's name.
+                env("VWORKER_RUNTIME_KIND", "kubernetes"),
+                field_env("VWORKER_INSTANCE_ID", "metadata.uid"),
+                field_env("VWORKER_INSTANCE_NAME", "metadata.name"),
                 env("VWORKER_CACHE_ROOT", "/var/cache/valle"),
                 env("VWORKER_HEALTH_FILE", "/var/run/valle/health"),
                 env("VWORKER_MINIO_READ_ROUTES", &config.minio_read_routes),

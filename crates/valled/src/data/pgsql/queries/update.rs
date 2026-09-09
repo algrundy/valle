@@ -177,3 +177,11 @@ pub const DELETE_WORLD_ACTIVE_SYSTEM_PLANS: &str =
 
 pub const DELETE_RUNTIME_INSTANCE_REPLICA: &str =
     "DELETE FROM runtime_instances WHERE deployment_id = $1 AND worker_id = $2 AND replica = $3";
+
+pub const SET_RUNTIME_OBSERVATION_STALE_IF_CURRENT: &str = r#"
+UPDATE runtime_observations
+SET status = 'failed', last_error = $6
+WHERE deployment_id = $1 AND worker_id = $2 AND instance_id = $3
+  AND last_sequence = $4 AND last_seen_at = $5
+  AND status NOT IN ('stopped', 'failed')
+"#;

@@ -121,8 +121,6 @@ async fn plan_only_actuator_reconcile_and_undeploy() {
         }
         _ => panic!("expected failed probe on plan-only actuator"),
     }
-
-
 }
 
 #[test]
@@ -293,7 +291,6 @@ impl RuntimeActuator for MockActuator {
             consumers_removed: consumers,
         })
     }
-
 
     async fn probe_instance(&self, expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe> {
         let instance_name =

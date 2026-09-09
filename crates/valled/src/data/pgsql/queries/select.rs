@@ -76,3 +76,55 @@ SELECT id, system_id, desired_state, status, runtime_error
 FROM system_deployments
 WHERE id = $1
 "#;
+
+pub const SELECT_DEPLOYMENT_FOR_RUNTIME_EVENT: &str = r#"
+SELECT id, system_id, desired_state, status
+FROM system_deployments
+WHERE id = $1
+"#;
+
+pub const SELECT_RUNNER_FOR_RUNTIME_EVENT: &str = r#"
+SELECT worker_id, desired_replicas, plan_digest
+FROM deployment_workers
+WHERE deployment_id = $1 AND worker_id = $2
+"#;
+
+pub const SELECT_RUNTIME_OBSERVATION_FOR_UPDATE: &str = r#"
+SELECT last_sequence, last_seen_at
+FROM runtime_observations
+WHERE deployment_id = $1 AND worker_id = $2 AND instance_id = $3
+FOR UPDATE
+"#;
+
+pub const SELECT_RUNNER_OBSERVATION_COUNTS: &str = r#"
+SELECT status, COUNT(*) AS count
+FROM runtime_observations
+WHERE deployment_id = $1 AND worker_id = $2
+GROUP BY status
+"#;
+
+pub const SELECT_RUNNER_STATUSES_FOR_DEPLOYMENT: &str = r#"
+SELECT status, desired_replicas
+FROM deployment_workers
+WHERE deployment_id = $1
+"#;
+
+pub const SELECT_LATEST_FAILED_OBSERVATION_ERROR: &str = r#"
+SELECT last_error
+FROM runtime_observations
+WHERE deployment_id = $1 AND worker_id = $2 AND status = 'failed' AND last_error IS NOT NULL
+ORDER BY last_event_at DESC
+LIMIT 1
+"#;
+
+pub const SELECT_RUNNER_DESIRED_REPLICAS: &str = r#"
+SELECT desired_replicas
+FROM deployment_workers
+WHERE deployment_id = $1 AND worker_id = $2
+"#;
+
+pub const SELECT_ACTIVE_RUNTIME_OBSERVATIONS: &str = r#"
+SELECT deployment_id, worker_id, instance_id, last_sequence, last_seen_at
+FROM runtime_observations
+WHERE status != 'stopped'
+"#;

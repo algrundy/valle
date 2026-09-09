@@ -10,8 +10,8 @@ use crate::{
     HealthFile, PinnedPlanAuthorizer, PlanSource, Worker, WorkerBootstrap, WorkerConfig,
     adapters::{
         CachedArtifactResolver, DataClients, DescriptorKeyring, MinioArtifactStore,
-        MinioConnection, MinioObjectStores, NatsResultPublisher, NatsWorkSource, SnoopAuditAdapter,
-        WasmtimeVactEngine,
+        MinioConnection, MinioObjectStores, NatsResultPublisher, NatsWorkSource,
+        RuntimeStatusIdentity, RuntimeStatusPublisher, SnoopAuditAdapter, WasmtimeVactEngine,
     },
 };
 
@@ -91,18 +91,21 @@ pub async fn assemble_worker(
     let audit_subject = match &plan.audit.sink {
         AuditSinkPlan::Snoop { subject } => subject.clone(),
     };
-    let audit = Arc::new(SnoopAuditAdapter::new(jetstream, audit_subject)?);
+    let audit = Arc::new(SnoopAuditAdapter::new(jetstream.clone(), audit_subject)?);
 
     let data = Arc::new(DataClients::from_environment(&plan).await?);
     let engine = Arc::new(WasmtimeVactEngine::new()?.with_data_clients(data));
 
+    let deployment_id = required("VWORKER_DEPLOYMENT_ID")?;
+    let instance_id = std::env::var("VWORKER_INSTANCE_ID")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .map_err(|_| anyhow::anyhow!("VWORKER_INSTANCE_ID or HOSTNAME is required"))?;
+    let plan_digest = ContentDigest::blake3(source.digest)?;
     let worker_identity = Arc::new(WorkerIdentity {
         system_id: plan.system_id.clone(),
-        deployment_id: required("VWORKER_DEPLOYMENT_ID")?,
-        instance_id: std::env::var("VWORKER_INSTANCE_ID")
-            .or_else(|_| std::env::var("HOSTNAME"))
-            .map_err(|_| anyhow::anyhow!("VWORKER_INSTANCE_ID or HOSTNAME is required"))?,
-        plan_digest: ContentDigest::blake3(source.digest)?,
+        deployment_id: deployment_id.clone(),
+        instance_id: instance_id.clone(),
+        plan_digest: plan_digest.clone(),
     });
     let config = WorkerConfig {
         dead_letter_after_attempt: optional("VWORKER_DEAD_LETTER_AFTER", "3").parse()?,
@@ -113,6 +116,28 @@ pub async fn assemble_worker(
     };
     let authorizer = Arc::new(PinnedPlanAuthorizer::new(&plan));
     let health = Arc::new(HealthFile::new(&bootstrap.health_file));
+
+    // Runtime status cannot be inferred from a container/pod name: identity
+    // comes from `plan.tram_id` (the runner id) and from information the
+    // runtime injects explicitly.
+    let runtime_status = Arc::new(RuntimeStatusPublisher::new(
+        jetstream.clone(),
+        RuntimeStatusIdentity {
+            deployment_id,
+            world_id: plan.system_id.clone(),
+            runner_id: plan.tram_id.clone(),
+            plan_digest,
+            runtime_kind: optional("VWORKER_RUNTIME_KIND", "unknown"),
+            instance: valle_core::runtime_status::RuntimeInstanceIdentity {
+                instance_id: instance_id.clone(),
+                instance_name: std::env::var("VWORKER_INSTANCE_NAME").unwrap_or(instance_id),
+                replica: std::env::var("VWORKER_REPLICA")
+                    .ok()
+                    .and_then(|value| value.parse().ok()),
+            },
+        },
+    ));
+
     let worker = Worker::new(
         config,
         plan,
@@ -124,7 +149,8 @@ pub async fn assemble_worker(
         audit,
         worker_identity,
     )?
-    .with_health(health);
+    .with_health(health)
+    .with_runtime_status(runtime_status);
     Ok(Arc::new(worker))
 }
 

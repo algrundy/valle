@@ -15,7 +15,14 @@ use valled::{
         },
     },
     proto::deploy::DeploymentConfig,
-    transport::{dispatch::OutboxRelay, ingress::IngressPolicy},
+    transport::{
+        dispatch::OutboxRelay,
+        ingress::IngressPolicy,
+        runtime_events::{
+            DeadlineMonitor, RuntimeEventConsumer, RuntimeEventsConfig,
+            ensure_runtime_events_topology,
+        },
+    },
 };
 
 #[tokio::main]
@@ -63,22 +70,50 @@ async fn run_daemon() -> anyhow::Result<()> {
     sqlx::migrate!().run(&pool).await?;
 
     let repository = PostgresRepository::new(pool);
-    let poll_interval = Duration::from_millis(environment_u64("VALLED_POLL_MS", 5_000)?);
+    let submission_recovery_interval =
+        Duration::from_millis(environment_u64("VALLED_POLL_MS", 5_000)?);
     let batch_size = environment_i64("VALLED_CLAIM_BATCH", 32)?;
     let deployer = Deployer::new(DeploymentConfig::from_environment()?)?;
+
+    // One NATS client/JetStream context for the process, shared (via cloned
+    // handles) by the outbox relay and the runtime-events consumer, rather
+    // than reconnecting per use.
+    let nats_url = std::env::var("NATS_URL").unwrap_or_else(|_| "nats://127.0.0.1:4222".into());
+    let nats_client = async_nats::connect(&nats_url).await?;
+    let jetstream = async_nats::jetstream::new(nats_client);
+
+    // Runtime-events topology must exist before any worker is actuated, so
+    // a worker's very first `Started` publish always has somewhere durable
+    // to land.
+    let runtime_events_config = RuntimeEventsConfig::from_environment()?;
+    let runtime_events_consumer =
+        ensure_runtime_events_topology(&jetstream, &runtime_events_config).await?;
+
+    let heartbeat_timeout = Duration::from_secs(environment_u64(
+        "VALLED_RUNTIME_HEARTBEAT_TIMEOUT_SECONDS",
+        100,
+    )?);
+    let deadlines = DeadlineMonitor::new(Arc::new(repository.clone()), heartbeat_timeout);
+    deadlines.hydrate().await?;
+    let runtime_consumer = Arc::new(RuntimeEventConsumer::new(
+        runtime_events_consumer,
+        jetstream.clone(),
+        repository.clone(),
+        Arc::clone(&deadlines),
+    ));
 
     let daemon = VDaemon::new(
         repository.clone(),
         VDaemonConfig {
-            poll_interval,
+            submission_recovery_interval,
             claim_batch_size: batch_size,
         },
         deployer,
     )?
-    .with_actuator(actuator().await?);
+    .with_actuator(actuator().await?)
+    .with_runtime_events(runtime_consumer, deadlines);
 
-    let nats_url = std::env::var("NATS_URL").unwrap_or_else(|_| "nats://127.0.0.1:4222".into());
-    let relay = OutboxRelay::new(repository, async_nats::connect(nats_url).await?, 100)?;
+    let relay = OutboxRelay::new(repository, jetstream.client(), 100)?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     let daemon_task = tokio::spawn({

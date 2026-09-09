@@ -19,6 +19,7 @@ use crate::{
         runtime::{RunnerHealth, RunnerOutcome, RuntimeActuator},
     },
     proto::{deploy::DeploymentPlan, domain::ValangSubmission},
+    transport::runtime_events::{DeadlineMonitor, RuntimeEventConsumer},
 };
 
 pub struct VDaemon {
@@ -30,6 +31,12 @@ pub struct VDaemon {
     /// no actuator still compiles, plans and publishes, and simply records
     /// that nothing was started.
     actuator: Option<Arc<dyn RuntimeActuator>>,
+    /// Event-driven runtime status: the durable NATS consumer and its
+    /// silent-death deadline monitor. Both run as independent supervised
+    /// tasks alongside submission draining; neither is polled from the same
+    /// wake channel submissions use.
+    runtime_events: Option<Arc<RuntimeEventConsumer>>,
+    deadlines: Option<Arc<DeadlineMonitor>>,
 }
 
 impl VDaemon {
@@ -43,8 +50,8 @@ impl VDaemon {
             "claim batch size must be positive"
         );
         anyhow::ensure!(
-            !config.poll_interval.is_zero(),
-            "poll interval must be positive"
+            !config.submission_recovery_interval.is_zero(),
+            "submission recovery interval must be positive"
         );
         Ok(Self {
             repository,
@@ -52,12 +59,28 @@ impl VDaemon {
             worker_id: Uuid::now_v7(),
             deployer,
             actuator: None,
+            runtime_events: None,
+            deadlines: None,
         })
     }
 
     /// Attaches the runtime that makes published plans real.
     pub fn with_actuator(mut self, actuator: Arc<dyn RuntimeActuator>) -> Self {
         self.actuator = Some(actuator);
+        self
+    }
+
+    /// Attaches the event-driven runtime-status consumer and its deadline
+    /// monitor. The caller (`main.rs`) is responsible for establishing NATS
+    /// topology and hydrating deadlines before actuation begins; this only
+    /// supervises the already-constructed tasks for the daemon's lifetime.
+    pub fn with_runtime_events(
+        mut self,
+        consumer: Arc<RuntimeEventConsumer>,
+        deadlines: Arc<DeadlineMonitor>,
+    ) -> Self {
+        self.runtime_events = Some(consumer);
+        self.deadlines = Some(deadlines);
         self
     }
 
@@ -74,10 +97,24 @@ impl VDaemon {
             shutdown.clone(),
         ));
         let poller = tokio::spawn(polling_loop(
-            self.config.poll_interval,
+            self.config.submission_recovery_interval,
             wake_tx,
             shutdown.clone(),
         ));
+        // Runtime status is event-driven, not paced by the submission wake
+        // channel: it gets its own supervised task so a burst of submissions
+        // can never delay applying a `Failed`/`Stopped` projection, and vice
+        // versa.
+        let runtime_consumer_task = self.runtime_events.clone().map(|consumer| {
+            let shutdown = shutdown.clone();
+            tokio::spawn(async move { consumer.run(shutdown).await })
+        });
+        let deadline_task = self.deadlines.clone().map(|deadlines| {
+            let shutdown = shutdown.clone();
+            tokio::spawn(async move {
+                deadlines.run(shutdown).await;
+            })
+        });
 
         let mut shutdown = shutdown;
         loop {
@@ -85,11 +122,6 @@ impl VDaemon {
                 wake = wake_rx.recv() => {
                     if wake.is_none() { break; }
                     self.drain_submissions().await?;
-                    if let Some(actuator) = &self.actuator {
-                        if let Err(error) = self.repository.reconcile_runtime(actuator.as_ref(), None, None).await {
-                            tracing::warn!(%error, "periodic runtime reconciliation failed");
-                        }
-                    }
                 }
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow() { break; }
@@ -98,6 +130,15 @@ impl VDaemon {
         }
         notifier.await??;
         poller.await??;
+        // Joined rather than aborted: ordinary shutdown must not abandon a
+        // runtime-event projection or an expiry write that is already
+        // partway through committing.
+        if let Some(task) = runtime_consumer_task {
+            task.await??;
+        }
+        if let Some(task) = deadline_task {
+            task.await?;
+        }
         Ok(())
     }
 

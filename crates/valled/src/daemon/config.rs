@@ -2,14 +2,18 @@ use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct VDaemonConfig {
-    pub poll_interval: Duration,
+    /// Fallback wake interval for submission draining. Runtime status no
+    /// longer rides this channel: it arrives through the event-driven NATS
+    /// consumer in `crate::transport::runtime_events`, which runs on its own
+    /// task and is not paced by this interval.
+    pub submission_recovery_interval: Duration,
     pub claim_batch_size: i64,
 }
 
 impl Default for VDaemonConfig {
     fn default() -> Self {
         Self {
-            poll_interval: Duration::from_secs(5),
+            submission_recovery_interval: Duration::from_secs(5),
             claim_batch_size: 32,
         }
     }

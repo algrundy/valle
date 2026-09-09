@@ -22,9 +22,12 @@ pub async fn run(args: &UndeployArgs) -> anyhow::Result<()> {
         }
     };
 
-    // Run one reconciliation pass to execute the stopping cleanup
-    let reconcile = repository
-        .reconcile_runtime(actuator.as_ref(), world_id.as_deref(), deployment_id)
+    // Invoke the concrete actuator's cleanup operation directly. Undeploy
+    // must not wait on the periodic reconciler for this: it targets exactly
+    // the deployment(s) whose stop intent was just recorded above, without
+    // scanning or probing anything else.
+    let reports = repository
+        .cleanup_undeploy(actuator.as_ref(), world_id.as_deref(), deployment_id)
         .await?;
 
     let mut instances_removed = Vec::new();
@@ -32,10 +35,10 @@ pub async fn run(args: &UndeployArgs) -> anyhow::Result<()> {
     let mut final_status = "stopped".to_string();
     let mut error = None;
 
-    if reconcile.deployments.is_empty() {
+    if reports.is_empty() {
         final_status = "stopped".to_string();
     } else {
-        for dep in &reconcile.deployments {
+        for dep in &reports {
             if let Some(cleanup) = &dep.cleanup {
                 instances_removed.extend(cleanup.instances_removed.clone());
                 consumers_removed.extend(cleanup.consumers_removed.clone());

@@ -17,10 +17,14 @@ use valle_core::{
     plans::{ComponentBinding, TramPlan},
     policy::ExecutionAuthorizer,
     runtime::{ComponentInput, ComponentOutput, VactRuntime},
+    runtime_status::RuntimeEventKind,
     transport::{Delivery, FailureDisposition, ResultPublisher, WorkSource},
 };
 
-use crate::{HealthFile, WorkerError, component_cache::CompiledComponentCache};
+use crate::{
+    HealthFile, WorkerError, adapters::RuntimeStatusPublisher,
+    component_cache::CompiledComponentCache,
+};
 use tokio::{sync::Mutex, task::JoinSet};
 
 #[derive(Debug, Clone)]
@@ -59,6 +63,7 @@ pub struct Worker {
     worker_identity: Arc<WorkerIdentity>,
     health: Option<Arc<HealthFile>>,
     audit_sequence: AtomicU64,
+    runtime_status: Option<Arc<RuntimeStatusPublisher>>,
 }
 
 impl Worker {
@@ -97,6 +102,7 @@ impl Worker {
             worker_identity,
             health: None,
             audit_sequence: AtomicU64::new(1),
+            runtime_status: None,
         })
     }
 
@@ -105,10 +111,49 @@ impl Worker {
         self
     }
 
+    /// Attaches the event-driven runtime-status publisher. Kept optional so
+    /// tests and non-production assemblies can build a `Worker` without a
+    /// NATS runtime-events stream.
+    pub fn with_runtime_status(mut self, runtime_status: Arc<RuntimeStatusPublisher>) -> Self {
+        self.runtime_status = Some(runtime_status);
+        self
+    }
+
     pub async fn run(self: Arc<Self>) -> anyhow::Result<()> {
+        self.publish_runtime_status(RuntimeEventKind::Started)
+            .await?;
         self.record_worker_audit(AuditEventKind::WorkerStarted)
             .await?;
         self.mark_healthy().await?;
+        self.publish_runtime_status(RuntimeEventKind::Ready).await?;
+
+        match self.run_loop().await {
+            Ok(()) => {
+                self.record_worker_audit(AuditEventKind::WorkerStopped)
+                    .await?;
+                if let Some(health) = &self.health {
+                    health.mark_stopped().await?;
+                }
+                self.publish_runtime_status(RuntimeEventKind::Stopped)
+                    .await?;
+                Ok(())
+            }
+            Err(error) => {
+                // Best-effort: the process is exiting on a fatal error
+                // either way, and a publication failure here must not mask
+                // the original failure.
+                let _ = self
+                    .publish_runtime_status(RuntimeEventKind::Failed {
+                        reason: error.to_string(),
+                        retryable: false,
+                    })
+                    .await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn run_loop(self: &Arc<Self>) -> anyhow::Result<()> {
         let mut heartbeat = tokio::time::interval(self.config.heartbeat_interval);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         heartbeat.tick().await;
@@ -125,10 +170,12 @@ impl Worker {
             tokio::select! {
                 _ = &mut shutdown => {
                     tracing::info!("worker shutdown requested");
+                    self.publish_runtime_status(RuntimeEventKind::Stopping).await?;
                     break;
                 }
                 _ = heartbeat.tick() => {
                     self.record_worker_audit(AuditEventKind::WorkerHeartbeat).await?;
+                    self.publish_runtime_status(RuntimeEventKind::Heartbeat).await?;
                     self.mark_healthy().await?;
                 }
                 completed = tasks.join_next(), if !tasks.is_empty() => {
@@ -138,7 +185,7 @@ impl Worker {
                 }
                 delivery = self.source.receive() => {
                     let Some(delivery) = delivery? else { break; };
-                    let worker = Arc::clone(&self);
+                    let worker = Arc::clone(self);
                     tasks.spawn(async move { worker.process_delivery(delivery).await });
                 }
             }
@@ -147,10 +194,12 @@ impl Worker {
         while !tasks.is_empty() {
             join_task(&mut tasks).await?;
         }
-        self.record_worker_audit(AuditEventKind::WorkerStopped)
-            .await?;
-        if let Some(health) = &self.health {
-            health.mark_stopped().await?;
+        Ok(())
+    }
+
+    async fn publish_runtime_status(&self, event: RuntimeEventKind) -> anyhow::Result<()> {
+        if let Some(publisher) = &self.runtime_status {
+            publisher.publish(event).await?;
         }
         Ok(())
     }

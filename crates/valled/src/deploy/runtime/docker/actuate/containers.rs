@@ -75,7 +75,8 @@ impl DockerActuator {
         replica: u32,
     ) -> anyhow::Result<RunnerInstance> {
         let instance_name = container_name(&deployment.world_id, &runner.plan.tram_id, replica);
-        let environment = WorkerEnvironment::new(&self.config, deployment, runner, &instance_name);
+        let environment =
+            WorkerEnvironment::new(&self.config, deployment, runner, &instance_name, replica);
         let environment_file = EnvironmentFile::write(&instance_name, &environment)?;
         let labels = [
             format!("{LABEL_MANAGED_BY}={MANAGED_BY}"),
