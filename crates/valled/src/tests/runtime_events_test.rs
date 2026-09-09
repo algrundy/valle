@@ -9,7 +9,7 @@ use valle_core::{
     runtime_status::{RuntimeEventEnvelope, RuntimeEventKind, RuntimeInstanceIdentity},
 };
 
-use crate::data::pgsql::pgpieces::runtime_events::RuntimeEventOutcome;
+use crate::data::pgsql::pgpieces::runtime::RuntimeEventOutcome;
 
 const DIGEST_HEX: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567";
 

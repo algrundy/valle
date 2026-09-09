@@ -14,7 +14,7 @@ use futures_util::StreamExt as _;
 use valle_core::runtime_status::{RuntimeEventEnvelope, RuntimeEventKind};
 
 use crate::{
-    data::pgsql::{pgpieces::runtime_events::RuntimeEventOutcome, postgres::PostgresRepository},
+    data::pgsql::{pgpieces::runtime::RuntimeEventOutcome, postgres::PostgresRepository},
     transport::runtime_events::{
         dead_letter::publish_dead_letter,
         deadlines::{DeadlineMonitor, InstanceKey},

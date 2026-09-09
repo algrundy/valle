@@ -1,55 +1,29 @@
-//! Transactional projection of [`RuntimeEventEnvelope`] facts into
-//! PostgreSQL.
-//!
-//! This is the only place event-driven runtime status touches the database.
-//! Everything here happens inside one transaction per event so a NATS
-//! acknowledgement (issued by the caller only after `apply_runtime_event`
-//! returns `Ok`) always corresponds to a durable, consistent projection.
-
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
-use valle_core::runtime_status::{RuntimeEventEnvelope, RuntimeEventKind};
+use valle_core::runtime_status::RuntimeEventEnvelope;
 
+use super::{
+    aux::{
+        instance_status_for_event, recompute_deployment_status, recompute_runner_status,
+        unix_ms_to_datetime,
+    },
+    proto::{ActiveRuntimeObservation, RuntimeEventOutcome},
+};
 use crate::{
     data::pgsql::{
         postgres::PostgresRepository,
         queries::{
             insert::{INSERT_RUNTIME_EVENT_INBOX, UPSERT_RUNTIME_OBSERVATION},
             select::{
-                SELECT_DEPLOYMENT_FOR_RUNTIME_EVENT, SELECT_LATEST_FAILED_OBSERVATION_ERROR,
+                SELECT_ACTIVE_RUNTIME_OBSERVATIONS, SELECT_DEPLOYMENT_FOR_RUNTIME_EVENT,
                 SELECT_RUNNER_DESIRED_REPLICAS, SELECT_RUNNER_FOR_RUNTIME_EVENT,
-                SELECT_RUNNER_OBSERVATION_COUNTS, SELECT_RUNNER_STATUSES_FOR_DEPLOYMENT,
                 SELECT_RUNTIME_OBSERVATION_FOR_UPDATE,
             },
-            update::{SET_DEPLOYMENT_RUNTIME_STATUS, SET_RUNNER_RUNTIME_STATUS},
+            update::SET_RUNTIME_OBSERVATION_STALE_IF_CURRENT,
         },
     },
     proto::error::ControlPlaneError,
 };
-
-/// What happened to one runtime event once it reached the database.
-///
-/// Every variant here is a *successful* database interaction and therefore
-/// safe for the caller to acknowledge on NATS: only a transient database or
-/// connectivity error should surface as `Err` and trigger a NAK.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RuntimeEventOutcome {
-    /// The event was new, in order, and its projection was applied.
-    Applied {
-        runner_status: String,
-        deployment_status: String,
-    },
-    /// `event_id` had already been recorded; no projection change was made.
-    DuplicateEvent,
-    /// A newer or equal sequence for this instance was already recorded.
-    StaleSequence,
-    /// The event is well-formed but does not apply: unknown deployment,
-    /// unknown runner, a world-id mismatch, a plan-digest mismatch, or a
-    /// deployment whose desired state is already `stopped`. These are
-    /// permanent, not retryable, and must be acknowledged rather than
-    /// redelivered forever.
-    Rejected(String),
-}
 
 impl PostgresRepository {
     pub async fn apply_runtime_event(
@@ -197,9 +171,7 @@ impl PostgresRepository {
         expected_last_seen_at: DateTime<Utc>,
     ) -> Result<bool, ControlPlaneError> {
         let mut transaction = self.pool.begin().await?;
-        let result = sqlx::query(
-            crate::data::pgsql::queries::update::SET_RUNTIME_OBSERVATION_STALE_IF_CURRENT,
-        )
+        let result = sqlx::query(SET_RUNTIME_OBSERVATION_STALE_IF_CURRENT)
         .bind(deployment_id)
         .bind(runner_id)
         .bind(instance_id)
@@ -232,168 +204,10 @@ impl PostgresRepository {
         &self,
     ) -> Result<Vec<ActiveRuntimeObservation>, ControlPlaneError> {
         let rows = sqlx::query_as::<_, ActiveRuntimeObservation>(
-            crate::data::pgsql::queries::select::SELECT_ACTIVE_RUNTIME_OBSERVATIONS,
+            SELECT_ACTIVE_RUNTIME_OBSERVATIONS,
         )
         .fetch_all(&self.pool)
         .await?;
         Ok(rows)
-    }
-}
-
-#[derive(Debug, Clone, sqlx::FromRow)]
-pub struct ActiveRuntimeObservation {
-    pub deployment_id: Uuid,
-    pub worker_id: String,
-    pub instance_id: String,
-    pub last_sequence: i64,
-    pub last_seen_at: DateTime<Utc>,
-}
-
-async fn recompute_runner_status(
-    transaction: &mut sqlx::PgTransaction<'_>,
-    deployment_id: Uuid,
-    runner_id: &str,
-    desired_replicas: i32,
-) -> Result<String, ControlPlaneError> {
-    let counts = sqlx::query_as::<_, (String, i64)>(SELECT_RUNNER_OBSERVATION_COUNTS)
-        .bind(deployment_id)
-        .bind(runner_id)
-        .fetch_all(&mut **transaction)
-        .await?;
-    let mut healthy = 0i64;
-    let mut starting = 0i64;
-    let mut failed = 0i64;
-    for (status, count) in counts {
-        match status.as_str() {
-            "healthy" => healthy = count,
-            "starting" => starting = count,
-            "failed" => failed = count,
-            _ => {}
-        }
-    }
-
-    let status = if desired_replicas == 0 || healthy >= desired_replicas as i64 {
-        "healthy"
-    } else if failed > 0 {
-        "failed"
-    } else {
-        // Either genuinely still starting, or converging with no signal
-        // yet: both cases are "not yet healthy, not yet failed".
-        let _ = starting;
-        "starting"
-    };
-
-    let last_error = if status == "failed" {
-        sqlx::query_scalar::<_, String>(SELECT_LATEST_FAILED_OBSERVATION_ERROR)
-            .bind(deployment_id)
-            .bind(runner_id)
-            .fetch_optional(&mut **transaction)
-            .await?
-    } else {
-        None
-    };
-
-    sqlx::query(SET_RUNNER_RUNTIME_STATUS)
-        .bind(deployment_id)
-        .bind(runner_id)
-        .bind(status)
-        .bind(&last_error)
-        .execute(&mut **transaction)
-        .await?;
-    Ok(status.to_string())
-}
-
-async fn recompute_deployment_status(
-    transaction: &mut sqlx::PgTransaction<'_>,
-    deployment_id: Uuid,
-) -> Result<String, ControlPlaneError> {
-    let runners = sqlx::query_as::<_, (String, i32)>(SELECT_RUNNER_STATUSES_FOR_DEPLOYMENT)
-        .bind(deployment_id)
-        .fetch_all(&mut **transaction)
-        .await?;
-    // A runner with zero desired replicas is trivially healthy and must
-    // never block deployment aggregation, even if its `deployment_workers`
-    // row was never revisited by an event (it never receives one: there is
-    // nothing running to report in).
-    let status = if runners
-        .iter()
-        .any(|(status, desired)| *desired > 0 && status == "failed")
-    {
-        "failed"
-    } else if runners
-        .iter()
-        .any(|(status, desired)| *desired > 0 && status == "starting")
-    {
-        "starting"
-    } else {
-        "healthy"
-    };
-    sqlx::query(SET_DEPLOYMENT_RUNTIME_STATUS)
-        .bind(deployment_id)
-        .bind(status)
-        .execute(&mut **transaction)
-        .await?;
-    Ok(status.to_string())
-}
-
-fn instance_status_for_event(event: &RuntimeEventKind) -> (&'static str, Option<String>) {
-    match event {
-        RuntimeEventKind::Started => ("starting", None),
-        RuntimeEventKind::Ready => ("healthy", None),
-        RuntimeEventKind::Heartbeat => ("healthy", None),
-        RuntimeEventKind::Stopping => ("stopping", None),
-        RuntimeEventKind::Stopped => ("stopped", None),
-        RuntimeEventKind::Failed { reason, .. } => ("failed", Some(reason.clone())),
-    }
-}
-
-fn unix_ms_to_datetime(unix_ms: u64) -> Result<DateTime<Utc>, ControlPlaneError> {
-    DateTime::<Utc>::from_timestamp_millis(unix_ms as i64)
-        .ok_or_else(|| ControlPlaneError::Invalid("runtime event timestamp out of range".into()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn instance_status_mapping_matches_spec() {
-        assert_eq!(
-            instance_status_for_event(&RuntimeEventKind::Started),
-            ("starting", None)
-        );
-        assert_eq!(
-            instance_status_for_event(&RuntimeEventKind::Ready),
-            ("healthy", None)
-        );
-        assert_eq!(
-            instance_status_for_event(&RuntimeEventKind::Heartbeat),
-            ("healthy", None)
-        );
-        assert_eq!(
-            instance_status_for_event(&RuntimeEventKind::Stopping),
-            ("stopping", None)
-        );
-        assert_eq!(
-            instance_status_for_event(&RuntimeEventKind::Stopped),
-            ("stopped", None)
-        );
-        assert_eq!(
-            instance_status_for_event(&RuntimeEventKind::Failed {
-                reason: "oom".into(),
-                retryable: true,
-            }),
-            ("failed", Some("oom".into()))
-        );
-    }
-
-    #[test]
-    fn unix_ms_to_datetime_rejects_zero() {
-        // Zero is rejected upstream by envelope validation, but the
-        // conversion itself must not silently wrap or panic on the boundary.
-        assert!(unix_ms_to_datetime(0).is_ok());
-        // u64::MAX cast to i64 wraps to -1 (a valid, in-range timestamp), so
-        // exercise the actual out-of-chrono's-range case instead.
-        assert!(unix_ms_to_datetime(i64::MAX as u64).is_err());
     }
 }
