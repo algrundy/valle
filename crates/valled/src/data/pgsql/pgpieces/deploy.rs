@@ -4,6 +4,7 @@ use uuid::Uuid;
 use crate::{
     data::pgsql::queries::{
         insert::{INSERT_DEPLOYMENT_WORKER, INSERT_SYSTEM_DEPLOYMENT},
+        select::{LOCK_WORLD_DEPLOYMENTS, SELECT_NEXT_DEPLOYMENT_REVISION},
         update::SUPERSEDE_WORLD_DEPLOYMENTS,
     },
     proto::{deploy::DeploymentPlan, domain::ValangSubmission, error::ControlPlaneError},
@@ -28,6 +29,19 @@ pub async fn insert_world_deployment(
     digest: &str,
     deployment: &DeploymentPlan,
 ) -> Result<(), ControlPlaneError> {
+    // Serialize revision allocation and active-selection changes for this
+    // world. This also protects concurrent first deployments, when there is
+    // no existing deployment row for PostgreSQL to lock.
+    sqlx::query(LOCK_WORLD_DEPLOYMENTS)
+        .bind(&deployment.world_id)
+        .execute(&mut **transaction)
+        .await?;
+
+    let revision = sqlx::query_scalar::<_, i64>(SELECT_NEXT_DEPLOYMENT_REVISION)
+        .bind(&deployment.world_id)
+        .fetch_one(&mut **transaction)
+        .await?;
+
     // Runtime names are deterministic per world/runner/replica. Keep one
     // authoritative deployment per world so periodic reconciliation cannot
     // make two historical deployments repeatedly replace each other's
@@ -47,6 +61,7 @@ pub async fn insert_world_deployment(
         .bind(&deployment.world_id)
         .bind(submission.tenant_id.as_deref().unwrap_or("system"))
         .bind(sqlx::types::Json(deployment))
+        .bind(revision)
         .execute(&mut **transaction)
         .await?;
 
@@ -58,7 +73,7 @@ pub async fn insert_world_deployment(
             digest,
             DeploymentRunnerRow {
                 id: &runner.plan.tram_id,
-                kind: "ecs_system_runner",
+                kind: "system_runner",
                 minimum_replicas: runner.minimum_replicas as i32,
                 maximum_replicas: runner.maximum_replicas as i32,
                 desired_replicas: runner.desired_replicas as i32,

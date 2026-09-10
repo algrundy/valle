@@ -3,7 +3,7 @@
 //!
 //! Schema v3's validator did a lot more here — component existence,
 //! read/write subset checks against declared components — because
-//! "component" meant inline ECS data the same file also declared. In the
+//! "component" meant inline world-state data the same file also declared. In the
 //! redefined language, a system's blueprints and facts are resolved
 //! through VGate, not cross-checked against sibling declarations in this
 //! file, so most of that no longer applies; per-field structural checks

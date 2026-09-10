@@ -61,6 +61,8 @@ struct SubmissionStatusRow {
 struct DeploymentRow {
     id: Uuid,
     system_id: String,
+    revision: i64,
+    rollback_of: Option<Uuid>,
     status: String,
     created_at: DateTime<Utc>,
 }
@@ -198,6 +200,8 @@ impl PostgresRepository {
             .map(|deployment| SubmissionDeploymentStatus {
                 deployment_id: deployment.id,
                 system_id: deployment.system_id,
+                revision: deployment.revision,
+                rollback_of: deployment.rollback_of,
                 status: deployment.status,
                 created_at: deployment.created_at,
                 runners: runners_by_deployment

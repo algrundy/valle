@@ -5,16 +5,19 @@ use valang::{BlueprintRef, ConfigValue, RuntimeLane, Scope, SystemManifest, Worl
 use valle_core::{
     audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
     components::{ComponentId, ComponentType, ComponentVersion, ContractId, HostCapability},
-    ecs::{ComponentQuery, ComponentTypeId, SystemAccess},
     jobs::InvocationLimits,
     objects::{ContentDigest, ObjectRef},
     plans::{
-        ComponentBinding, EcsSystemPlan, InputTransport, OutputTransport, ScopePolicy,
-        SecurityPlan, TramPlan, TransportPlan, WorkerPlan,
+        ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan,
+        SystemExecutionPlan, TramPlan, TransportPlan, WorkerPlan,
     },
+    world::{ComponentQuery, ComponentTypeId, SystemAccess},
 };
 
-use crate::proto::deploy::DeployedRunner;
+use crate::{
+    deploy::names::{runner_consumer_name, runner_input_subject, runner_output_subject},
+    proto::deploy::DeployedRunner,
+};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -63,32 +66,24 @@ pub fn runner(
         RuntimeLane::System => &system.run_on,
         RuntimeLane::Service => &system.id,
     };
+
     let plan = TramPlan {
         schema_version: 5,
         // Compatibility names on the runner wire contract.
         system_id: world.id.clone(),
         tram_id: runner_id.clone(),
         bindings: vec![binding(system)?],
-        ecs_systems: match system.runtime_lane {
-            RuntimeLane::System => vec![ecs_system_plan(system)?],
+        systems: match system.runtime_lane {
+            RuntimeLane::System => vec![system_execution_plan(system)?],
             RuntimeLane::Service => vec![],
         },
         transport: TransportPlan {
             input: InputTransport::Nats {
-                subject: format!("valle.worlds.{}.{runner_id}.runs", world.id),
-                // A durable consumer is deleted when its deployment is
-                // undeployed. Including the deployment identity prevents an
-                // older deployment's cleanup from deleting its replacement's
-                // consumer.
-                consumer: format!(
-                    "vworker-{}-{}-{}",
-                    world.id,
-                    runner_id,
-                    deployment_id.simple()
-                ),
+                subject: runner_input_subject(deployment_id, runner_id),
+                consumer: runner_consumer_name(deployment_id, runner_id),
             },
             output: OutputTransport::Nats {
-                subject: format!("valle.worlds.{}.{runner_id}.commands", world.id),
+                subject: runner_output_subject(deployment_id, runner_id),
             },
         },
         security: SecurityPlan {
@@ -139,12 +134,12 @@ pub fn binding(system: &SystemManifest) -> anyhow::Result<ComponentBinding> {
             .as_deref()
             .map(ComponentVersion::declared)
             .transpose()?,
-        // Legacy worker contracts mirror ECS read/write access. The exact ECS
-        // composition query is preserved separately in `ecs_systems`. Contract
+        // Legacy worker contracts mirror system read/write access. The exact
+        // composition query is preserved separately in `systems`. Contract
         // and component-type ids are always the bare blueprint/fact name —
         // `ComponentTypeId`/`ContractId` tokens can't carry the `@version`
         // suffix a `BlueprintRef` may have, and version pinning is VGate's
-        // job, not this ECS access declaration's.
+        // job, not this system access declaration's.
         accepts: contracts(&system.reads)?,
         emits: contracts(&system.writes)?,
         capabilities,
@@ -157,8 +152,8 @@ pub fn binding(system: &SystemManifest) -> anyhow::Result<ComponentBinding> {
     })
 }
 
-pub fn ecs_system_plan(system: &SystemManifest) -> anyhow::Result<EcsSystemPlan> {
-    Ok(EcsSystemPlan {
+pub fn system_execution_plan(system: &SystemManifest) -> anyhow::Result<SystemExecutionPlan> {
+    Ok(SystemExecutionPlan {
         binding_id: system.id.clone(),
         query: ComponentQuery {
             all: component_ids(&system.r#match.all)?,
@@ -179,7 +174,7 @@ pub fn component_ids(values: &[String]) -> anyhow::Result<BTreeSet<ComponentType
 
 /// Same as `component_ids`, for the `reads`/`writes` shape that carries a
 /// `BlueprintRef` (possibly versioned) rather than a bare name. Only the
-/// name goes into the ECS access declaration — see the note on `binding`.
+/// name goes into the system access declaration — see the note on `binding`.
 pub fn blueprint_component_ids(
     values: &[BlueprintRef],
 ) -> anyhow::Result<BTreeSet<ComponentTypeId>> {

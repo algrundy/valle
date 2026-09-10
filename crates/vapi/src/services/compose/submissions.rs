@@ -10,7 +10,8 @@ use valled::{
 };
 
 /// Valled's status query returns deployment history for a manifest. Observe
-/// the latest attempt per world so an earlier failure cannot mask a retry.
+/// the greatest immutable revision per world so database clock ordering can
+/// never make an earlier attempt mask a retry.
 pub fn latest_deployments(
     history: Vec<valled::proto::domain::SubmissionDeploymentStatus>,
 ) -> Vec<valled::proto::domain::SubmissionDeploymentStatus> {
@@ -19,9 +20,9 @@ pub fn latest_deployments(
         valled::proto::domain::SubmissionDeploymentStatus,
     >::new();
     for deployment in history {
-        let replace = latest.get(&deployment.system_id).is_none_or(|old| {
-            (deployment.created_at, deployment.deployment_id) > (old.created_at, old.deployment_id)
-        });
+        let replace = latest
+            .get(&deployment.system_id)
+            .is_none_or(|old| deployment.revision > old.revision);
         if replace {
             latest.insert(deployment.system_id.clone(), deployment);
         }

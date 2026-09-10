@@ -198,7 +198,7 @@ mod tests {
                     maximum_output_bytes: 1024 * 1024,
                 },
             }],
-            ecs_systems: vec![],
+            systems: vec![],
             transport: TransportPlan {
                 input: InputTransport::Local,
                 output: OutputTransport::Stdout,

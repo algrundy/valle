@@ -290,6 +290,11 @@ impl ComposerService for ComposerApi {
                     deployment_id: deployment.deployment_id.to_string(),
                     world_id: deployment.system_id,
                     status: deployment.status,
+                    revision: deployment.revision as u64,
+                    rollback_of: deployment
+                        .rollback_of
+                        .map(|id| id.to_string())
+                        .unwrap_or_default(),
                     runners: deployment
                         .runners
                         .into_iter()

@@ -1,6 +1,6 @@
 //! Stable frontend query contract and deterministic Valang rendering.
 //!
-//! Schema v4 dropped the `all`/`any`/`none`/`changed` ECS-match shape for
+//! Schema v4 dropped the `all`/`any`/`none`/`changed` composition-match shape for
 //! queries — `lower_query` only ever reads a query's `all` field, and
 //! `known_fields("query")` no longer lists `any`/`none`/`changed` — in favor
 //! of `targets: Vec<BlueprintRef>`, a plain list of the facts/blueprints the

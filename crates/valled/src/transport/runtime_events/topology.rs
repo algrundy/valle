@@ -86,7 +86,6 @@ pub async fn ensure_runtime_events_topology(
                 "could not create stream `{RUNTIME_EVENTS_DEAD_LETTER_STREAM}`: {error}"
             )
         })?;
-
     let consumer = stream
         .create_consumer(PullConfig {
             durable_name: Some(RUNTIME_EVENTS_CONSUMER.to_owned()),

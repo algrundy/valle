@@ -44,7 +44,7 @@ fn csv_demo_plan() -> anyhow::Result<TramPlan> {
         system_id: "csv-transform".into(),
         tram_id: "extract".into(),
         bindings: vec![binding("csv-to-json")?],
-        ecs_systems: vec![],
+        systems: vec![],
         transport: TransportPlan {
             input: InputTransport::Local,
             output: OutputTransport::Stdout,
@@ -247,6 +247,24 @@ fn serialization_round_trips_for_shared_documents() -> anyhow::Result<()> {
     let job = job()?;
     let job_bytes = serde_json::to_vec(&job)?;
     assert_eq!(serde_json::from_slice::<Job>(&job_bytes)?, job);
+    Ok(())
+}
+
+#[test]
+fn runner_plans_use_plain_system_naming_and_accept_the_legacy_field() -> anyhow::Result<()> {
+    let plan = csv_demo_plan()?;
+    let mut document = serde_json::to_value(&plan)?;
+    let object = document
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("runner plan did not serialize as an object"))?;
+
+    let systems = object
+        .remove("systems")
+        .ok_or_else(|| anyhow::anyhow!("runner plan omitted `systems`"))?;
+    assert!(!object.contains_key("ecs_systems"));
+
+    object.insert("ecs_systems".into(), systems);
+    assert_eq!(serde_json::from_value::<TramPlan>(document)?, plan);
     Ok(())
 }
 

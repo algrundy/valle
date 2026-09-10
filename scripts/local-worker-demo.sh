@@ -207,7 +207,7 @@ write_runner_plan() {
       }
     }
   ],
-  "ecs_systems": [],
+  "systems": [],
   "transport": {
     "input": {
       "kind": "nats",

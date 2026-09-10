@@ -1,9 +1,8 @@
 use std::collections::BTreeSet;
 
-use core::ecs::{
-    CommandBuffer, ComponentQuery, ComponentTypeId, ECS_SYSTEM_INPUT_CONTRACT, EcsWorld,
-    StoredComponent, SystemAccess, SystemContract, SystemId, SystemInput, TramId, WorldCommand,
-    WorldId,
+use core::world::{
+    CommandBuffer, ComponentQuery, ComponentTypeId, SYSTEM_INPUT_CONTRACT, StoredComponent,
+    SystemAccess, SystemContract, SystemId, SystemInput, TramId, WorldCommand, WorldId, WorldState,
 };
 use core::{
     components::ContractId,
@@ -42,7 +41,7 @@ fn query_matches_composition_and_changed_revision() -> anyhow::Result<()> {
     let system = movement_system();
     let world_id = WorldId::declared("fleet")?;
     let tram_id = TramId::declared("tram-42")?;
-    let mut world = EcsWorld::new(world_id.clone());
+    let mut world = WorldState::new(world_id.clone());
     world.apply(
         &system,
         &CommandBuffer {
@@ -91,7 +90,7 @@ fn command_buffers_are_atomic_authorized_and_idempotent() -> anyhow::Result<()> 
     let system = movement_system();
     let world_id = WorldId::declared("fleet")?;
     let tram_id = TramId::declared("tram-7")?;
-    let mut world = EcsWorld::new(world_id.clone());
+    let mut world = WorldState::new(world_id.clone());
     let spawn = CommandBuffer {
         schema_version: 1,
         world_id: world_id.clone(),
@@ -128,7 +127,7 @@ fn vact_system_input_carries_snapshots_not_query_ast() -> anyhow::Result<()> {
     let system = movement_system();
     let world_id = WorldId::declared("fleet")?;
     let tram_id = TramId::declared("tram-9")?;
-    let mut world = EcsWorld::new(world_id.clone());
+    let mut world = WorldState::new(world_id.clone());
     world.apply(
         &system,
         &CommandBuffer {
@@ -140,7 +139,7 @@ fn vact_system_input_carries_snapshots_not_query_ast() -> anyhow::Result<()> {
             commands: vec![WorldCommand::Spawn { tram_id }],
         },
     )?;
-    let snapshots = vec![core::ecs::TramSnapshot {
+    let snapshots = vec![core::world::TramSnapshot {
         tram_id: TramId::declared("tram-9")?,
         generation: 1,
         components: Default::default(),
@@ -188,12 +187,12 @@ fn vact_system_input_carries_snapshots_not_query_ast() -> anyhow::Result<()> {
         binding_id: "advance".into(),
         descriptor_ref: descriptor,
         inputs: vec![TypedObjectRef {
-            contract: ContractId::declared(ECS_SYSTEM_INPUT_CONTRACT)?,
+            contract: ContractId::declared(SYSTEM_INPUT_CONTRACT)?,
             object: snapshot,
         }],
         attempt: 0,
     };
     job.validate()?;
-    assert_eq!(job.inputs[0].contract.as_str(), ECS_SYSTEM_INPUT_CONTRACT);
+    assert_eq!(job.inputs[0].contract.as_str(), SYSTEM_INPUT_CONTRACT);
     Ok(())
 }

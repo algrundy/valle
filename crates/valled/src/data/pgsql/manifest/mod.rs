@@ -93,7 +93,12 @@ impl PostgresRepository {
             let graph = topology(manifest, world)?;
             insert_topology(&mut transaction, digest, &world.id, graph).await?;
         }
-        for deployment in deployments {
+        // `insert_world_deployment` takes a world-scoped advisory lock. A
+        // stable order prevents two multi-world submissions from taking the
+        // same locks in opposite order and deadlocking.
+        let mut ordered_deployments = deployments.iter().collect::<Vec<_>>();
+        ordered_deployments.sort_by(|left, right| left.world_id.cmp(&right.world_id));
+        for deployment in ordered_deployments {
             insert_world_deployment(&mut transaction, submission, digest, deployment).await?;
             activate_system_plans(&mut transaction, deployment).await?;
         }

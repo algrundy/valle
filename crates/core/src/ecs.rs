@@ -1,4 +1,4 @@
-//! ECS contracts shared by Valang, the control plane, workers, and API.
+//! World-state contracts shared by Valang, the control plane, workers, and API.
 //!
 //! A tram is deliberately only an identity. Components are inert versioned
 //! data, and systems are the only executable behavior. Systems never mutate a
@@ -13,12 +13,20 @@ use crate::objects::validate_token;
 
 /// Vact input contract used when a system processes a host-selected world
 /// snapshot. The generic `Job` carries the object reference and release.
-pub const ECS_SYSTEM_INPUT_CONTRACT: &str = "valle.ecs.system-input.v1";
+pub const SYSTEM_INPUT_CONTRACT: &str = "valle.ecs.system-input.v1";
 
-/// Vact output contract containing mutations proposed by an ECS system.
-pub const ECS_COMMAND_BUFFER_CONTRACT: &str = "valle.ecs.command-buffer.v1";
+/// Vact output contract containing mutations proposed by a world system.
+pub const COMMAND_BUFFER_CONTRACT: &str = "valle.ecs.command-buffer.v1";
 
-macro_rules! ecs_id {
+// The contract identifiers remain unchanged on the wire. These aliases keep
+// source compatibility while new code uses the domain language.
+#[deprecated(note = "use SYSTEM_INPUT_CONTRACT")]
+pub const ECS_SYSTEM_INPUT_CONTRACT: &str = SYSTEM_INPUT_CONTRACT;
+
+#[deprecated(note = "use COMMAND_BUFFER_CONTRACT")]
+pub const ECS_COMMAND_BUFFER_CONTRACT: &str = COMMAND_BUFFER_CONTRACT;
+
+macro_rules! world_id {
     ($name:ident, $label:literal) => {
         #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
         #[serde(try_from = "String")]
@@ -46,10 +54,10 @@ macro_rules! ecs_id {
     };
 }
 
-ecs_id!(WorldId, "world id");
-ecs_id!(TramId, "tram id");
-ecs_id!(ComponentTypeId, "component type id");
-ecs_id!(SystemId, "system id");
+world_id!(WorldId, "world id");
+world_id!(TramId, "tram id");
+world_id!(ComponentTypeId, "component type id");
+world_id!(SystemId, "system id");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -306,14 +314,14 @@ struct TramState {
 /// Reference world implementation used by local execution and contract tests.
 /// Production stores can implement the same revision and command semantics.
 #[derive(Debug, Clone)]
-pub struct EcsWorld {
+pub struct WorldState {
     id: WorldId,
     revision: u64,
     trams: BTreeMap<TramId, TramState>,
     applied: BTreeSet<String>,
 }
 
-impl EcsWorld {
+impl WorldState {
     pub fn new(id: WorldId) -> Self {
         Self {
             id,
@@ -439,6 +447,10 @@ impl EcsWorld {
         Ok(self.revision)
     }
 }
+
+/// Compatibility name for the earlier implementation terminology.
+#[deprecated(note = "use WorldState")]
+pub type EcsWorld = WorldState;
 
 fn require_generation<'a>(
     trams: &'a BTreeMap<TramId, TramState>,

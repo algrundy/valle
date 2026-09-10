@@ -8,8 +8,16 @@ LIMIT 1
 pub const RELEASE_EXISTS: &str =
     "SELECT EXISTS(SELECT 1 FROM component_releases WHERE component_id=$1 AND version=$2)";
 
-pub const SELECT_ACTIVE_ECS_SYSTEM_PLAN: &str =
+pub const SELECT_ACTIVE_SYSTEM_PLAN: &str =
     "SELECT plan FROM active_ecs_system_plans WHERE world_id = $1 AND system_id = $2";
+
+pub const LOCK_WORLD_DEPLOYMENTS: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
+
+pub const SELECT_NEXT_DEPLOYMENT_REVISION: &str = r#"
+SELECT COALESCE(MAX(revision), 0) + 1
+FROM system_deployments
+WHERE system_id = $1
+"#;
 
 pub const SELECT_SUBMISSION_BY_IDEMPOTENCY_KEY: &str = r#"
 SELECT id, status, source_digest, profile, author_plane, tenant_id
@@ -26,10 +34,10 @@ WHERE id = $1
 "#;
 
 pub const SELECT_SUBMISSION_DEPLOYMENTS: &str = r#"
-SELECT id, system_id, status, created_at
+SELECT id, system_id, revision, rollback_of, status, created_at
 FROM system_deployments
 WHERE manifest_digest = $1
-ORDER BY created_at, id
+ORDER BY system_id, revision
 "#;
 
 pub const SELECT_SUBMISSION_RUNNERS: &str = r#"

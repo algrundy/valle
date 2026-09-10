@@ -60,7 +60,7 @@ pub fn compile(
                     system.run_on
                 );
                 existing.bindings.extend(candidate.bindings);
-                existing.ecs_systems.extend(candidate.ecs_systems);
+                existing.systems.extend(candidate.systems);
             } else {
                 runners.push((candidate, minimum_replicas, maximum_replicas));
             }

@@ -123,7 +123,7 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<ValangManifest, 
 }
 
 // ---------------------------------------------------------------------
-// component (schema v3 ECS-data concept — unchanged since v4; see the doc
+// component (schema v3 world-state concept — unchanged since v4; see the doc
 // comment on `ValangManifest::components`)
 // ---------------------------------------------------------------------
 

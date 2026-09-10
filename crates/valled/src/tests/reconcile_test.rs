@@ -362,8 +362,8 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
     .unwrap();
 
     sqlx::query(
-        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status) \
-         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy')",
+        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status, revision) \
+         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy', 1)",
     )
     .bind(deployment_id)
     .bind(&digest)
@@ -550,8 +550,8 @@ async fn undeploy_phased_lifecycle_and_failure_retry() {
     .unwrap();
 
     sqlx::query(
-        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status) \
-         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy')",
+        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status, revision) \
+         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy', 1)",
     )
     .bind(deployment_id)
     .bind(&digest)
@@ -698,8 +698,8 @@ async fn one_running_deployment_per_world_enforced() {
 
     // Insert first running deployment: succeeds
     sqlx::query(
-        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status) \
-         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy')",
+        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status, revision) \
+         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy', 1)",
     )
     .bind(dep1)
     .bind(&digest)
@@ -710,8 +710,8 @@ async fn one_running_deployment_per_world_enforced() {
 
     // Insert second running deployment for same world: should fail due to unique index
     let duplicate_result = sqlx::query(
-        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status) \
-         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy')",
+        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status, revision) \
+         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy', 2)",
     )
     .bind(dep2)
     .bind(&digest)
@@ -757,8 +757,8 @@ async fn one_running_deployment_per_world_enforced() {
     .unwrap();
 
     sqlx::query(
-        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status) \
-         VALUES ($1, $2, $3, 'system', 'default', 'running', 'planned')",
+        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status, revision) \
+         VALUES ($1, $2, $3, 'system', 'default', 'running', 'planned', 2)",
     )
     .bind(dep2)
     .bind(&digest)

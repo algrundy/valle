@@ -26,13 +26,13 @@ test('acceptance and compilation alone never mean deployed', () => {
 
 test('readiness requires every deployment and every runner to be healthy', () => {
 	const submission = status('compiled');
-	submission.deployments = [{ deploymentId: 'd', worldId: 'w', status: 'healthy', runners: [] }];
+	submission.deployments = [{ deploymentId: 'd', worldId: 'w', revision: 1n, rollbackOf: '', status: 'healthy', runners: [] }];
 	assert.equal(submissionNotice(submission).terminal, false);
 	submission.deployments[0].runners.push({ runnerId: 'r', lane: 'system', status: 'starting', lastError: '' });
 	assert.equal(submissionNotice(submission).terminal, false);
 	submission.deployments[0].runners[0].status = 'healthy';
 	assert.equal(submissionNotice(submission).tone, 'ok');
-	submission.deployments.push({ deploymentId: 'd2', worldId: 'w2', status: 'starting', runners: [] });
+	submission.deployments.push({ deploymentId: 'd2', worldId: 'w2', revision: 1n, rollbackOf: '', status: 'starting', runners: [] });
 	assert.equal(submissionNotice(submission).tone, 'info');
 });
 
@@ -41,7 +41,7 @@ test('compile rejection and runtime failure are visible', () => {
 	rejected.diagnostic = 'invalid runner plan';
 	assert.equal(submissionNotice(rejected).text, 'invalid runner plan');
 	const failed = status('compiled');
-	failed.deployments = [{ deploymentId: 'd', worldId: 'w', status: 'failed', runners: [
+	failed.deployments = [{ deploymentId: 'd', worldId: 'w', revision: 1n, rollbackOf: '', status: 'failed', runners: [
 		{ runnerId: 'r', lane: 'service', status: 'failed', lastError: 'image missing' }
 	] }];
 	assert.equal(submissionNotice(failed).text, 'image missing');

@@ -12,7 +12,7 @@ pub struct DispatchJob {
     pub created_at: DateTime<Utc>,
 }
 
-/// The caller names an ECS system bound by a world. It never supplies query,
+/// The caller names a system bound by a world. It never supplies query,
 /// access, capability, or resource authority; valled resolves those from the
 /// active immutable system runner plan.
 #[derive(Debug, Clone)]
@@ -118,6 +118,8 @@ pub struct SubmissionStatus {
 pub struct SubmissionDeploymentStatus {
     pub deployment_id: Uuid,
     pub system_id: String,
+    pub revision: i64,
+    pub rollback_of: Option<Uuid>,
     pub status: String,
     pub created_at: DateTime<Utc>,
     pub runners: Vec<SubmissionRunnerStatus>,

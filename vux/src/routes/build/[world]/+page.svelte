@@ -417,7 +417,7 @@
 				<button type="button" onclick={startNewAttempt} disabled={busy !== 'idle'}>Submit a new attempt</button>
 			{/if}
 			{#each submission?.deployments ?? [] as deployment (deployment.deploymentId)}
-				<p>{deployment.worldId} · {deployment.status} · <code>{deployment.deploymentId}</code></p>
+				<p>{deployment.worldId} · revision {deployment.revision} · {deployment.status} · <code>{deployment.deploymentId}</code></p>
 				<ul>
 					{#each deployment.runners as runner (runner.runnerId)}
 						<li>{runner.runnerId} · {runner.lane} · {runner.status}{runner.lastError ? ` — ${runner.lastError}` : ''}</li>

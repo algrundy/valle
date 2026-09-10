@@ -4,8 +4,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-pub use valle_core::ecs::ComponentStorage;
 pub use valle_core::plans::RuntimeLane;
+pub use valle_core::world::ComponentStorage;
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 5;
 
@@ -16,7 +16,7 @@ pub struct ValangManifest {
     pub author_plane: AuthorPlane,
     pub source_digest: String,
     pub manifest_digest: String,
-    /// Inert ECS data components (schema v3 concept). Unchanged since v4 —
+    /// Inert world-state components (schema v3 concept). Unchanged since v4 —
     /// neither example this schema was built against declares one inline,
     /// and the redefinition gives "component" a different, executable
     /// meaning that isn't wired up yet. See `BlueprintRef`/`SystemManifest`
@@ -100,7 +100,7 @@ pub struct ComponentManifest {
 pub struct SystemManifest {
     pub id: String,
     pub version: String,
-    /// Whether this installation participates in a pooled ECS system runner
+    /// Whether this installation participates in a pooled system runner
     /// or owns a resident service runner. Source keyword: `lane`.
     #[serde(default)]
     pub runtime_lane: RuntimeLane,

@@ -9,9 +9,9 @@ use crate::{
         ComponentDescriptor, ComponentId, ComponentType, ComponentVersion, ContractId,
         HostCapability,
     },
-    ecs::{ComponentQuery, SystemAccess},
     jobs::InvocationLimits,
     objects::validate_token,
+    world::{ComponentQuery, SystemAccess},
 };
 
 /// One independently deployed subscription and its complete runtime authority.
@@ -23,10 +23,10 @@ pub struct TramPlan {
 
     pub bindings: Vec<ComponentBinding>,
 
-    /// ECS v3 system query/access contracts hosted by this runner. Empty for
-    /// legacy component-invocation plans.
-    #[serde(default)]
-    pub ecs_systems: Vec<EcsSystemPlan>,
+    /// System query/access contracts hosted by this runner. Empty for legacy
+    /// component-invocation plans. The alias keeps existing MinIO plans valid.
+    #[serde(default, alias = "ecs_systems")]
+    pub systems: Vec<SystemExecutionPlan>,
 
     pub transport: TransportPlan,
     pub security: SecurityPlan,
@@ -38,8 +38,8 @@ pub struct TramPlan {
 ///
 /// Systems and services intentionally share the same verified byte-artifact
 /// and invocation contracts. The lane says whether those bindings are pooled
-/// ECS work or one resident service; it does not weaken artifact verification
-/// or introduce a native executable format.
+/// system work or one resident service; it does not weaken artifact
+/// verification or introduce a native executable format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeLane {
@@ -93,15 +93,15 @@ impl TramPlan {
                 "a service runner must contain exactly one service binding"
             );
             anyhow::ensure!(
-                self.ecs_systems.is_empty(),
-                "a service runner cannot declare ECS system contracts"
+                self.systems.is_empty(),
+                "a service runner cannot declare system execution contracts"
             );
         }
-        for system in &self.ecs_systems {
+        for system in &self.systems {
             system.validate()?;
             anyhow::ensure!(
                 seen.contains(system.binding_id.as_str()),
-                "ECS system references an unknown runner binding `{}`",
+                "system execution plan references an unknown runner binding `{}`",
                 system.binding_id
             );
         }
@@ -144,24 +144,28 @@ impl TramPlan {
     }
 }
 
-/// ECS contract attached to a compatibility runner binding.
+/// Query and access authority attached to one runner binding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EcsSystemPlan {
+pub struct SystemExecutionPlan {
     pub binding_id: String,
     pub query: ComponentQuery,
     pub access: SystemAccess,
 }
 
-impl EcsSystemPlan {
+impl SystemExecutionPlan {
     fn validate(&self) -> anyhow::Result<()> {
-        validate_token("ECS system binding id", &self.binding_id)?;
+        validate_token("system execution binding id", &self.binding_id)?;
         self.query.validate()?;
         self.access.validate_for(&self.query)
     }
 }
 
+/// Compatibility name for code compiled against the earlier ECS terminology.
+#[deprecated(note = "use SystemExecutionPlan")]
+pub type EcsSystemPlan = SystemExecutionPlan;
+
 /// Preferred v3 name. `TramPlan` remains the serialized v2 name during the
-/// rolling migration; domain trams live in `crate::ecs` and are never runners.
+/// rolling migration; domain trams live in `crate::world` and are never runners.
 pub type SystemRunnerPlan = TramPlan;
 
 /// What one component may be invoked as within a `TramPlan`,

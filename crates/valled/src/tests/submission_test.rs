@@ -340,11 +340,13 @@ fn compiled_status_serializes_deployments_and_runners_in_a_stable_shape() {
     document.deployments = vec![SubmissionDeploymentStatus {
         deployment_id: Uuid::parse_str("00000000-0000-0000-0000-0000000000bb").unwrap(),
         system_id: "demo".into(),
+        revision: 1,
+        rollback_of: None,
         status: "planned".into(),
         created_at: chrono::DateTime::from_timestamp(1_700_000_006, 0).unwrap(),
         runners: vec![SubmissionRunnerStatus {
             runner_id: "csv".into(),
-            runner_kind: "ecs_system_runner".into(),
+            runner_kind: "system_runner".into(),
             status: "planned".into(),
             plan_bucket: Some("valle-plans".into()),
             plan_key: Some("deployments/demo/runners/csv/".to_owned() + &"c".repeat(64) + ".json"),
@@ -372,11 +374,13 @@ fn compiled_status_serializes_deployments_and_runners_in_a_stable_shape() {
             "deployments": [{
                 "deployment_id": "00000000-0000-0000-0000-0000000000bb",
                 "system_id": "demo",
+                "revision": 1,
+                "rollback_of": null,
                 "status": "planned",
                 "created_at": "2023-11-14T22:13:26Z",
                 "runners": [{
                     "runner_id": "csv",
-                    "runner_kind": "ecs_system_runner",
+                    "runner_kind": "system_runner",
                     "status": "planned",
                     "plan_bucket": "valle-plans",
                     "plan_key": format!("deployments/demo/runners/csv/{}.json", "c".repeat(64)),

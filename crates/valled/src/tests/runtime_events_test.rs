@@ -36,8 +36,8 @@ async fn fixture_deployment(pool: &sqlx::PgPool, world_id: &str, runners: &[(&st
     .unwrap();
 
     sqlx::query(
-        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status) \
-         VALUES ($1, $2, $3, 'system', 'default', 'running', 'starting')",
+        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status, revision) \
+         VALUES ($1, $2, $3, 'system', 'default', 'running', 'starting', 1)",
     )
     .bind(deployment_id)
     .bind(&digest)

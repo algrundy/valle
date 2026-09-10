@@ -27,12 +27,15 @@ fn status_selects_the_latest_deployment_per_world_even_if_history_is_unordered()
     let old = SubmissionDeploymentStatus {
         deployment_id: uuid::Uuid::from_u128(1),
         system_id: "one".into(),
+        revision: 1,
+        rollback_of: None,
         status: "failed".into(),
         created_at: std::time::SystemTime::UNIX_EPOCH.into(),
         runners: vec![],
     };
     let mut new = old.clone();
     new.deployment_id = uuid::Uuid::from_u128(2);
+    new.revision = 2;
     new.status = "healthy".into();
     let mut other = old.clone();
     other.system_id = "two".into();

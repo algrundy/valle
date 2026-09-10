@@ -2,15 +2,14 @@ use std::collections::{BTreeSet, HashSet};
 
 use async_trait::async_trait;
 use uuid::Uuid;
-use valle_core::plans::InputTransport;
 
 use crate::{
     deploy::runtime::{
         ExpectedInstance, InstanceProbe, RunnerHealth, RunnerOutcome, RuntimeActuator,
         RuntimeCleanup,
         docker::{
-            aux::{consumer_does_not_exist, container_name, stream_does_not_exist},
-            proto::{LABEL_DEPLOYMENT, LABEL_MANAGED_BY, MANAGED_BY, RUNS_STREAM},
+            aux::container_name,
+            proto::{LABEL_DEPLOYMENT, LABEL_MANAGED_BY, MANAGED_BY},
         },
     },
     proto::deploy::DeploymentPlan,
@@ -100,44 +99,14 @@ impl RuntimeActuator for DockerActuator {
         let instances_removed = self
             .remove_deployment_containers(deployment.deployment_id)
             .await?;
-        let Some(jetstream) = &self.jetstream else {
-            anyhow::ensure!(
-                !deployment.runners.iter().any(|runner| matches!(
-                    runner.plan.transport.input,
-                    InputTransport::Nats { .. }
-                )),
-                "cannot clean up NATS consumers for deployment {} without JetStream",
-                deployment.deployment_id
-            );
-            return Ok(RuntimeCleanup {
-                instances_removed,
-                consumers_removed: Vec::new(),
-            });
-        };
-        let stream = match jetstream.get_stream(RUNS_STREAM).await {
-            Ok(stream) => Some(stream),
-            Err(error) if stream_does_not_exist(&error) => None,
-            Err(error) => anyhow::bail!("could not inspect stream `{RUNS_STREAM}`: {error}"),
-        };
-        let mut consumers_removed = Vec::new();
-        if let Some(stream) = stream {
-            for runner in &deployment.runners {
-                let InputTransport::Nats { consumer, .. } = &runner.plan.transport.input else {
-                    continue;
-                };
-                match stream.delete_consumer(consumer).await {
-                    Ok(_) => consumers_removed.push(consumer.clone()),
-                    Err(error) if consumer_does_not_exist(&error) => {}
-                    Err(error) => anyhow::bail!("could not delete consumer `{consumer}`: {error}"),
-                }
-            }
-        }
+
+        let consumers_removed = self.remove_deployment_topology(deployment).await?;
+
         Ok(RuntimeCleanup {
             instances_removed,
             consumers_removed,
         })
     }
-
     async fn probe_instance(&self, expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe> {
         self.probe_expected_instance(expected).await
     }

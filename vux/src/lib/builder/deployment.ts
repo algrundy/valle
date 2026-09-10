@@ -6,6 +6,8 @@ export type Submission = {
 	deployments: {
 		deploymentId: string;
 		worldId: string;
+		revision: bigint;
+		rollbackOf: string;
 		status: string;
 		runners: { runnerId: string; lane: string; status: string; lastError: string }[];
 	}[];

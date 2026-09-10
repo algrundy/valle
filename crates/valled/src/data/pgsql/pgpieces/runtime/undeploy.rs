@@ -23,7 +23,7 @@ use crate::{
 impl PostgresRepository {
     /// Atomically records stop intent for a world in PostgreSQL: sets desired_state
     /// to 'stopped', status to 'stopping', records stop_requested_at, clears any
-    /// previous runtime error, and drops active ECS system plans so no new work can
+    /// previous runtime error, and drops active system plans so no new work can
     /// be scheduled. Runtime instances remain intact until cleanup completes.
     pub async fn request_undeploy_world(
         &self,
@@ -64,7 +64,7 @@ impl PostgresRepository {
 
     /// Atomically records stop intent for a specific deployment in PostgreSQL: sets
     /// desired_state to 'stopped', status to 'stopping', records stop_requested_at,
-    /// clears previous error, and deletes active ECS system plans if no other active
+    /// clears previous error, and deletes active system plans if no other active
     /// deployment remains for its world. Runtime instances remain intact until cleanup.
     pub async fn request_undeploy_deployment(
         &self,

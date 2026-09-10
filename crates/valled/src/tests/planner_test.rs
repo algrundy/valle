@@ -54,9 +54,9 @@ world demo {
     let runner = &deployments[0].runners[0];
     assert_eq!(deployments[0].runners.len(), 1);
     assert_eq!(runner.plan.bindings.len(), 2);
-    assert_eq!(runner.plan.ecs_systems.len(), 2);
+    assert_eq!(runner.plan.systems.len(), 2);
     assert!(
-        runner.plan.ecs_systems[0]
+        runner.plan.systems[0]
             .query
             .changed
             .iter()

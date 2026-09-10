@@ -7,7 +7,7 @@ use valang::{
 
 use crate::proto::domain::{ResourceOwner, Topology, TopologyEdge, TopologyNode};
 
-/// Builds the ECS access graph for one world by deriving the shared
+/// Builds the system access graph for one world by deriving the shared
 /// shared Valang world graph and translating it into this crate's deployment
 /// types. Read edges point from components/blueprints to systems; write
 /// edges point from systems to components/blueprints.

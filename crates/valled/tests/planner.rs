@@ -57,9 +57,9 @@ world demo {
     let runner = &deployments[0].runners[0];
     assert_eq!(deployments[0].runners.len(), 1);
     assert_eq!(runner.plan.bindings.len(), 2);
-    assert_eq!(runner.plan.ecs_systems.len(), 2);
+    assert_eq!(runner.plan.systems.len(), 2);
     assert!(
-        runner.plan.ecs_systems[0]
+        runner.plan.systems[0]
             .query
             .changed
             .iter()
@@ -105,7 +105,7 @@ world demo {
         .find(|runner| runner.plan.tram_id == "fact-store")
         .expect("service owns a runner named for its installation");
     assert_eq!(service.plan.runtime_lane()?, RuntimeLane::Service);
-    assert!(service.plan.ecs_systems.is_empty());
+    assert!(service.plan.systems.is_empty());
     assert_eq!(
         service.plan.bindings[0].component_type,
         valle_core::components::ComponentType::Service
