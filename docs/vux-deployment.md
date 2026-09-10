@@ -1,7 +1,9 @@
 # Deploy a Vux map through Valled
 
 The builder now uses the real control-plane intake, not placeholder deployment
-receipts:
+receipts. The authoritative state model, staged replacement behavior, runtime
+execution path, and current limitations are documented in
+[the deployment lifecycle](deployment-lifecycle.md).
 
 ```text
 Vux map (symbols, links, settings)
@@ -67,9 +69,11 @@ environment. The worker build still requires Valle and Vact as sibling repos.
    diagnostics. Compilation alone does not verify registered component releases.
 5. Click **Deploy**. Vux validates an immutable snapshot and submits exactly its
    digest. Edits made during validation require another attempt.
-6. Watch the submission panel. `pending`/`compiling` mean queued work;
-   `compiled` means Valled compiled it, not that containers are ready. Only
-   healthy deployments with healthy runners are shown as deployed.
+6. Watch the submission panel. `pending`/`compiling` mean queued or compiling
+   work, and `deploying` means candidate runners are being started and checked.
+   With the Docker actuator, `compiled` is recorded only after every candidate
+   is healthy and the submission has been promoted. The `plan-only` actuator is
+   an explicit exception: it can promote plans without running containers.
 
 The panel includes real submission and deployment IDs, runner states and errors.
 Valled stores deployment history by manifest; the panel shows the latest attempt
