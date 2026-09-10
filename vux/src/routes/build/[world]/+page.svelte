@@ -327,7 +327,9 @@
 				(diagnostic) => diagnostic.severity === 'error'
 			);
 			notice = { tone: 'bad', text: first ? `${first.message} ${first.remedy}` : 'Deployment was refused.' };
-			plan = receipt.plan;
+			plan = receipt.live ? receipt.plan : {
+				...fresh, deployable: false, diagnostics: [...fresh.diagnostics, ...receipt.plan.diagnostics]
+			};
 		}
 	}
 

@@ -880,14 +880,14 @@ export type CommitReceipt = Message<"valle.v1.CommitReceipt"> & {
   plan?: CompositionPlan | undefined;
 
   /**
-   * Server-side identity of the deployment, for watching it afterwards.
+   * Reserved for compatibility. Deployment ids arrive through submission status.
    *
    * @generated from field: string deployment_id = 3;
    */
   deploymentId: string;
 
   /**
-   * Feed this to ExecutionService.WatchExecution.
+   * Reserved for compatibility. Deployment does not start an execution.
    *
    * @generated from field: string execution_id = 4;
    */

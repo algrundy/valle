@@ -237,7 +237,8 @@ async fn public_api_plans_commits_and_replays_a_composition() {
 
     // A repeated button press with the same key returns the first result.
     // A new API instance has no local receipt cache: durable inbox replay.
-    let replay = ComposerApi::new(AppState::default()).with_inbox(inbox)
+    let replay = ComposerApi::new(AppState::default())
+        .with_inbox(inbox)
         .commit_composition(Request::new(request))
         .await
         .expect("replayed request succeeds")

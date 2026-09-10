@@ -39,7 +39,10 @@ pub fn lower(composition: &Composition) -> Result<Lowering, Diagnostic> {
             continue;
         };
         let port = if link.from_port.is_empty() {
-            composition.symbols.iter().find(|symbol| symbol.id == link.from_symbol_id)
+            composition
+                .symbols
+                .iter()
+                .find(|symbol| symbol.id == link.from_symbol_id)
                 .and_then(|symbol| catalog::find(&symbol.catalog_ref))
                 .and_then(|item| (item.produces.len() == 1).then(|| item.produces[0].name))
                 .unwrap_or("out")
@@ -113,10 +116,18 @@ pub fn lower(composition: &Composition) -> Result<Lowering, Diagnostic> {
     }
 
     // Keep spaces and slug-equivalent composition ids from sharing a runtime.
-    let identity = format!("{}:{}{}:{}", composition.space_id.len(), composition.space_id,
-        composition.composition_id.len(), composition.composition_id);
-    let world_id = format!("{}-{}", slug(&composition.composition_id, "world"),
-        &blake3::hash(identity.as_bytes()).to_hex()[..12]);
+    let identity = format!(
+        "{}:{}{}:{}",
+        composition.space_id.len(),
+        composition.space_id,
+        composition.composition_id.len(),
+        composition.composition_id
+    );
+    let world_id = format!(
+        "{}-{}",
+        slug(&composition.composition_id, "world"),
+        &blake3::hash(identity.as_bytes()).to_hex()[..12]
+    );
     let bound = names
         .values()
         .map(|name| format!("{name}@1.0.0"))

@@ -17,11 +17,11 @@ mod proto;
 pub(crate) mod submissions;
 
 #[cfg(test)]
-mod tests;
+mod handoff_test;
 #[cfg(test)]
 mod submission_tests;
 #[cfg(test)]
-mod handoff_test;
+mod tests;
 mod validation;
 
 use std::collections::HashMap;
@@ -177,10 +177,14 @@ impl ComposerService for ComposerApi {
             .ok_or_else(|| Status::invalid_argument("a commit needs a composition"))?;
 
         if request.request_key.trim().is_empty() || request.request_key.len() > 200 {
-            return Err(Status::invalid_argument("a commit needs a request key of 1–200 bytes"));
+            return Err(Status::invalid_argument(
+                "a commit needs a request key of 1–200 bytes",
+            ));
         }
         if CommitIntent::try_from(request.intent).ok() != Some(CommitIntent::Deploy) {
-            return Err(Status::unimplemented("Only Deploy is wired to Valled from the composer; use Valled for retirement."));
+            return Err(Status::unimplemented(
+                "Only Deploy is wired to Valled from the composer; use Valled for retirement.",
+            ));
         }
 
         let plan = resolve(&composition);
@@ -212,22 +216,35 @@ impl ComposerService for ComposerApi {
 
         let lowered = lower::lower(&composition)
             .map_err(|_| Status::internal("validated composition could not be lowered"))?;
-        let source = valled::cli::submit::validate_source("Vux composition", lowered.source.as_bytes())
-            .map_err(|error| Status::invalid_argument(error.to_string()))?;
+        let source =
+            valled::cli::submit::validate_source("Vux composition", lowered.source.as_bytes())
+                .map_err(|error| Status::invalid_argument(error.to_string()))?;
         // The database owns idempotency across retries AND Vapi restarts.
         // Length framing avoids ambiguous space/composition separators.
-        let namespace = format!("{}:{}{}:{}", composition.space_id.len(), composition.space_id,
-            composition.composition_id.len(), composition.composition_id);
-        let submitted = self.inbox()?.submit(&valled::proto::domain::NewSubmission {
-            id: uuid::Uuid::new_v4(),
-            source: source.source,
-            source_digest: source.source_digest,
-            profile: "valle".into(),
-            author_plane: "system".into(),
-            tenant_id: Some(composition.space_id),
-            submitted_by: "vapi-composer".into(),
-            idempotency_key: format!("{}:{}", blake3::hash(namespace.as_bytes()).to_hex(), request.request_key),
-        }).await?;
+        let namespace = format!(
+            "{}:{}{}:{}",
+            composition.space_id.len(),
+            composition.space_id,
+            composition.composition_id.len(),
+            composition.composition_id
+        );
+        let submitted = self
+            .inbox()?
+            .submit(&valled::proto::domain::NewSubmission {
+                id: uuid::Uuid::new_v4(),
+                source: source.source,
+                source_digest: source.source_digest,
+                profile: "valle".into(),
+                author_plane: "system".into(),
+                tenant_id: Some(composition.space_id),
+                submitted_by: "vapi-composer".into(),
+                idempotency_key: format!(
+                    "{}:{}",
+                    blake3::hash(namespace.as_bytes()).to_hex(),
+                    request.request_key
+                ),
+            })
+            .await?;
 
         Ok(Response::new(CommitReceipt {
             accepted: true,
@@ -247,28 +264,44 @@ impl ComposerService for ComposerApi {
         let request = request.into_inner();
         let id = uuid::Uuid::parse_str(&request.submission_id)
             .map_err(|_| Status::invalid_argument("invalid submission id"))?;
-        let status = self.inbox()?.status(id).await?
-            .filter(|row| row.tenant_id.as_deref() == Some(request.space_id.as_str())
-                && row.submitted_by == "vapi-composer")
+        let status = self
+            .inbox()?
+            .status(id)
+            .await?
+            .filter(|row| {
+                row.tenant_id.as_deref() == Some(request.space_id.as_str())
+                    && row.submitted_by == "vapi-composer"
+            })
             .ok_or_else(|| Status::not_found("composition submission not found in this space"))?;
         Ok(Response::new(crate::proto::CompositionSubmission {
             submission_id: status.submission_id.to_string(),
             status: status.status,
             source_digest: status.source_digest,
-            diagnostic: status.diagnostics.as_ref()
-                .and_then(|value| value.get("message")).and_then(|value| value.as_str())
-                .unwrap_or_default().into(),
-            deployments: status.deployments.into_iter().map(|deployment| crate::proto::CompositionDeployment {
-                deployment_id: deployment.deployment_id.to_string(),
-                world_id: deployment.system_id,
-                status: deployment.status,
-                runners: deployment.runners.into_iter().map(|runner| crate::proto::CompositionRunner {
-                    runner_id: runner.runner_id,
-                    lane: runner.runner_kind,
-                    status: runner.status,
-                    last_error: runner.last_error.unwrap_or_default(),
-                }).collect(),
-            }).collect(),
+            diagnostic: status
+                .diagnostics
+                .as_ref()
+                .and_then(|value| value.get("message"))
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .into(),
+            deployments: submissions::latest_deployments(status.deployments)
+                .into_iter()
+                .map(|deployment| crate::proto::CompositionDeployment {
+                    deployment_id: deployment.deployment_id.to_string(),
+                    world_id: deployment.system_id,
+                    status: deployment.status,
+                    runners: deployment
+                        .runners
+                        .into_iter()
+                        .map(|runner| crate::proto::CompositionRunner {
+                            runner_id: runner.runner_id,
+                            lane: runner.runner_kind,
+                            status: runner.status,
+                            last_error: runner.last_error.unwrap_or_default(),
+                        })
+                        .collect(),
+                })
+                .collect(),
         }))
     }
 }
