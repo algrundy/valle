@@ -72,7 +72,7 @@ fn validate_world_system_versions(
         if let Some(Value::Ident(version)) = declaration.fields.get("version") {
             system_versions.insert(declaration.name.as_str(), version.as_str());
         }
-        // A missing or malformed `version` is reported by `lower_system`;
+        // A missing or malformed `version` is reported by `lower_picture`;
         // this pass only cross-checks versions that are actually present.
     }
 

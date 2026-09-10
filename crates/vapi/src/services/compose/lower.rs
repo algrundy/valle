@@ -68,6 +68,10 @@ pub fn lower(composition: &Composition) -> Result<Lowering, Diagnostic> {
         source.push_str(&format!("system {name} {{\n"));
         source.push_str("    version: 1.0.0\n");
         source.push_str(&format!("    uses: {}\n", item.component));
+        source.push_str(&format!(
+            "    lane: {}\n",
+            if item.resident { "service" } else { "system" }
+        ));
         source.push_str(&format!("    role: {}\n", item.role));
 
         let read_list = reads.get(&symbol.id).cloned().unwrap_or_default();

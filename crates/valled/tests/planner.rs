@@ -7,7 +7,7 @@ use valle_core::{
         WIT_CONTRACT_MEDIA_TYPE,
     },
     objects::{ContentDigest, ObjectRef},
-    plans::{ComponentBinding, InputTransport},
+    plans::{ComponentBinding, InputTransport, RuntimeLane},
 };
 use valled::{deploy::planner, proto::deploy::DeploymentConfig};
 
@@ -69,6 +69,48 @@ world demo {
         &runner.plan.transport.input,
         InputTransport::Nats { subject, .. } if subject == "valle.worlds.demo.documents.runs"
     ));
+    Ok(())
+}
+
+#[test]
+fn services_get_independent_resident_runners() -> anyhow::Result<()> {
+    let source = r#"
+system compile-facts {
+ version: 1.0.0
+ uses: valle:fact-compiler@1.0.0
+ match: { all: [records] }
+ reads: [records]
+ writes: [facts]
+ run-on: facts
+}
+system fact-store {
+ version: 1.0.0
+ uses: valle:fact-store@1.0.0
+ lane: service
+ reads: [facts]
+ run-on: facts
+}
+world demo {
+ version: 1.0.0
+ systems: [compile-facts@1.0.0, fact-store@1.0.0]
+}
+"#;
+    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle))?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+    let runners = &deployments[0].runners;
+
+    assert_eq!(runners.len(), 2);
+    let service = runners
+        .iter()
+        .find(|runner| runner.plan.tram_id == "fact-store")
+        .expect("service owns a runner named for its installation");
+    assert_eq!(service.plan.runtime_lane()?, RuntimeLane::Service);
+    assert!(service.plan.ecs_systems.is_empty());
+    assert_eq!(
+        service.plan.bindings[0].component_type,
+        valle_core::components::ComponentType::Service
+    );
+    assert!(service.plan.bindings[0].emits.is_empty());
     Ok(())
 }
 

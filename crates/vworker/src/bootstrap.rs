@@ -1,6 +1,6 @@
 use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
-use valle_core::plans::TramPlan;
+use valle_core::plans::{RuntimeLane, TramPlan};
 
 use crate::PlanBlobStore;
 
@@ -92,6 +92,7 @@ pub struct PlanSummary<'a> {
     pub key: &'a str,
     pub digest_algorithm: &'static str,
     pub digest: &'a str,
+    pub lane: RuntimeLane,
     pub system: &'a str,
     pub tram: &'a str,
     pub bindings: usize,
@@ -157,6 +158,10 @@ impl PlanSource {
             key: &self.object.key,
             digest_algorithm: "blake3",
             digest: &self.digest,
+            lane: self
+                .plan
+                .runtime_lane()
+                .expect("a loaded plan has already been validated"),
             system: &self.plan.system_id,
             tram: &self.plan.tram_id,
             maximum_concurrency: self.plan.worker.maximum_concurrency,

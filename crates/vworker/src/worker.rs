@@ -25,7 +25,8 @@ use crate::{
     HealthFile, WorkerError, adapters::RuntimeStatusPublisher,
     component_cache::CompiledComponentCache,
 };
-use tokio::{sync::Mutex, task::JoinSet};
+use std::sync::Mutex;
+use tokio::task::JoinSet;
 
 #[derive(Debug, Clone)]
 pub struct WorkerConfig {
@@ -398,20 +399,32 @@ impl Worker {
             component.digest().hex(),
             wit_contract.digest().hex()
         );
-        // Serialize cache misses so concurrent deliveries of the same new
-        // component cannot trigger a compilation stampede.
-        let (compiled, cache_hit) = {
-            let mut components = self.components.lock().await;
+        // The LRU metadata is shared by concurrent deliveries, but compilation
+        // is not. Keep the synchronous lock around only the tiny map mutation;
+        // independent cache misses may compile concurrently. A second lookup
+        // resolves the benign race where two jobs compile the same digest.
+        let cached = self
+            .components
+            .lock()
+            .map_err(|_| WorkerError::Compilation("component cache lock poisoned".into()))?
+            .get(&cache_key);
+        let (compiled, cache_hit) = if let Some(compiled) = cached {
+            (compiled, true)
+        } else {
+            let candidate = self
+                .engine
+                .compile(&descriptor, &component, &wit_contract)
+                .await
+                .map_err(|error| WorkerError::Compilation(error.to_string()))?;
+            let mut components = self
+                .components
+                .lock()
+                .map_err(|_| WorkerError::Compilation("component cache lock poisoned".into()))?;
             if let Some(compiled) = components.get(&cache_key) {
                 (compiled, true)
             } else {
-                let compiled = self
-                    .engine
-                    .compile(&descriptor, &component, &wit_contract)
-                    .await
-                    .map_err(|error| WorkerError::Compilation(error.to_string()))?;
-                components.insert(cache_key, component.size_bytes(), Arc::clone(&compiled));
-                (compiled, false)
+                components.insert(cache_key, component.size_bytes(), Arc::clone(&candidate));
+                (candidate, false)
             }
         };
         self.record_audit(

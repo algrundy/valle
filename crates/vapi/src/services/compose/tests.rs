@@ -161,6 +161,32 @@ fn resolve_compiles_the_lowered_valang() {
     assert!(plan.deployable, "{:#?}", plan.diagnostics);
 }
 
+#[test]
+fn resident_catalog_items_lower_to_the_service_lane() {
+    let composition = Composition {
+        composition_version: 1,
+        space_id: "service-test".into(),
+        composition_id: "service-test".into(),
+        title: "Service test".into(),
+        symbols: vec![symbol(
+            "service",
+            "Fact store",
+            "catalog/fact-store",
+            SymbolKind::Service,
+        )],
+        links: vec![],
+        settings: None,
+    };
+    let lowering = lower(&composition).expect("service lowers");
+    let manifest = valang::compile(&lowering.source, crate::catalog::compile_options())
+        .expect("lowered service compiles");
+
+    assert_eq!(
+        manifest.systems[0].runtime_lane,
+        valang::RuntimeLane::Service
+    );
+}
+
 #[tokio::test]
 async fn public_api_plans_commits_and_replays_a_composition() {
     let api = ComposerApi::new(AppState::default());

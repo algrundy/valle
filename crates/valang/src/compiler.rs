@@ -90,7 +90,7 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<ValangManifest, 
     for declaration in &parsed.declarations {
         match declaration.kind.as_str() {
             "component" => components.push(lower_component(declaration, source)?),
-            "system" => systems.push(lower_system(declaration, source)?),
+            "system" => systems.push(lower_picture(declaration, source)?),
             "world" => worlds.push(lower_world(declaration, source)?),
             "query" => queries.push(lower_query(declaration, source)?),
             "search" => searches.push(lower_search(declaration, source)?),
@@ -136,7 +136,7 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<ValangManifest, 
 }
 
 // ---------------------------------------------------------------------
-// component (schema v3 ECS-data concept — unchanged in v4; see the doc
+// component (schema v3 ECS-data concept — unchanged since v4; see the doc
 // comment on `ValangManifest::components`)
 // ---------------------------------------------------------------------
 
@@ -185,12 +185,18 @@ fn lower_component(
 // system
 // ---------------------------------------------------------------------
 
-fn lower_system(
+fn lower_picture(
     declaration: &ParsedDeclaration,
     source: &str,
 ) -> Result<SystemManifest, CompileError> {
     let version = req_text(declaration, "version", source)?.to_owned();
     let uses = blueprint_ref(req(declaration, "uses", source)?, declaration, source)?;
+    let runtime_lane = opt_text(declaration, "lane")
+        .unwrap_or("system")
+        .parse::<RuntimeLane>()
+        .map_err(|error| {
+            CompileError::new(error.to_string(), source, declaration.location.offset)
+        })?;
     let role = opt_text(declaration, "role").map(str::to_owned);
     let on = ident_list(opt(declaration, "on"), declaration, source)?;
 
@@ -226,6 +232,7 @@ fn lower_system(
         &declaration.name,
         &version,
         &uses,
+        runtime_lane,
         &role,
         &on,
         &r#match,
@@ -241,6 +248,7 @@ fn lower_system(
         id: declaration.name.clone(),
         version,
         uses,
+        runtime_lane,
         role,
         on,
         r#match,

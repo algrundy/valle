@@ -10,8 +10,8 @@ use core::{
     jobs::{InvocationLimits, Job, TypedObjectRef},
     objects::{ContentDigest, ObjectRef, SignedObjectRef},
     plans::{
-        ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan, TramPlan,
-        TransportPlan, WorkerPlan,
+        ComponentBinding, InputTransport, OutputTransport, RuntimeLane, ScopePolicy, SecurityPlan,
+        TramPlan, TransportPlan, WorkerPlan,
     },
     transport::WorkEnvelope,
 };
@@ -158,6 +158,37 @@ fn duplicate_binding_ids_are_rejected() -> anyhow::Result<()> {
     plan.bindings.push(second);
     let error = plan.validate().expect_err("duplicate binding id must fail");
     assert!(error.to_string().contains("duplicate component binding id"));
+    Ok(())
+}
+
+#[test]
+fn binding_kind_selects_the_runtime_lane() -> anyhow::Result<()> {
+    let system = csv_demo_plan()?;
+    assert_eq!(system.runtime_lane()?, RuntimeLane::System);
+
+    let mut service = csv_demo_plan()?;
+    service.bindings[0].component_type = ComponentType::Service;
+    service.bindings[0].emits.clear();
+    assert_eq!(service.runtime_lane()?, RuntimeLane::Service);
+    service.validate()?;
+
+    let mut service_descriptor = descriptor()?;
+    service_descriptor.emits.clear();
+    service_descriptor.validate()?;
+    service.bindings[0].authorize_descriptor(&service_descriptor)?;
+    Ok(())
+}
+
+#[test]
+fn a_runner_cannot_mix_system_and_service_bindings() -> anyhow::Result<()> {
+    let mut plan = csv_demo_plan()?;
+    let mut service = binding("fact-store")?;
+    service.component_type = ComponentType::Service;
+    plan.bindings.push(service);
+    let error = plan
+        .validate()
+        .expect_err("mixed lifecycle lanes must fail");
+    assert!(error.to_string().contains("mixes service and system"));
     Ok(())
 }
 

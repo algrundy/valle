@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +34,39 @@ pub struct TramPlan {
     pub worker: WorkerPlan,
 }
 
+/// The lifecycle lane selected for a pinned runner plan.
+///
+/// Systems and services intentionally share the same verified byte-artifact
+/// and invocation contracts. The lane says whether those bindings are pooled
+/// ECS work or one resident service; it does not weaken artifact verification
+/// or introduce a native executable format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeLane {
+    System,
+    Service,
+}
+
+impl Default for RuntimeLane {
+    fn default() -> Self {
+        Self::System
+    }
+}
+
+impl FromStr for RuntimeLane {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "system" => Ok(Self::System),
+            "service" => Ok(Self::Service),
+            other => {
+                anyhow::bail!("unsupported runtime lane `{other}`; expected `system` or `service`")
+            }
+        }
+    }
+}
+
 impl TramPlan {
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -52,6 +86,17 @@ impl TramPlan {
                 binding.id
             );
         }
+        let lane = self.runtime_lane()?;
+        if lane == RuntimeLane::Service {
+            anyhow::ensure!(
+                self.bindings.len() == 1,
+                "a service runner must contain exactly one service binding"
+            );
+            anyhow::ensure!(
+                self.ecs_systems.is_empty(),
+                "a service runner cannot declare ECS system contracts"
+            );
+        }
         for system in &self.ecs_systems {
             system.validate()?;
             anyhow::ensure!(
@@ -63,6 +108,29 @@ impl TramPlan {
 
         self.audit.validate()?;
         self.worker.validate()
+    }
+
+    /// Derives the runtime lane from the binding kinds so old serialized
+    /// system plans remain valid without adding another required wire field.
+    /// A runner may not mix resident services with pooled system bindings.
+    pub fn runtime_lane(&self) -> anyhow::Result<RuntimeLane> {
+        let contains_service = self
+            .bindings
+            .iter()
+            .any(|binding| binding.component_type == ComponentType::Service);
+        let contains_system = self
+            .bindings
+            .iter()
+            .any(|binding| binding.component_type != ComponentType::Service);
+        anyhow::ensure!(
+            !(contains_service && contains_system),
+            "runner plan mixes service and system bindings"
+        );
+        Ok(if contains_service {
+            RuntimeLane::Service
+        } else {
+            RuntimeLane::System
+        })
     }
 
     /// Looks up a binding by id within this pinned plan. This is the single
@@ -120,10 +188,12 @@ impl ComponentBinding {
             !self.accepts.is_empty(),
             "component binding accepts no contracts"
         );
-        anyhow::ensure!(
-            !self.emits.is_empty(),
-            "component binding emits no contracts"
-        );
+        if self.component_type != ComponentType::Service {
+            anyhow::ensure!(
+                !self.emits.is_empty(),
+                "component binding emits no contracts"
+            );
+        }
         self.limits.validate()
     }
 

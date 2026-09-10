@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use uuid::Uuid;
-use valang::{BlueprintRef, ConfigValue, Scope, SystemManifest, WorldManifest};
+use valang::{BlueprintRef, ConfigValue, RuntimeLane, Scope, SystemManifest, WorldManifest};
 use valle_core::{
     audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
     components::{ComponentId, ComponentType, ComponentVersion, ContractId, HostCapability},
@@ -50,26 +50,32 @@ pub fn deployed_runner(
     })
 }
 
-/// Lowers one `system` declaration into a `TramPlan` — the wire-compatible
-/// runner plan `vworker` consumes. Schema v4 renamed what this used to call
-/// `runner` to `run-on` (the permitted execution pool), and `query` to
-/// `match`; the grouping semantics are unchanged — several systems that name
-/// the same `run-on` pool still collapse into one runner in `planner::compile`.
+/// Lowers one executable installation into the wire-compatible `TramPlan`
+/// consumed by vworker. System-lane installations sharing a `run-on` pool may
+/// be grouped by `planner::compile`; a service-lane installation instead owns
+/// a resident runner named for that installation.
 pub fn runner(
     world: &WorldManifest,
     system: &SystemManifest,
     deployment_id: Uuid,
 ) -> anyhow::Result<TramPlan> {
+    let runner_id = match system.runtime_lane {
+        RuntimeLane::System => &system.run_on,
+        RuntimeLane::Service => &system.id,
+    };
     let plan = TramPlan {
-        schema_version: 4,
+        schema_version: 5,
         // Compatibility names on the runner wire contract.
         system_id: world.id.clone(),
-        tram_id: system.run_on.clone(),
+        tram_id: runner_id.clone(),
         bindings: vec![binding(system)?],
-        ecs_systems: vec![ecs_system_plan(system)?],
+        ecs_systems: match system.runtime_lane {
+            RuntimeLane::System => vec![ecs_system_plan(system)?],
+            RuntimeLane::Service => vec![],
+        },
         transport: TransportPlan {
             input: InputTransport::Nats {
-                subject: format!("valle.worlds.{}.{}.runs", world.id, system.run_on),
+                subject: format!("valle.worlds.{}.{runner_id}.runs", world.id),
                 // A durable consumer is deleted when its deployment is
                 // undeployed. Including the deployment identity prevents an
                 // older deployment's cleanup from deleting its replacement's
@@ -77,12 +83,12 @@ pub fn runner(
                 consumer: format!(
                     "vworker-{}-{}-{}",
                     world.id,
-                    system.run_on,
+                    runner_id,
                     deployment_id.simple()
                 ),
             },
             output: OutputTransport::Nats {
-                subject: format!("valle.worlds.{}.{}.commands", world.id, system.run_on),
+                subject: format!("valle.worlds.{}.{runner_id}.commands", world.id),
             },
         },
         security: SecurityPlan {
@@ -92,7 +98,7 @@ pub fn runner(
                 Scope::PublicOrTenant => ScopePolicy::PublicOrTenant,
             },
         },
-        audit: audit(&world.id, &system.run_on, system)?,
+        audit: audit(&world.id, runner_id, system)?,
         worker: WorkerPlan {
             artifact_cache_bytes: 256 * MIB,
             compiled_cache_bytes: 256 * MIB,
@@ -122,7 +128,10 @@ pub fn binding(system: &SystemManifest) -> anyhow::Result<ComponentBinding> {
     )?;
     Ok(ComponentBinding {
         id: system.id.clone(),
-        component_type: ComponentType::Worker,
+        component_type: match system.runtime_lane {
+            RuntimeLane::System => ComponentType::Worker,
+            RuntimeLane::Service => ComponentType::Service,
+        },
         component_id: ComponentId::declared(&system.uses.name)?,
         version: system
             .uses

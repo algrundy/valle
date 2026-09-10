@@ -1,5 +1,5 @@
 //! In-crate behavior tests. Only the modules that compile against the
-//! current (schema v4) grammar and library APIs are wired in here.
+//! current (schema v5) grammar and library APIs are wired in here.
 
 mod daemon_test;
 mod reconcile_test;

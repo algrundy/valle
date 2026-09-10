@@ -5,8 +5,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 pub use valle_core::ecs::ComponentStorage;
+pub use valle_core::plans::RuntimeLane;
 
-pub const MANIFEST_SCHEMA_VERSION: u32 = 4;
+pub const MANIFEST_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValangManifest {
@@ -15,7 +16,7 @@ pub struct ValangManifest {
     pub author_plane: AuthorPlane,
     pub source_digest: String,
     pub manifest_digest: String,
-    /// Inert ECS data components (schema v3 concept). Unchanged in v4 —
+    /// Inert ECS data components (schema v3 concept). Unchanged since v4 —
     /// neither example this schema was built against declares one inline,
     /// and the redefinition gives "component" a different, executable
     /// meaning that isn't wired up yet. See `BlueprintRef`/`SystemManifest`
@@ -99,6 +100,10 @@ pub struct ComponentManifest {
 pub struct SystemManifest {
     pub id: String,
     pub version: String,
+    /// Whether this installation participates in a pooled ECS system runner
+    /// or owns a resident service runner. Source keyword: `lane`.
+    #[serde(default)]
+    pub runtime_lane: RuntimeLane,
     /// The signed component release this system installs, e.g.
     /// `virgil:sec-edgar-target@1.0.0`.
     pub uses: BlueprintRef,
@@ -302,8 +307,8 @@ pub(crate) fn known_fields(kind: &str) -> BTreeSet<&'static str> {
     match kind {
         "component" => ["version", "schema", "storage"].into_iter().collect(),
         "system" => [
-            "version", "uses", "role", "on", "match", "reads", "writes", "run-on", "bind", "with",
-            "rules",
+            "version", "uses", "lane", "role", "on", "match", "reads", "writes", "run-on", "bind",
+            "with", "rules",
         ]
         .into_iter()
         .collect(),

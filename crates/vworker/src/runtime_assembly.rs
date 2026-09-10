@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use valle_core::{
     audit::{AuditSinkPlan, WorkerIdentity},
     objects::ContentDigest,
-    plans::{InputTransport, OutputTransport},
+    plans::{InputTransport, OutputTransport, RuntimeLane},
 };
 
 use crate::{
@@ -15,12 +15,43 @@ use crate::{
     },
 };
 
-/// Builds the one concrete production runtime. Every client is constructed
-/// once here and then owned by `Worker` (or its engine) for the process life.
-pub async fn assemble_worker(
+/// Assembles pooled ECS system bindings after checking that the pinned plan
+/// belongs to the system lane.
+pub async fn assemble_system(
     bootstrap: &WorkerBootstrap,
     source: PlanSource,
 ) -> anyhow::Result<Arc<Worker>> {
+    assemble_runtime(bootstrap, source, RuntimeLane::System).await
+}
+
+/// Assembles one resident service binding. Services use the same signed,
+/// content-addressed WASM bytes and the same NATS/MinIO/audit boundaries as
+/// systems; the distinct lane controls their deployment lifecycle.
+pub async fn assemble_service(
+    bootstrap: &WorkerBootstrap,
+    source: PlanSource,
+) -> anyhow::Result<Arc<Worker>> {
+    assemble_runtime(bootstrap, source, RuntimeLane::Service).await
+}
+
+/// Builds the infrastructure shared by both runtime lanes. Every client is
+/// constructed once here and then owned by `Worker` (or its engine) for the
+/// process lifetime.
+async fn assemble_runtime(
+    bootstrap: &WorkerBootstrap,
+    source: PlanSource,
+    expected_lane: RuntimeLane,
+) -> anyhow::Result<Arc<Worker>> {
+    let actual_lane = source.plan.runtime_lane()?;
+    anyhow::ensure!(
+        actual_lane == expected_lane,
+        "{} assembly received a {:?} runner plan",
+        match expected_lane {
+            RuntimeLane::System => "system",
+            RuntimeLane::Service => "service",
+        },
+        actual_lane
+    );
     let plan = Arc::new(source.plan);
     let nats = async_nats::connect(required("NATS_URL")?).await?;
     let jetstream = async_nats::jetstream::new(nats);

@@ -3,6 +3,7 @@ use std::{collections::HashMap, path::PathBuf};
 use async_trait::async_trait;
 use bytes::Bytes;
 use tokio::sync::RwLock;
+use valle_core::plans::RuntimeLane;
 use vworker::{PlanBlobStore, PlanObjectRef, WorkerBootstrap};
 
 const PLAN: &str = include_str!("../examples/csv-worker.json");
@@ -60,6 +61,24 @@ async fn loads_and_pins_exact_plan_blob() -> anyhow::Result<()> {
     .load_plan(&blobs)
     .await;
     assert!(mismatch.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn loads_a_service_plan_and_reports_its_lane() -> anyhow::Result<()> {
+    let mut plan: serde_json::Value = serde_json::from_str(PLAN)?;
+    plan["bindings"][0]["component_type"] = "service".into();
+    plan["bindings"][0]["emits"] = serde_json::json!([]);
+    let bytes = serde_json::to_vec(&plan)?;
+    let blobs = Blobs::default();
+    blobs.0.write().await.insert(
+        ("valle-plans".into(), "deployments/csv/1.json".into()),
+        Bytes::from(bytes),
+    );
+
+    let source = bootstrap().load_plan(&blobs).await?;
+    assert_eq!(source.plan.runtime_lane()?, RuntimeLane::Service);
+    assert_eq!(source.summary().lane, RuntimeLane::Service);
     Ok(())
 }
 

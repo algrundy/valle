@@ -2,14 +2,15 @@ mod aux;
 
 use uuid::Uuid;
 use valang::ValangManifest;
-use valle_core::plans::TramPlan;
+use valle_core::plans::{RuntimeLane, TramPlan};
 
 use crate::deploy::planner::aux::{configured_number, deployed_runner, runner};
 use crate::proto::deploy::{ContainerSpec, DeploymentConfig, DeploymentPlan};
 
-/// Lowers every authored ECS world into independently scalable system runners.
-/// `TramPlan` is retained as the compatibility wire name for a runner plan;
-/// domain tram identities never appear in deployment topology.
+/// Lowers every authored world into independently scalable pooled-system and
+/// resident-service runners. `TramPlan` is retained as the compatibility wire
+/// name for either runner plan; domain tram identities never appear in
+/// deployment topology.
 pub fn compile(
     manifest_digest: &str,
     manifest: &ValangManifest,
@@ -43,9 +44,10 @@ pub fn compile(
                 "{} maximum replicas is below its minimum",
                 system.id
             );
-            if let Some((existing, existing_minimum, existing_maximum)) = runners
-                .iter_mut()
-                .find(|(runner, _, _)| runner.tram_id == system.run_on)
+            if system.runtime_lane == RuntimeLane::System
+                && let Some((existing, existing_minimum, existing_maximum)) = runners
+                    .iter_mut()
+                    .find(|(runner, _, _)| runner.tram_id == system.run_on)
             {
                 anyhow::ensure!(
                     existing.transport == candidate.transport
@@ -65,7 +67,7 @@ pub fn compile(
         }
         anyhow::ensure!(
             !runners.is_empty(),
-            "world `{}` contains no executable systems",
+            "world `{}` contains no executable installations",
             world.id
         );
 

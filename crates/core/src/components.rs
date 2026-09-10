@@ -42,6 +42,7 @@ validated_id!(ContractId, "contract id");
 #[serde(rename_all = "kebab-case")]
 pub enum ComponentType {
     Worker,
+    Service,
     Fact,
     Authority,
     Projection,
@@ -51,6 +52,7 @@ impl ComponentType {
     pub fn folder(self) -> &'static str {
         match self {
             Self::Worker => "workers",
+            Self::Service => "services",
             Self::Fact => "facts",
             Self::Authority => "authorities",
             Self::Projection => "projections",
@@ -151,8 +153,6 @@ impl ComponentDescriptor {
         );
 
         anyhow::ensure!(!self.accepts.is_empty(), "component accepts no contracts");
-
-        anyhow::ensure!(!self.emits.is_empty(), "component emits no contracts");
 
         if let Some(limits) = &self.default_limits {
             limits.validate()?;

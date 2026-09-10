@@ -1,4 +1,4 @@
-//! Acceptance tests for the schema-v4 rewrite: the two real example files
+//! Acceptance tests for the current schema: the two real example files
 //! from the design direction — a system-plane world (`newageb.val`) and a
 //! client-plane request file (`client-valang.val`) — must compile
 //! successfully and deterministically into typed manifests.
@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use valang::{
     AuthorPlane, BlueprintRef, CompileOptions, ComponentQueryManifest, ConfigValue, FactAction,
-    LanguageProfile, QueryOperator, Scope, SortDirection, compile,
+    LanguageProfile, QueryOperator, RuntimeLane, Scope, SortDirection, compile,
 };
 
 const SYSTEM_PLANE: &str = include_str!("../examples/newageb.val");
@@ -19,7 +19,7 @@ fn system_plane_example_compiles_deterministically() {
     let first = compile(SYSTEM_PLANE, options).unwrap();
     let second = compile(SYSTEM_PLANE, options).unwrap();
     assert_eq!(first, second);
-    assert_eq!(first.schema_version, 4);
+    assert_eq!(first.schema_version, 5);
     assert_eq!(first.author_plane, AuthorPlane::System);
     assert!(first.components.is_empty());
     assert_eq!(first.systems.len(), 4);
@@ -28,6 +28,55 @@ fn system_plane_example_compiles_deterministically() {
     assert!(first.searches.is_empty());
     assert!(first.fact_mutations.is_empty());
     assert!(first.manifest_digest.starts_with("blake3:"));
+}
+
+#[test]
+fn executable_installations_default_to_the_system_lane() {
+    let manifest = compile(SYSTEM_PLANE, CompileOptions::system(LanguageProfile::Valle)).unwrap();
+    assert!(
+        manifest
+            .systems
+            .iter()
+            .all(|system| system.runtime_lane == RuntimeLane::System)
+    );
+}
+
+#[test]
+fn service_lane_is_typed_and_invalid_lanes_are_compile_errors() {
+    let service = r#"
+system fact-store {
+    version: 1.0.0
+    uses: virgil:fact-store@1.0.0
+    lane: service
+    reads: [facts]
+}
+"#;
+    let manifest = compile(service, CompileOptions::system(LanguageProfile::Valle)).unwrap();
+    assert_eq!(manifest.systems[0].runtime_lane, RuntimeLane::Service);
+
+    let invalid = service.replace("lane: service", "lane: daemon");
+    let error = compile(&invalid, CompileOptions::system(LanguageProfile::Valle))
+        .expect_err("an unknown lane must not panic or compile");
+    assert!(error.message.contains("unsupported runtime lane `daemon`"));
+}
+
+#[test]
+fn schema_v4_manifests_default_existing_installations_to_systems() {
+    let manifest = compile(SYSTEM_PLANE, CompileOptions::system(LanguageProfile::Valle)).unwrap();
+    let mut encoded = serde_json::to_value(manifest).unwrap();
+    encoded["schema_version"] = 4.into();
+    for system in encoded["systems"].as_array_mut().unwrap() {
+        system.as_object_mut().unwrap().remove("runtime_lane");
+    }
+
+    let restored: valang::ValangManifest = serde_json::from_value(encoded).unwrap();
+    assert_eq!(restored.schema_version, 4);
+    assert!(
+        restored
+            .systems
+            .iter()
+            .all(|system| system.runtime_lane == RuntimeLane::System)
+    );
 }
 
 #[test]
@@ -183,7 +232,7 @@ fn client_plane_example_compiles_deterministically() {
     let first = compile(CLIENT_PLANE, options).unwrap();
     let second = compile(CLIENT_PLANE, options).unwrap();
     assert_eq!(first, second);
-    assert_eq!(first.schema_version, 4);
+    assert_eq!(first.schema_version, 5);
     assert_eq!(first.author_plane, AuthorPlane::Client);
     assert_eq!(first.queries.len(), 1);
     assert_eq!(first.searches.len(), 1);
