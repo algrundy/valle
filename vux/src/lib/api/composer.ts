@@ -9,7 +9,8 @@
 // unreachable the builder keeps working against a local catalog and a local
 // dry run, and says so, rather than presenting an empty tool.
 
-import { createClient } from '@connectrpc/connect';
+import { createClient, ConnectError } from '@connectrpc/connect';
+import type { JsonObject } from '@bufbuild/protobuf';
 import { createGrpcWebTransport } from '@connectrpc/connect-web';
 import { env } from '$env/dynamic/public';
 import {
@@ -61,6 +62,8 @@ export type CommitOutcome = {
 	plan: CompositionPlan;
 	deploymentId: string;
 	executionId: string;
+	submissionId: string;
+	submissionStatus: string;
 	replayed: boolean;
 	live: boolean;
 };
@@ -161,28 +164,36 @@ export async function commitComposition(
 			plan: response.plan ? convertPlan(response.plan) : emptyPlan(),
 			deploymentId: response.deploymentId,
 			executionId: response.executionId,
+			submissionId: response.submissionId,
+			submissionStatus: response.submissionStatus,
 			replayed: response.replayed,
 			live: true
 		};
 	} catch (error) {
-		console.warn('vapi unavailable; nothing was deployed', error);
+		console.warn('composition submission was not confirmed', error);
 		return {
 			accepted: false,
 			plan: emptyPlan([
 				{
-					code: 'offline',
-					message: 'vapi is unreachable, so nothing was deployed.',
+					code: 'submission_unconfirmed',
+					message: ConnectError.from(error).rawMessage,
 					severity: 'error',
 					anchor: { kind: 'composition' },
-					remedy: 'Start vapi and try again.'
+					remedy: 'Submission was not confirmed. Retry Deploy with the same drawing; the request key is preserved to avoid duplicates.'
 				}
 			]),
 			deploymentId: '',
 			executionId: '',
+			submissionId: '',
+			submissionStatus: '',
 			replayed: false,
 			live: false
 		};
 	}
+}
+
+export async function getCompositionSubmission(spaceId: string, submissionId: string) {
+	return composerClient.getCompositionSubmission({ spaceId, submissionId });
 }
 
 // ---------------------------------------------------------------------------
@@ -240,28 +251,9 @@ function commitIntent(kind: CommitKind): ApiCommitIntent {
 	}
 }
 
-/** google.protobuf.Struct in init form. Settings are shallow by construction
- *  — a setting that needed nesting would be a catalog entry of its own. */
-function toStruct(values: Record<string, SettingValue>) {
-	const fields: Record<string, unknown> = {};
-	for (const [key, value] of Object.entries(values)) {
-		fields[key] = toValue(value);
-	}
-	return { fields };
-}
-
-function toValue(value: SettingValue): unknown {
-	if (typeof value === 'number') return { kind: { case: 'numberValue', value } };
-	if (typeof value === 'boolean') return { kind: { case: 'boolValue', value } };
-	if (Array.isArray(value)) {
-		return {
-			kind: {
-				case: 'listValue',
-				value: { values: value.map((item) => ({ kind: { case: 'stringValue', value: item } })) }
-			}
-		};
-	}
-	return { kind: { case: 'stringValue', value } };
+/** Protobuf-ES v2 maps Struct directly to JSON, unlike Rust's prost types. */
+function toStruct(values: Record<string, SettingValue>): JsonObject {
+	return { ...values };
 }
 
 // ---------------------------------------------------------------------------
@@ -437,17 +429,13 @@ function fromApiSeverity(severity: ApiSeverity): Severity {
 	return 'info';
 }
 
-function fromStruct(struct: { fields?: Record<string, unknown> } | undefined) {
+function fromStruct(struct: JsonObject | undefined) {
 	const values: Record<string, SettingValue> = {};
-	for (const [key, raw] of Object.entries(struct?.fields ?? {})) {
-		const kind = (raw as { kind?: { case?: string; value?: unknown } })?.kind;
-		if (!kind?.case) continue;
-		if (kind.case === 'numberValue') values[key] = Number(kind.value);
-		else if (kind.case === 'boolValue') values[key] = Boolean(kind.value);
-		else if (kind.case === 'stringValue') values[key] = String(kind.value);
-		else if (kind.case === 'listValue') {
-			const list = (kind.value as { values?: { kind?: { value?: unknown } }[] })?.values ?? [];
-			values[key] = list.map((item) => String(item?.kind?.value ?? ''));
+	for (const [key, value] of Object.entries(struct ?? {})) {
+		if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+			values[key] = value;
+		} else if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+			values[key] = value as string[];
 		}
 	}
 	return values;

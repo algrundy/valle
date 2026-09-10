@@ -5,6 +5,7 @@
 	import Palette from '$lib/builder/Palette.svelte';
 	import {
 		commitComposition,
+		getCompositionSubmission,
 		loadCatalog,
 		loadComposition,
 		planComposition,
@@ -29,6 +30,7 @@
 		type SettingValue
 	} from '$lib/builder/model';
 	import { layoutComposition, placementsFrom } from '$lib/builder/layout';
+	import { submissionNotice, type Submission } from '$lib/builder/deployment';
 
 	const SPACE_ID = 'sec-research';
 
@@ -51,12 +53,49 @@
 	/** Dirty since the last successful plan — a digest can only be committed
 	 *  while it still describes what is on screen. */
 	let staleSincePlan = $state(true);
+	let submission = $state<Submission | null>(null);
+	let submissionId = $state('');
+	let watchAttempt = $state(0);
+	let deploymentNotice = $state<{ tone: 'ok' | 'bad' | 'info'; text: string } | null>(null);
+	const requestKeys = new Map<string, string>();
+	let openVersion = 0;
+
+	// Bounded observation, never a second submit. Leaving the page cancels it.
+	$effect(() => {
+		const id = submissionId;
+		const space = SPACE_ID;
+		void watchAttempt;
+		if (!id) return;
+		let cancelled = false;
+		let timer: ReturnType<typeof setTimeout>;
+		const deadline = Date.now() + 120_000;
+		async function poll() {
+			try {
+				const result = await getCompositionSubmission(space, id);
+				if (cancelled) return;
+				submission = result;
+				deploymentNotice = submissionNotice(result);
+				if (submissionNotice(result).terminal) return;
+			} catch {
+				if (cancelled) return;
+				deploymentNotice = { tone: 'info', text: 'Status is temporarily unavailable. The submission may still be progressing.' };
+			}
+			if (Date.now() < deadline) timer = setTimeout(poll, 2000);
+			else deploymentNotice = { tone: 'info', text: 'Stopped waiting after two minutes. Use Check status; this does not submit again.' };
+		}
+		void poll();
+		return () => { cancelled = true; clearTimeout(timer); };
+	});
 
 	$effect(() => {
 		void open(compositionId);
 	});
 
 	async function open(id: string) {
+		const version = ++openVersion;
+		submissionId = '';
+		submission = null;
+		deploymentNotice = null;
 		loading = true;
 		selectedId = null;
 		plan = null;
@@ -64,10 +103,12 @@
 		notice = null;
 
 		const palette = await loadCatalog(SPACE_ID);
+		if (version !== openVersion) return;
 		catalog = palette.entries;
 		live = palette.live;
 
 		const saved = await loadComposition(SPACE_ID, id);
+		if (version !== openVersion) return;
 		if (saved) {
 			composition = saved.composition;
 			layout = saved.layout;
@@ -219,12 +260,13 @@
 		};
 	}
 
-	async function runPlan(): Promise<CompositionPlan | null> {
+	async function runPlan(snapshot = $state.snapshot(composition)) {
 		busy = 'planning';
 		notice = null;
-		const result = await planComposition(composition, catalog);
+		const result = await planComposition(snapshot, catalog);
+		if (snapshot.compositionId !== compositionId) { busy = 'idle'; return null; }
 		plan = result;
-		staleSincePlan = false;
+		staleSincePlan = JSON.stringify(snapshot) !== JSON.stringify(composition);
 		live = result.live;
 		busy = 'idle';
 
@@ -245,31 +287,46 @@
 	async function deploy() {
 		// Plan first, always: committing something that was never previewed is
 		// how a builder deploys a surprise.
-		const fresh = await runPlan();
+		const snapshot = $state.snapshot(composition);
+		const fresh = await runPlan(snapshot);
 		if (!fresh || !fresh.deployable || !fresh.live) return;
+		if (staleSincePlan) {
+			notice = { tone: 'info', text: 'The drawing changed during validation. Validate and deploy again.' };
+			return;
+		}
 
 		busy = 'deploying';
+		// Persist BEFORE the request: a lost response must not create a second deployment.
+		const key = `vux-deploy:${snapshot.spaceId}:${snapshot.compositionId}:${fresh.compositionDigest}`;
+		let requestKey = requestKeys.get(key);
+		try { requestKey ??= localStorage.getItem(key) ?? undefined; } catch { /* tab-only fallback */ }
+		requestKey ??= newId('req');
+		requestKeys.set(key, requestKey);
+		try { localStorage.setItem(key, requestKey); } catch { /* tab-only fallback */ }
 		const receipt = await commitComposition(
-			composition,
+			snapshot,
 			'deploy',
-			newId('req'),
+			requestKey,
 			fresh.compositionDigest
 		);
 		busy = 'idle';
+		if (snapshot.compositionId !== compositionId) return;
 
 		if (receipt.accepted) {
+			submissionId = receipt.submissionId;
+			watchAttempt += 1;
 			notice = {
-				tone: 'ok',
+				tone: 'info',
 				text: receipt.replayed
-					? 'Already deployed — showing the original receipt.'
-					: `Deployed · ${receipt.deploymentId.slice(0, 12)}…`
+					? 'Showing the original submission; no duplicate was created.'
+					: 'Accepted by Valled’s inbox. Watching deployment status…'
 			};
 			plan = receipt.plan;
 		} else {
 			const first = receipt.plan.diagnostics.find(
 				(diagnostic) => diagnostic.severity === 'error'
 			);
-			notice = { tone: 'bad', text: first?.message ?? 'Deployment was refused.' };
+			notice = { tone: 'bad', text: first ? `${first.message} ${first.remedy}` : 'Deployment was refused.' };
 			plan = receipt.plan;
 		}
 	}
@@ -296,6 +353,15 @@
 			: { tone: 'info', text: 'vapi is unreachable — the draft is only in this tab.' };
 	}
 
+	function startNewAttempt() {
+		if (!submission) return;
+		const key = `vux-deploy:${SPACE_ID}:${compositionId}:${submission.sourceDigest}`;
+		const requestKey = newId('req');
+		requestKeys.set(key, requestKey);
+		try { localStorage.setItem(key, requestKey); } catch { /* tab-only fallback */ }
+		void deploy();
+	}
+
 	let producedCarries = $derived.by(() => {
 		if (!selected) return null;
 		const entry = findEntry(catalog, selected.catalogRef);
@@ -319,7 +385,7 @@
 			<button type="button" onclick={save} disabled={busy !== 'idle'}>
 				{busy === 'saving' ? 'Saving…' : 'Save'}
 			</button>
-			<button type="button" onclick={runPlan} disabled={busy !== 'idle'}>
+			<button type="button" onclick={() => runPlan()} disabled={busy !== 'idle'}>
 				{busy === 'planning' ? 'Validating…' : 'Validate'}
 			</button>
 			<button
@@ -337,6 +403,26 @@
 		<p class="notice" class:ok={notice.tone === 'ok'} class:bad={notice.tone === 'bad'}>
 			{notice.text}
 		</p>
+	{/if}
+	{#if submissionId}
+		<section aria-label="Deployment status" aria-live="polite">
+			<p class="notice" class:ok={deploymentNotice?.tone === 'ok'} class:bad={deploymentNotice?.tone === 'bad'}>
+				{deploymentNotice?.text ?? 'Waiting for Valled…'}
+			</p>
+			<p>Submission: <code>{submissionId}</code></p>
+			<button type="button" onclick={() => watchAttempt += 1}>Check status</button>
+			{#if submission && (submission.status === 'rejected' || submission.deployments.some((item) => item.status === 'failed' || item.status === 'stopped'))}
+				<button type="button" onclick={startNewAttempt} disabled={busy !== 'idle'}>Submit a new attempt</button>
+			{/if}
+			{#each submission?.deployments ?? [] as deployment (deployment.deploymentId)}
+				<p>{deployment.worldId} · {deployment.status} · <code>{deployment.deploymentId}</code></p>
+				<ul>
+					{#each deployment.runners as runner (runner.runnerId)}
+						<li>{runner.runnerId} · {runner.lane} · {runner.status}{runner.lastError ? ` — ${runner.lastError}` : ''}</li>
+					{/each}
+				</ul>
+			{/each}
+		</section>
 	{/if}
 
 	<div class="toolbar">

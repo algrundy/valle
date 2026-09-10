@@ -36,6 +36,19 @@ impl ServerConfig {
 }
 
 pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> {
+    let mut composer = ComposerApi::new(state.clone());
+    if let Ok(url) = std::env::var("VAPI_DATABASE_URL") {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(5)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .connect_lazy(&url)
+            .context("invalid VAPI_DATABASE_URL")?;
+        composer = composer.with_inbox(std::sync::Arc::new(
+            valled::data::pgsql::postgres::PostgresRepository::new(pool),
+        ));
+    } else {
+        tracing::warn!("VAPI_DATABASE_URL is unset; composer deployments are disabled");
+    }
     let (health_reporter, health_service) = tonic_health::server::health_reporter();
     health_reporter
         .set_serving::<QueryServiceServer<QueryApi>>()
@@ -77,7 +90,7 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
         .add_service(UploadServiceServer::new(UploadApi(state.clone())))
         .add_service(ExecutionServiceServer::new(ExecutionApi))
         .add_service(BuildServiceServer::new(BuildApi(state.clone())))
-        .add_service(ComposerServiceServer::new(ComposerApi::new(state)))
+        .add_service(ComposerServiceServer::new(composer))
         .serve_with_shutdown(config.address, shutdown_signal())
         .await?;
     Ok(())

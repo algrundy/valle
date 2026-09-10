@@ -52,8 +52,9 @@ service ComposerService {
   rpc PlanComposition(PlanCompositionRequest) returns (CompositionPlan);
 
   // Make it real. Returns the same plan the dry run would have produced,
-  // plus the identity of what was actually deployed.
+  // plus a durable submission identity. Acceptance is not runtime readiness.
   rpc CommitComposition(CommitCompositionRequest) returns (CommitReceipt);
+  rpc GetCompositionSubmission(GetCompositionSubmissionRequest) returns (CompositionSubmission);
 }
 
 // ---------------------------------------------------------------------------
@@ -326,8 +327,7 @@ message Anchor {
 
 enum CommitIntent {
   COMMIT_INTENT_UNSPECIFIED = 0;
-  // Deploy it, failing if something is already deployed for this
-  // composition.
+  // Submit to Valled's existing deployment/reconciliation path.
   COMMIT_INTENT_DEPLOY = 1;
   // Replace whatever is deployed for this composition.
   COMMIT_INTENT_REDEPLOY = 2;
@@ -352,12 +352,41 @@ message CommitReceipt {
   bool accepted = 1;
   // The plan that was committed, or the reason it was not.
   CompositionPlan plan = 2;
-  // Server-side identity of the deployment, for watching it afterwards.
+  // Reserved for compatibility. Deployment ids arrive through submission status.
   string deployment_id = 3;
-  // Feed this to ExecutionService.WatchExecution.
+  // Reserved for compatibility. Deployment does not start an execution.
   string execution_id = 4;
   google.protobuf.Timestamp accepted_at = 5;
   // Set when a previous request with the same `request_key` already did
   // this work and this response is the replay of it.
   bool replayed = 6;
+  string submission_id = 7;
+  string submission_status = 8;
+}
+
+message GetCompositionSubmissionRequest {
+  string space_id = 1;
+  string submission_id = 2;
+}
+
+message CompositionSubmission {
+  string submission_id = 1;
+  string status = 2;
+  string source_digest = 3;
+  string diagnostic = 4;
+  repeated CompositionDeployment deployments = 5;
+}
+
+message CompositionDeployment {
+  string deployment_id = 1;
+  string world_id = 2;
+  string status = 3;
+  repeated CompositionRunner runners = 4;
+}
+
+message CompositionRunner {
+  string runner_id = 1;
+  string lane = 2;
+  string status = 3;
+  string last_error = 4;
 }

@@ -15,7 +15,7 @@ For this current composer work, finish these in order:
 6. Run all vapi tests.
 7. Run the whole workspace test suite and ensure this work didn’t change unrelated behavior.
 <!-- 1. Complete undeploy/reconcile beyond PostgreSQL. -->
-1. Add the service lane to vworker.
+<!-- 1. Add the service lane to vworker. -->
 3. Stabilize the Vux composition contract.
 4. Have Vux resolve and lower a composition into canonical Valang.
 5. Persist that Valang as an immutable, versioned world.

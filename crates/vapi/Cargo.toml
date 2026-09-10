@@ -31,6 +31,11 @@ uuid = { version = "1.18", features = ["v4"] }
 tower-http = { version = "0.6", features = ["cors"] }
 http = "1.3"
 valang = { path = "../valang" }
+valled = { path = "../valled" }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres"] }
 
 [build-dependencies]
 tonic-prost-build = "0.14"
+
+[dev-dependencies]
+object_store = { version = "0.14", features = ["aws"] }

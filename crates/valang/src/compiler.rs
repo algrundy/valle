@@ -36,13 +36,6 @@ pub enum AuthorPlane {
     Workspace,
 }
 
-impl AuthorPlane {
-    /// Compatibility constant: schema v3 called this plane `Query`, back
-    /// when it only ever held query declarations.
-    #[allow(non_upper_case_globals)]
-    pub const Query: Self = Self::Client;
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompileOptions {
     pub profile: LanguageProfile,
@@ -62,12 +55,6 @@ impl CompileOptions {
             profile,
             author_plane: AuthorPlane::Client,
         }
-    }
-
-    /// Compatibility alias for `client` — schema v3 only had query
-    /// declarations on this plane, so it was named for them specifically.
-    pub const fn query(profile: LanguageProfile) -> Self {
-        Self::client(profile)
     }
 
     pub const fn workspace(profile: LanguageProfile) -> Self {

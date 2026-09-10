@@ -54,6 +54,26 @@ pub fn resolve(composition: &Composition) -> CompositionPlan {
     };
 
     let summary = summarize(&manifest, world, composition, &lowering);
+    // Compile the actual runner plans too, not just the language manifest.
+    // This planner is pure; these placeholders are never published or run.
+    let planning = valled::proto::deploy::DeploymentConfig {
+        worker_image: "valle/vworker:preview".into(),
+        plan_bucket: "valle-plans".into(),
+        minio_endpoint: String::new(),
+        minio_region: String::new(),
+        minio_access_key: String::new(),
+        minio_secret_key: String::new(),
+        minio_allow_http: false,
+    };
+    if let Err(error) = valled::deploy::planner::compile(&lowering.digest, &manifest, &planning) {
+        diagnostics.push(Diagnostic {
+            code: "invalid_runner_plan".into(),
+            message: "This assembly cannot be deployed as worker/service runners.".into(),
+            severity: Severity::Error as i32,
+            anchor: None,
+            remedy: error.to_string(),
+        });
+    }
     let deployable = !diagnostics
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error as i32);

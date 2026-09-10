@@ -39,7 +39,10 @@ pub fn lower(composition: &Composition) -> Result<Lowering, Diagnostic> {
             continue;
         };
         let port = if link.from_port.is_empty() {
-            "out"
+            composition.symbols.iter().find(|symbol| symbol.id == link.from_symbol_id)
+                .and_then(|symbol| catalog::find(&symbol.catalog_ref))
+                .and_then(|item| (item.produces.len() == 1).then(|| item.produces[0].name))
+                .unwrap_or("out")
         } else {
             &link.from_port
         };
@@ -74,8 +77,17 @@ pub fn lower(composition: &Composition) -> Result<Lowering, Diagnostic> {
         ));
         source.push_str(&format!("    role: {}\n", item.role));
 
-        let read_list = reads.get(&symbol.id).cloned().unwrap_or_default();
-        let write_list = writes.get(&symbol.id).cloned().unwrap_or_default();
+        let mut read_list = reads.get(&symbol.id).cloned().unwrap_or_default();
+        // A source is invoked explicitly; deployment itself does not enqueue
+        // work. Its request object gives the scheduler a real input contract.
+        if item.consumes.is_empty() {
+            read_list.insert(format!("{name}-request"));
+        }
+        let mut write_list = writes.get(&symbol.id).cloned().unwrap_or_default();
+        // Unconnected outputs remain part of the component's contract.
+        for port in item.produces {
+            write_list.insert(format!("{name}-{}", slug(port.name, "port")));
+        }
 
         if !read_list.is_empty() {
             source.push_str(&format!(
@@ -100,7 +112,11 @@ pub fn lower(composition: &Composition) -> Result<Lowering, Diagnostic> {
         source.push_str("}\n\n");
     }
 
-    let world_id = slug(&composition.composition_id, "world");
+    // Keep spaces and slug-equivalent composition ids from sharing a runtime.
+    let identity = format!("{}:{}{}:{}", composition.space_id.len(), composition.space_id,
+        composition.composition_id.len(), composition.composition_id);
+    let world_id = format!("{}-{}", slug(&composition.composition_id, "world"),
+        &blake3::hash(identity.as_bytes()).to_hex()[..12]);
     let bound = names
         .values()
         .map(|name| format!("{name}@1.0.0"))

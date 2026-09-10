@@ -46,7 +46,7 @@ fn symbol(id: &str, label: &str, catalog_ref: &str, kind: SymbolKind) -> Symbol 
     }
 }
 
-fn complete_composition() -> Composition {
+pub(super) fn complete_composition() -> Composition {
     let mut source = symbol(
         "sym_a",
         "SEC filings",
@@ -189,7 +189,8 @@ fn resident_catalog_items_lower_to_the_service_lane() {
 
 #[tokio::test]
 async fn public_api_plans_commits_and_replays_a_composition() {
-    let api = ComposerApi::new(AppState::default());
+    let inbox = std::sync::Arc::new(super::submission_tests::TestInbox::default());
+    let api = ComposerApi::new(AppState::default()).with_inbox(inbox.clone());
     let composition = complete_composition();
 
     // Vux first asks Composer what the drawing would become.
@@ -219,14 +220,24 @@ async fn public_api_plans_commits_and_replays_a_composition() {
 
     assert!(receipt.accepted);
     assert!(!receipt.replayed);
-    assert!(!receipt.deployment_id.is_empty());
-    assert!(!receipt.execution_id.is_empty());
+    assert!(receipt.deployment_id.is_empty());
+    assert!(receipt.execution_id.is_empty());
+    assert!(!receipt.submission_id.is_empty());
+    assert_eq!(receipt.submission_status, "pending");
+    let rows = inbox.rows.lock().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].source, lower(&composition).unwrap().source);
+    assert_eq!(rows[0].source_digest, plan.composition_digest);
+    assert_eq!(rows[0].author_plane, "system");
+    assert_eq!(rows[0].profile, "valle");
+    drop(rows);
 
     let committed_plan = receipt.plan.as_ref().expect("receipt contains plan");
     assert_eq!(committed_plan.composition_digest, plan.composition_digest);
 
     // A repeated button press with the same key returns the first result.
-    let replay = api
+    // A new API instance has no local receipt cache: durable inbox replay.
+    let replay = ComposerApi::new(AppState::default()).with_inbox(inbox)
         .commit_composition(Request::new(request))
         .await
         .expect("replayed request succeeds")
@@ -234,6 +245,7 @@ async fn public_api_plans_commits_and_replays_a_composition() {
 
     assert!(replay.accepted);
     assert!(replay.replayed);
+    assert_eq!(replay.submission_id, receipt.submission_id);
     assert_eq!(replay.deployment_id, receipt.deployment_id);
     assert_eq!(replay.execution_id, receipt.execution_id);
 }

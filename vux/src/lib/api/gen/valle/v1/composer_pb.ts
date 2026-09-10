@@ -12,7 +12,7 @@ import type { JsonObject, Message } from "@bufbuild/protobuf";
  * Describes the file valle/v1/composer.proto.
  */
 export const file_valle_v1_composer: GenFile = /*@__PURE__*/
-  fileDesc("Chd2YWxsZS92MS9jb21wb3Nlci5wcm90bxIIdmFsbGUudjEi0AEKC0NvbXBvc2l0aW9uEhsKE2NvbXBvc2l0aW9uX3ZlcnNpb24YASABKA0SEAoIc3BhY2VfaWQYAiABKAkSFgoOY29tcG9zaXRpb25faWQYAyABKAkSDQoFdGl0bGUYBCABKAkSIQoHc3ltYm9scxgFIAMoCzIQLnZhbGxlLnYxLlN5bWJvbBIdCgVsaW5rcxgGIAMoCzIOLnZhbGxlLnYxLkxpbmsSKQoIc2V0dGluZ3MYByABKAsyFy5nb29nbGUucHJvdG9idWYuU3RydWN0IpsBCgZTeW1ib2wSCgoCaWQYASABKAkSIgoEa2luZBgCIAEoDjIULnZhbGxlLnYxLlN5bWJvbEtpbmQSDQoFbGFiZWwYAyABKAkSEwoLY2F0YWxvZ19yZWYYBCABKAkSKQoIc2V0dGluZ3MYBSABKAsyFy5nb29nbGUucHJvdG9idWYuU3RydWN0EhIKCmFubm90YXRpb24YBiABKAkiZAoETGluaxIKCgJpZBgBIAEoCRIWCg5mcm9tX3N5bWJvbF9pZBgCIAEoCRIUCgx0b19zeW1ib2xfaWQYAyABKAkSEQoJZnJvbV9wb3J0GAQgASgJEg8KB3RvX3BvcnQYBSABKAkiWAoMQ2FudmFzTGF5b3V0Ei0KCnBsYWNlbWVudHMYASADKAsyGS52YWxsZS52MS5TeW1ib2xQbGFjZW1lbnQSGQoRYnJhbmNoZXNfcmV2ZXJzZWQYAiABKAgiSgoPU3ltYm9sUGxhY2VtZW50EhEKCXN5bWJvbF9pZBgBIAEoCRIJCgF4GAIgASgBEgkKAXkYAyABKAESDgoGcGlubmVkGAQgASgIItABChNDb21wb3NpdGlvbkRvY3VtZW50EioKC2NvbXBvc2l0aW9uGAEgASgLMhUudmFsbGUudjEuQ29tcG9zaXRpb24SJgoGbGF5b3V0GAIgASgLMhYudmFsbGUudjEuQ2FudmFzTGF5b3V0EhAKCHJldmlzaW9uGAMgASgEEi4KCnVwZGF0ZWRfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiMKG2RlcGxveWVkX2NvbXBvc2l0aW9uX2RpZ2VzdBgFIAEoCSIlChFHZXRDYXRhbG9nUmVxdWVzdBIQCghzcGFjZV9pZBgBIAEoCSJKCgdDYXRhbG9nEicKB2VudHJpZXMYASADKAsyFi52YWxsZS52MS5DYXRhbG9nRW50cnkSFgoOY2F0YWxvZ19kaWdlc3QYAiABKAki/AEKDENhdGFsb2dFbnRyeRILCgNyZWYYASABKAkSDQoFbGFiZWwYAiABKAkSDwoHc3VtbWFyeRgDIAEoCRIiCgRraW5kGAQgASgOMhQudmFsbGUudjEuU3ltYm9sS2luZBIgCghjb25zdW1lcxgFIAMoCzIOLnZhbGxlLnYxLlBvcnQSIAoIcHJvZHVjZXMYBiADKAsyDi52YWxsZS52MS5Qb3J0EigKCHNldHRpbmdzGAcgAygLMhYudmFsbGUudjEuU2V0dGluZ0ZpZWxkEhEKCWF2YWlsYWJsZRgIIAEoCBIaChJ1bmF2YWlsYWJsZV9yZWFzb24YCSABKAkiRgoEUG9ydBIMCgRuYW1lGAEgASgJEg0KBWxhYmVsGAIgASgJEg8KB2NhcnJpZXMYAyABKAkSEAoIcmVxdWlyZWQYBCABKAgigQEKDFNldHRpbmdGaWVsZBIMCgRuYW1lGAEgASgJEg0KBWxhYmVsGAIgASgJEiMKBGtpbmQYAyABKA4yFS52YWxsZS52MS5TZXR0aW5nS2luZBIQCghyZXF1aXJlZBgEIAEoCBIMCgRoZWxwGAUgASgJEg8KB2Nob2ljZXMYBiADKAkiQgoWTG9hZENvbXBvc2l0aW9uUmVxdWVzdBIQCghzcGFjZV9pZBgBIAEoCRIWCg5jb21wb3NpdGlvbl9pZBgCIAEoCSKDAQoWU2F2ZUNvbXBvc2l0aW9uUmVxdWVzdBIqCgtjb21wb3NpdGlvbhgBIAEoCzIVLnZhbGxlLnYxLkNvbXBvc2l0aW9uEiYKBmxheW91dBgCIAEoCzIWLnZhbGxlLnYxLkNhbnZhc0xheW91dBIVCg1iYXNlX3JldmlzaW9uGAMgASgEIp0BChdTYXZlQ29tcG9zaXRpb25SZXNwb25zZRIQCghyZXZpc2lvbhgBIAEoBBIuCgp1cGRhdGVkX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIQCghjb25mbGljdBgDIAEoCBIuCgdjdXJyZW50GAQgASgLMh0udmFsbGUudjEuQ29tcG9zaXRpb25Eb2N1bWVudCJEChZQbGFuQ29tcG9zaXRpb25SZXF1ZXN0EioKC2NvbXBvc2l0aW9uGAEgASgLMhUudmFsbGUudjEuQ29tcG9zaXRpb24i8gEKD0NvbXBvc2l0aW9uUGxhbhISCgpkZXBsb3lhYmxlGAEgASgIEikKC2RpYWdub3N0aWNzGAIgAygLMhQudmFsbGUudjEuRGlhZ25vc3RpYxIaChJjb21wb3NpdGlvbl9kaWdlc3QYAyABKAkSFgoOY2F0YWxvZ19kaWdlc3QYBCABKAkSIQoFcGF0aHMYBSADKAsyEi52YWxsZS52MS5QbGFuUGF0aBIhCgV1bml0cxgGIAMoCzISLnZhbGxlLnYxLlBsYW5Vbml0EiYKB3N1bW1hcnkYByABKAsyFS52YWxsZS52MS5QbGFuU3VtbWFyeSJCCghQbGFuUGF0aBIKCgJpZBgBIAEoCRISCgpzeW1ib2xfaWRzGAIgAygJEhYKDnRlcm1pbmFsX2xhYmVsGAMgASgJIl0KCFBsYW5Vbml0EgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJEhIKCnN5bWJvbF9pZHMYAyADKAkSEAoIcmVzaWRlbnQYBCABKAgSEAoIcmVwbGljYXMYBSABKA0ibQoLUGxhblN1bW1hcnkSFAoMc3ltYm9sX2NvdW50GAEgASgNEhcKD2JsdWVwcmludF9jb3VudBgCIAEoDRIbChNwYXJhbGxlbF9wYXRoX2NvdW50GAMgASgNEhIKCnVuaXRfY291bnQYBCABKA0igwEKCkRpYWdub3N0aWMSDAoEY29kZRgBIAEoCRIPCgdtZXNzYWdlGAIgASgJEiQKCHNldmVyaXR5GAMgASgOMhIudmFsbGUudjEuU2V2ZXJpdHkSIAoGYW5jaG9yGAQgASgLMhAudmFsbGUudjEuQW5jaG9yEg4KBnJlbWVkeRgFIAEoCSJxCgZBbmNob3ISEwoJc3ltYm9sX2lkGAEgASgJSAASEQoHbGlua19pZBgCIAEoCUgAEhYKDHNldHRpbmdfbmFtZRgDIAEoCUgAEh0KFXN5bWJvbF9pZF9mb3Jfc2V0dGluZxgEIAEoCUIICgZ0YXJnZXQiqAEKGENvbW1pdENvbXBvc2l0aW9uUmVxdWVzdBIqCgtjb21wb3NpdGlvbhgBIAEoCzIVLnZhbGxlLnYxLkNvbXBvc2l0aW9uEiYKBmludGVudBgCIAEoDjIWLnZhbGxlLnYxLkNvbW1pdEludGVudBITCgtyZXF1ZXN0X2tleRgDIAEoCRIjChtleHBlY3RlZF9jb21wb3NpdGlvbl9kaWdlc3QYBCABKAkiugEKDUNvbW1pdFJlY2VpcHQSEAoIYWNjZXB0ZWQYASABKAgSJwoEcGxhbhgCIAEoCzIZLnZhbGxlLnYxLkNvbXBvc2l0aW9uUGxhbhIVCg1kZXBsb3ltZW50X2lkGAMgASgJEhQKDGV4ZWN1dGlvbl9pZBgEIAEoCRIvCgthY2NlcHRlZF9hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEAoIcmVwbGF5ZWQYBiABKAgqpAEKClN5bWJvbEtpbmQSGwoXU1lNQk9MX0tJTkRfVU5TUEVDSUZJRUQQABIWChJTWU1CT0xfS0lORF9UQVJHRVQQARIZChVTWU1CT0xfS0lORF9FWFRSQUNUT1IQAhIUChBTWU1CT0xfS0lORF9GQUNUEAMSFwoTU1lNQk9MX0tJTkRfSU5ERVhFUhAEEhcKE1NZTUJPTF9LSU5EX1NFUlZJQ0UQBSqpAQoLU2V0dGluZ0tpbmQSHAoYU0VUVElOR19LSU5EX1VOU1BFQ0lGSUVEEAASFQoRU0VUVElOR19LSU5EX1RFWFQQARIXChNTRVRUSU5HX0tJTkRfTlVNQkVSEAISFwoTU0VUVElOR19LSU5EX1RPR0dMRRADEhcKE1NFVFRJTkdfS0lORF9DSE9JQ0UQBBIaChZTRVRUSU5HX0tJTkRfVEVYVF9MSVNUEAUqYQoIU2V2ZXJpdHkSGAoUU0VWRVJJVFlfVU5TUEVDSUZJRUQQABIRCg1TRVZFUklUWV9JTkZPEAESFAoQU0VWRVJJVFlfV0FSTklORxACEhIKDlNFVkVSSVRZX0VSUk9SEAMqfQoMQ29tbWl0SW50ZW50Eh0KGUNPTU1JVF9JTlRFTlRfVU5TUEVDSUZJRUQQABIYChRDT01NSVRfSU5URU5UX0RFUExPWRABEhoKFkNPTU1JVF9JTlRFTlRfUkVERVBMT1kQAhIYChRDT01NSVRfSU5URU5UX1JFVElSRRADMp0DCg9Db21wb3NlclNlcnZpY2USPAoKR2V0Q2F0YWxvZxIbLnZhbGxlLnYxLkdldENhdGFsb2dSZXF1ZXN0GhEudmFsbGUudjEuQ2F0YWxvZxJSCg9Mb2FkQ29tcG9zaXRpb24SIC52YWxsZS52MS5Mb2FkQ29tcG9zaXRpb25SZXF1ZXN0Gh0udmFsbGUudjEuQ29tcG9zaXRpb25Eb2N1bWVudBJWCg9TYXZlQ29tcG9zaXRpb24SIC52YWxsZS52MS5TYXZlQ29tcG9zaXRpb25SZXF1ZXN0GiEudmFsbGUudjEuU2F2ZUNvbXBvc2l0aW9uUmVzcG9uc2USTgoPUGxhbkNvbXBvc2l0aW9uEiAudmFsbGUudjEuUGxhbkNvbXBvc2l0aW9uUmVxdWVzdBoZLnZhbGxlLnYxLkNvbXBvc2l0aW9uUGxhbhJQChFDb21taXRDb21wb3NpdGlvbhIiLnZhbGxlLnYxLkNvbW1pdENvbXBvc2l0aW9uUmVxdWVzdBoXLnZhbGxlLnYxLkNvbW1pdFJlY2VpcHRiBnByb3RvMw", [file_google_protobuf_struct, file_google_protobuf_timestamp]);
+  fileDesc("Chd2YWxsZS92MS9jb21wb3Nlci5wcm90bxIIdmFsbGUudjEi0AEKC0NvbXBvc2l0aW9uEhsKE2NvbXBvc2l0aW9uX3ZlcnNpb24YASABKA0SEAoIc3BhY2VfaWQYAiABKAkSFgoOY29tcG9zaXRpb25faWQYAyABKAkSDQoFdGl0bGUYBCABKAkSIQoHc3ltYm9scxgFIAMoCzIQLnZhbGxlLnYxLlN5bWJvbBIdCgVsaW5rcxgGIAMoCzIOLnZhbGxlLnYxLkxpbmsSKQoIc2V0dGluZ3MYByABKAsyFy5nb29nbGUucHJvdG9idWYuU3RydWN0IpsBCgZTeW1ib2wSCgoCaWQYASABKAkSIgoEa2luZBgCIAEoDjIULnZhbGxlLnYxLlN5bWJvbEtpbmQSDQoFbGFiZWwYAyABKAkSEwoLY2F0YWxvZ19yZWYYBCABKAkSKQoIc2V0dGluZ3MYBSABKAsyFy5nb29nbGUucHJvdG9idWYuU3RydWN0EhIKCmFubm90YXRpb24YBiABKAkiZAoETGluaxIKCgJpZBgBIAEoCRIWCg5mcm9tX3N5bWJvbF9pZBgCIAEoCRIUCgx0b19zeW1ib2xfaWQYAyABKAkSEQoJZnJvbV9wb3J0GAQgASgJEg8KB3RvX3BvcnQYBSABKAkiWAoMQ2FudmFzTGF5b3V0Ei0KCnBsYWNlbWVudHMYASADKAsyGS52YWxsZS52MS5TeW1ib2xQbGFjZW1lbnQSGQoRYnJhbmNoZXNfcmV2ZXJzZWQYAiABKAgiSgoPU3ltYm9sUGxhY2VtZW50EhEKCXN5bWJvbF9pZBgBIAEoCRIJCgF4GAIgASgBEgkKAXkYAyABKAESDgoGcGlubmVkGAQgASgIItABChNDb21wb3NpdGlvbkRvY3VtZW50EioKC2NvbXBvc2l0aW9uGAEgASgLMhUudmFsbGUudjEuQ29tcG9zaXRpb24SJgoGbGF5b3V0GAIgASgLMhYudmFsbGUudjEuQ2FudmFzTGF5b3V0EhAKCHJldmlzaW9uGAMgASgEEi4KCnVwZGF0ZWRfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiMKG2RlcGxveWVkX2NvbXBvc2l0aW9uX2RpZ2VzdBgFIAEoCSIlChFHZXRDYXRhbG9nUmVxdWVzdBIQCghzcGFjZV9pZBgBIAEoCSJKCgdDYXRhbG9nEicKB2VudHJpZXMYASADKAsyFi52YWxsZS52MS5DYXRhbG9nRW50cnkSFgoOY2F0YWxvZ19kaWdlc3QYAiABKAki/AEKDENhdGFsb2dFbnRyeRILCgNyZWYYASABKAkSDQoFbGFiZWwYAiABKAkSDwoHc3VtbWFyeRgDIAEoCRIiCgRraW5kGAQgASgOMhQudmFsbGUudjEuU3ltYm9sS2luZBIgCghjb25zdW1lcxgFIAMoCzIOLnZhbGxlLnYxLlBvcnQSIAoIcHJvZHVjZXMYBiADKAsyDi52YWxsZS52MS5Qb3J0EigKCHNldHRpbmdzGAcgAygLMhYudmFsbGUudjEuU2V0dGluZ0ZpZWxkEhEKCWF2YWlsYWJsZRgIIAEoCBIaChJ1bmF2YWlsYWJsZV9yZWFzb24YCSABKAkiRgoEUG9ydBIMCgRuYW1lGAEgASgJEg0KBWxhYmVsGAIgASgJEg8KB2NhcnJpZXMYAyABKAkSEAoIcmVxdWlyZWQYBCABKAgigQEKDFNldHRpbmdGaWVsZBIMCgRuYW1lGAEgASgJEg0KBWxhYmVsGAIgASgJEiMKBGtpbmQYAyABKA4yFS52YWxsZS52MS5TZXR0aW5nS2luZBIQCghyZXF1aXJlZBgEIAEoCBIMCgRoZWxwGAUgASgJEg8KB2Nob2ljZXMYBiADKAkiQgoWTG9hZENvbXBvc2l0aW9uUmVxdWVzdBIQCghzcGFjZV9pZBgBIAEoCRIWCg5jb21wb3NpdGlvbl9pZBgCIAEoCSKDAQoWU2F2ZUNvbXBvc2l0aW9uUmVxdWVzdBIqCgtjb21wb3NpdGlvbhgBIAEoCzIVLnZhbGxlLnYxLkNvbXBvc2l0aW9uEiYKBmxheW91dBgCIAEoCzIWLnZhbGxlLnYxLkNhbnZhc0xheW91dBIVCg1iYXNlX3JldmlzaW9uGAMgASgEIp0BChdTYXZlQ29tcG9zaXRpb25SZXNwb25zZRIQCghyZXZpc2lvbhgBIAEoBBIuCgp1cGRhdGVkX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIQCghjb25mbGljdBgDIAEoCBIuCgdjdXJyZW50GAQgASgLMh0udmFsbGUudjEuQ29tcG9zaXRpb25Eb2N1bWVudCJEChZQbGFuQ29tcG9zaXRpb25SZXF1ZXN0EioKC2NvbXBvc2l0aW9uGAEgASgLMhUudmFsbGUudjEuQ29tcG9zaXRpb24i8gEKD0NvbXBvc2l0aW9uUGxhbhISCgpkZXBsb3lhYmxlGAEgASgIEikKC2RpYWdub3N0aWNzGAIgAygLMhQudmFsbGUudjEuRGlhZ25vc3RpYxIaChJjb21wb3NpdGlvbl9kaWdlc3QYAyABKAkSFgoOY2F0YWxvZ19kaWdlc3QYBCABKAkSIQoFcGF0aHMYBSADKAsyEi52YWxsZS52MS5QbGFuUGF0aBIhCgV1bml0cxgGIAMoCzISLnZhbGxlLnYxLlBsYW5Vbml0EiYKB3N1bW1hcnkYByABKAsyFS52YWxsZS52MS5QbGFuU3VtbWFyeSJCCghQbGFuUGF0aBIKCgJpZBgBIAEoCRISCgpzeW1ib2xfaWRzGAIgAygJEhYKDnRlcm1pbmFsX2xhYmVsGAMgASgJIl0KCFBsYW5Vbml0EgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJEhIKCnN5bWJvbF9pZHMYAyADKAkSEAoIcmVzaWRlbnQYBCABKAgSEAoIcmVwbGljYXMYBSABKA0ibQoLUGxhblN1bW1hcnkSFAoMc3ltYm9sX2NvdW50GAEgASgNEhcKD2JsdWVwcmludF9jb3VudBgCIAEoDRIbChNwYXJhbGxlbF9wYXRoX2NvdW50GAMgASgNEhIKCnVuaXRfY291bnQYBCABKA0igwEKCkRpYWdub3N0aWMSDAoEY29kZRgBIAEoCRIPCgdtZXNzYWdlGAIgASgJEiQKCHNldmVyaXR5GAMgASgOMhIudmFsbGUudjEuU2V2ZXJpdHkSIAoGYW5jaG9yGAQgASgLMhAudmFsbGUudjEuQW5jaG9yEg4KBnJlbWVkeRgFIAEoCSJxCgZBbmNob3ISEwoJc3ltYm9sX2lkGAEgASgJSAASEQoHbGlua19pZBgCIAEoCUgAEhYKDHNldHRpbmdfbmFtZRgDIAEoCUgAEh0KFXN5bWJvbF9pZF9mb3Jfc2V0dGluZxgEIAEoCUIICgZ0YXJnZXQiqAEKGENvbW1pdENvbXBvc2l0aW9uUmVxdWVzdBIqCgtjb21wb3NpdGlvbhgBIAEoCzIVLnZhbGxlLnYxLkNvbXBvc2l0aW9uEiYKBmludGVudBgCIAEoDjIWLnZhbGxlLnYxLkNvbW1pdEludGVudBITCgtyZXF1ZXN0X2tleRgDIAEoCRIjChtleHBlY3RlZF9jb21wb3NpdGlvbl9kaWdlc3QYBCABKAki7AEKDUNvbW1pdFJlY2VpcHQSEAoIYWNjZXB0ZWQYASABKAgSJwoEcGxhbhgCIAEoCzIZLnZhbGxlLnYxLkNvbXBvc2l0aW9uUGxhbhIVCg1kZXBsb3ltZW50X2lkGAMgASgJEhQKDGV4ZWN1dGlvbl9pZBgEIAEoCRIvCgthY2NlcHRlZF9hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEAoIcmVwbGF5ZWQYBiABKAgSFQoNc3VibWlzc2lvbl9pZBgHIAEoCRIZChFzdWJtaXNzaW9uX3N0YXR1cxgIIAEoCSJKCh9HZXRDb21wb3NpdGlvblN1Ym1pc3Npb25SZXF1ZXN0EhAKCHNwYWNlX2lkGAEgASgJEhUKDXN1Ym1pc3Npb25faWQYAiABKAkinwEKFUNvbXBvc2l0aW9uU3VibWlzc2lvbhIVCg1zdWJtaXNzaW9uX2lkGAEgASgJEg4KBnN0YXR1cxgCIAEoCRIVCg1zb3VyY2VfZGlnZXN0GAMgASgJEhIKCmRpYWdub3N0aWMYBCABKAkSNAoLZGVwbG95bWVudHMYBSADKAsyHy52YWxsZS52MS5Db21wb3NpdGlvbkRlcGxveW1lbnQifgoVQ29tcG9zaXRpb25EZXBsb3ltZW50EhUKDWRlcGxveW1lbnRfaWQYASABKAkSEAoId29ybGRfaWQYAiABKAkSDgoGc3RhdHVzGAMgASgJEiwKB3J1bm5lcnMYBCADKAsyGy52YWxsZS52MS5Db21wb3NpdGlvblJ1bm5lciJYChFDb21wb3NpdGlvblJ1bm5lchIRCglydW5uZXJfaWQYASABKAkSDAoEbGFuZRgCIAEoCRIOCgZzdGF0dXMYAyABKAkSEgoKbGFzdF9lcnJvchgEIAEoCSqkAQoKU3ltYm9sS2luZBIbChdTWU1CT0xfS0lORF9VTlNQRUNJRklFRBAAEhYKElNZTUJPTF9LSU5EX1RBUkdFVBABEhkKFVNZTUJPTF9LSU5EX0VYVFJBQ1RPUhACEhQKEFNZTUJPTF9LSU5EX0ZBQ1QQAxIXChNTWU1CT0xfS0lORF9JTkRFWEVSEAQSFwoTU1lNQk9MX0tJTkRfU0VSVklDRRAFKqkBCgtTZXR0aW5nS2luZBIcChhTRVRUSU5HX0tJTkRfVU5TUEVDSUZJRUQQABIVChFTRVRUSU5HX0tJTkRfVEVYVBABEhcKE1NFVFRJTkdfS0lORF9OVU1CRVIQAhIXChNTRVRUSU5HX0tJTkRfVE9HR0xFEAMSFwoTU0VUVElOR19LSU5EX0NIT0lDRRAEEhoKFlNFVFRJTkdfS0lORF9URVhUX0xJU1QQBSphCghTZXZlcml0eRIYChRTRVZFUklUWV9VTlNQRUNJRklFRBAAEhEKDVNFVkVSSVRZX0lORk8QARIUChBTRVZFUklUWV9XQVJOSU5HEAISEgoOU0VWRVJJVFlfRVJST1IQAyp9CgxDb21taXRJbnRlbnQSHQoZQ09NTUlUX0lOVEVOVF9VTlNQRUNJRklFRBAAEhgKFENPTU1JVF9JTlRFTlRfREVQTE9ZEAESGgoWQ09NTUlUX0lOVEVOVF9SRURFUExPWRACEhgKFENPTU1JVF9JTlRFTlRfUkVUSVJFEAMyhQQKD0NvbXBvc2VyU2VydmljZRI8CgpHZXRDYXRhbG9nEhsudmFsbGUudjEuR2V0Q2F0YWxvZ1JlcXVlc3QaES52YWxsZS52MS5DYXRhbG9nElIKD0xvYWRDb21wb3NpdGlvbhIgLnZhbGxlLnYxLkxvYWRDb21wb3NpdGlvblJlcXVlc3QaHS52YWxsZS52MS5Db21wb3NpdGlvbkRvY3VtZW50ElYKD1NhdmVDb21wb3NpdGlvbhIgLnZhbGxlLnYxLlNhdmVDb21wb3NpdGlvblJlcXVlc3QaIS52YWxsZS52MS5TYXZlQ29tcG9zaXRpb25SZXNwb25zZRJOCg9QbGFuQ29tcG9zaXRpb24SIC52YWxsZS52MS5QbGFuQ29tcG9zaXRpb25SZXF1ZXN0GhkudmFsbGUudjEuQ29tcG9zaXRpb25QbGFuElAKEUNvbW1pdENvbXBvc2l0aW9uEiIudmFsbGUudjEuQ29tbWl0Q29tcG9zaXRpb25SZXF1ZXN0GhcudmFsbGUudjEuQ29tbWl0UmVjZWlwdBJmChhHZXRDb21wb3NpdGlvblN1Ym1pc3Npb24SKS52YWxsZS52MS5HZXRDb21wb3NpdGlvblN1Ym1pc3Npb25SZXF1ZXN0Gh8udmFsbGUudjEuQ29tcG9zaXRpb25TdWJtaXNzaW9uYgZwcm90bzM", [file_google_protobuf_struct, file_google_protobuf_timestamp]);
 
 /**
  * The authored graph, and nothing else. No coordinates, no styling, no
@@ -905,6 +905,16 @@ export type CommitReceipt = Message<"valle.v1.CommitReceipt"> & {
    * @generated from field: bool replayed = 6;
    */
   replayed: boolean;
+
+  /**
+   * @generated from field: string submission_id = 7;
+   */
+  submissionId: string;
+
+  /**
+   * @generated from field: string submission_status = 8;
+   */
+  submissionStatus: string;
 };
 
 /**
@@ -913,6 +923,129 @@ export type CommitReceipt = Message<"valle.v1.CommitReceipt"> & {
  */
 export const CommitReceiptSchema: GenMessage<CommitReceipt> = /*@__PURE__*/
   messageDesc(file_valle_v1_composer, 22);
+
+/**
+ * @generated from message valle.v1.GetCompositionSubmissionRequest
+ */
+export type GetCompositionSubmissionRequest = Message<"valle.v1.GetCompositionSubmissionRequest"> & {
+  /**
+   * @generated from field: string space_id = 1;
+   */
+  spaceId: string;
+
+  /**
+   * @generated from field: string submission_id = 2;
+   */
+  submissionId: string;
+};
+
+/**
+ * Describes the message valle.v1.GetCompositionSubmissionRequest.
+ * Use `create(GetCompositionSubmissionRequestSchema)` to create a new message.
+ */
+export const GetCompositionSubmissionRequestSchema: GenMessage<GetCompositionSubmissionRequest> = /*@__PURE__*/
+  messageDesc(file_valle_v1_composer, 23);
+
+/**
+ * @generated from message valle.v1.CompositionSubmission
+ */
+export type CompositionSubmission = Message<"valle.v1.CompositionSubmission"> & {
+  /**
+   * @generated from field: string submission_id = 1;
+   */
+  submissionId: string;
+
+  /**
+   * @generated from field: string status = 2;
+   */
+  status: string;
+
+  /**
+   * @generated from field: string source_digest = 3;
+   */
+  sourceDigest: string;
+
+  /**
+   * @generated from field: string diagnostic = 4;
+   */
+  diagnostic: string;
+
+  /**
+   * @generated from field: repeated valle.v1.CompositionDeployment deployments = 5;
+   */
+  deployments: CompositionDeployment[];
+};
+
+/**
+ * Describes the message valle.v1.CompositionSubmission.
+ * Use `create(CompositionSubmissionSchema)` to create a new message.
+ */
+export const CompositionSubmissionSchema: GenMessage<CompositionSubmission> = /*@__PURE__*/
+  messageDesc(file_valle_v1_composer, 24);
+
+/**
+ * @generated from message valle.v1.CompositionDeployment
+ */
+export type CompositionDeployment = Message<"valle.v1.CompositionDeployment"> & {
+  /**
+   * @generated from field: string deployment_id = 1;
+   */
+  deploymentId: string;
+
+  /**
+   * @generated from field: string world_id = 2;
+   */
+  worldId: string;
+
+  /**
+   * @generated from field: string status = 3;
+   */
+  status: string;
+
+  /**
+   * @generated from field: repeated valle.v1.CompositionRunner runners = 4;
+   */
+  runners: CompositionRunner[];
+};
+
+/**
+ * Describes the message valle.v1.CompositionDeployment.
+ * Use `create(CompositionDeploymentSchema)` to create a new message.
+ */
+export const CompositionDeploymentSchema: GenMessage<CompositionDeployment> = /*@__PURE__*/
+  messageDesc(file_valle_v1_composer, 25);
+
+/**
+ * @generated from message valle.v1.CompositionRunner
+ */
+export type CompositionRunner = Message<"valle.v1.CompositionRunner"> & {
+  /**
+   * @generated from field: string runner_id = 1;
+   */
+  runnerId: string;
+
+  /**
+   * @generated from field: string lane = 2;
+   */
+  lane: string;
+
+  /**
+   * @generated from field: string status = 3;
+   */
+  status: string;
+
+  /**
+   * @generated from field: string last_error = 4;
+   */
+  lastError: string;
+};
+
+/**
+ * Describes the message valle.v1.CompositionRunner.
+ * Use `create(CompositionRunnerSchema)` to create a new message.
+ */
+export const CompositionRunnerSchema: GenMessage<CompositionRunner> = /*@__PURE__*/
+  messageDesc(file_valle_v1_composer, 26);
 
 /**
  * @generated from enum valle.v1.SymbolKind
@@ -1047,8 +1180,7 @@ export enum CommitIntent {
   UNSPECIFIED = 0,
 
   /**
-   * Deploy it, failing if something is already deployed for this
-   * composition.
+   * Submit to Valled's existing deployment/reconciliation path.
    *
    * @generated from enum value: COMMIT_INTENT_DEPLOY = 1;
    */
@@ -1157,7 +1289,7 @@ export const ComposerService: GenService<{
   },
   /**
    * Make it real. Returns the same plan the dry run would have produced,
-   * plus the identity of what was actually deployed.
+   * plus a durable submission identity. Acceptance is not runtime readiness.
    *
    * @generated from rpc valle.v1.ComposerService.CommitComposition
    */
@@ -1165,6 +1297,14 @@ export const ComposerService: GenService<{
     methodKind: "unary";
     input: typeof CommitCompositionRequestSchema;
     output: typeof CommitReceiptSchema;
+  },
+  /**
+   * @generated from rpc valle.v1.ComposerService.GetCompositionSubmission
+   */
+  getCompositionSubmission: {
+    methodKind: "unary";
+    input: typeof GetCompositionSubmissionRequestSchema;
+    output: typeof CompositionSubmissionSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_valle_v1_composer, 0);
