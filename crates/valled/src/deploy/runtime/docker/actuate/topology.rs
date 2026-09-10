@@ -5,9 +5,12 @@ use valle_core::plans::{InputTransport, OutputTransport, SystemRunnerPlan};
 
 use super::DockerActuator;
 use crate::{
-    deploy::runtime::docker::{
-        aux::{consumer_does_not_exist, stream_does_not_exist},
-        proto::{RUNS_STREAM, STREAMS, StreamSpec},
+    deploy::runtime::{
+        DrainStatus, RunnerDrainStatus,
+        docker::{
+            aux::{consumer_does_not_exist, consumer_info_not_found, stream_does_not_exist},
+            proto::{RUNS_STREAM, STREAMS, StreamSpec},
+        },
     },
     proto::deploy::DeploymentPlan,
 };
@@ -190,5 +193,74 @@ impl DockerActuator {
         }
 
         Ok(consumers_removed)
+    }
+
+    pub(super) async fn consumer_drain_status(
+        &self,
+        deployment: &DeploymentPlan,
+    ) -> anyhow::Result<DrainStatus> {
+        let Some(jetstream) = &self.jetstream else {
+            return Ok(DrainStatus {
+                drained: true,
+                runners: Vec::new(),
+            });
+        };
+
+        let stream = match jetstream.get_stream(RUNS_STREAM).await {
+            Ok(stream) => stream,
+            Err(error) if stream_does_not_exist(&error) => {
+                return Ok(DrainStatus {
+                    drained: true,
+                    runners: Vec::new(),
+                });
+            }
+            Err(error) => {
+                anyhow::bail!("could not inspect stream `{RUNS_STREAM}` while draining: {error}");
+            }
+        };
+
+        let mut runners = Vec::new();
+        let mut drained = true;
+
+        for runner in &deployment.runners {
+            let InputTransport::Nats { consumer, .. } = &runner.plan.transport.input else {
+                continue;
+            };
+
+            match stream.consumer_info(consumer).await {
+                Ok(info) => {
+                    if info.num_pending != 0 || info.num_ack_pending != 0 {
+                        drained = false;
+                    }
+                    runners.push(RunnerDrainStatus {
+                        runner_id: runner.plan.tram_id.clone(),
+                        num_pending: info.num_pending,
+                        num_ack_pending: info.num_ack_pending,
+                        error: None,
+                    });
+                }
+                // Already removed by a previous partial drain pass: nothing
+                // left to wait for on this runner.
+                Err(error) if consumer_info_not_found(&error) => {
+                    runners.push(RunnerDrainStatus {
+                        runner_id: runner.plan.tram_id.clone(),
+                        num_pending: 0,
+                        num_ack_pending: 0,
+                        error: None,
+                    });
+                }
+                Err(error) => {
+                    drained = false;
+                    runners.push(RunnerDrainStatus {
+                        runner_id: runner.plan.tram_id.clone(),
+                        num_pending: 0,
+                        num_ack_pending: 0,
+                        error: Some(error.to_string()),
+                    });
+                }
+            }
+        }
+
+        Ok(DrainStatus { drained, runners })
     }
 }

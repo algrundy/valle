@@ -23,7 +23,8 @@ use crate::{
     deploy::{
         actuate::Deployer,
         runtime::{
-            ExpectedInstance, InstanceProbe, RunnerOutcome, RuntimeActuator, RuntimeCleanup,
+            DrainStatus, ExpectedInstance, InstanceProbe, RunnerOutcome, RuntimeActuator,
+            RuntimeCleanup,
         },
     },
     proto::deploy::{DeploymentConfig, DeploymentPlan},
@@ -54,6 +55,13 @@ impl RuntimeActuator for InspectionCountingActuator {
         Ok(RuntimeCleanup::default())
     }
 
+    async fn drain_status(&self, _deployment: &DeploymentPlan) -> anyhow::Result<DrainStatus> {
+        Ok(DrainStatus {
+            drained: true,
+            runners: Vec::new(),
+        })
+    }
+
     async fn probe_instance(&self, _expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe> {
         self.probe_calls.fetch_add(1, Ordering::SeqCst);
         Ok(InstanceProbe::Failed {
@@ -79,8 +87,8 @@ impl RuntimeActuator for InspectionCountingActuator {
         Ok(Vec::new())
     }
 
-    fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String {
-        format!("{world_id}-{runner_id}-{replica}")
+    fn instance_name(&self, deployment_id: Uuid, runner_id: &str, replica: u32) -> String {
+        format!("{deployment_id}-{runner_id}-{replica}")
     }
 }
 
@@ -112,6 +120,7 @@ async fn normal_wakeups_never_call_runtime_inspection_methods() {
         VDaemonConfig {
             submission_recovery_interval: Duration::from_millis(20),
             claim_batch_size: 8,
+            activation_timeout: Duration::from_secs(60),
         },
         empty_deployer(),
     )

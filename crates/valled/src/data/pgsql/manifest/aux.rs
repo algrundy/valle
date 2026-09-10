@@ -1,15 +1,38 @@
 use std::collections::BTreeSet;
 
+use chrono::{DateTime, Utc};
 use sqlx::PgTransaction;
 use uuid::Uuid;
 use valang::ValangManifest;
 
 use crate::{
-    data::pgsql::queries::update::{ACTIVATE_MANIFEST, COMPLETE_SUBMISSION},
+    data::pgsql::queries::update::{ACTIVATE_MANIFEST, COMPLETE_SUBMISSION, MARK_SUBMISSION_DEPLOYING},
     proto::{deploy::DeploymentPlan, error::ControlPlaneError},
 };
 
-pub async fn finish_activation(
+/// Marks a submission `deploying`: its plans are published and its
+/// candidate rows are staged, but nothing has yet proven healthy enough to
+/// take over routing. `claimed_until` is extended past the normal
+/// compilation lease so the submission-claim reclaim sweep cannot race a
+/// live stage/actuate/verify/promote attempt.
+pub async fn mark_submission_deploying(
+    transaction: &mut PgTransaction<'_>,
+    submission_id: Uuid,
+    digest: &str,
+    claimed_until: DateTime<Utc>,
+) -> Result<(), ControlPlaneError> {
+    sqlx::query(MARK_SUBMISSION_DEPLOYING)
+        .bind(submission_id)
+        .bind(digest)
+        .bind(claimed_until)
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
+}
+
+/// Completes activation once every candidate in a manifest has been
+/// promoted: flips the manifest active and the submission compiled.
+pub async fn finish_promotion(
     transaction: &mut PgTransaction<'_>,
     submission_id: Uuid,
     digest: &str,

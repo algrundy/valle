@@ -48,12 +48,29 @@ WHERE manifest_digest = $1
 ORDER BY deployment_id, worker_id
 "#;
 
+// Deliberately excludes activation_state = 'candidate': a candidate mid
+// staging is owned by the daemon's own stage/actuate/verify/promote
+// pipeline, and must not be probed or "repaired" by a concurrent manual
+// `valled reconcile`/undeploy pass.
 pub const SELECT_ACTIVE_DEPLOYMENTS: &str = r#"
 SELECT id, system_id, desired_state, status, deployment_plan, runtime_error, created_at
 FROM system_deployments
 WHERE (status != 'stopped' OR desired_state != 'stopped')
+  AND activation_state != 'candidate'
   AND ($1::text IS NULL OR system_id = $1)
   AND ($2::uuid IS NULL OR id = $2)
+ORDER BY created_at, id
+"#;
+
+pub const SELECT_ACTIVE_DEPLOYMENT_FOR_WORLD: &str = r#"
+SELECT id FROM system_deployments
+WHERE system_id = $1 AND activation_state = 'active'
+"#;
+
+pub const SELECT_DRAINING_DEPLOYMENTS: &str = r#"
+SELECT id, system_id, desired_state, status, deployment_plan, runtime_error, created_at
+FROM system_deployments
+WHERE activation_state = 'draining'
 ORDER BY created_at, id
 "#;
 

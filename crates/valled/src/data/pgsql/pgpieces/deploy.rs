@@ -5,7 +5,6 @@ use crate::{
     data::pgsql::queries::{
         insert::{INSERT_DEPLOYMENT_WORKER, INSERT_SYSTEM_DEPLOYMENT},
         select::{LOCK_WORLD_DEPLOYMENTS, SELECT_NEXT_DEPLOYMENT_REVISION},
-        update::SUPERSEDE_WORLD_DEPLOYMENTS,
     },
     proto::{deploy::DeploymentPlan, domain::ValangSubmission, error::ControlPlaneError},
 };
@@ -23,15 +22,16 @@ struct DeploymentRunnerRow<'a> {
     plan_digest: Option<&'a str>,
 }
 
-pub async fn insert_world_deployment(
+pub async fn insert_candidate_deployment(
     transaction: &mut PgTransaction<'_>,
     submission: &ValangSubmission,
     digest: &str,
     deployment: &DeploymentPlan,
+    rollback_of: Option<Uuid>,
 ) -> Result<(), ControlPlaneError> {
-    // Serialize revision allocation and active-selection changes for this
-    // world. This also protects concurrent first deployments, when there is
-    // no existing deployment row for PostgreSQL to lock.
+    // Serialize revision allocation for this world. This also protects
+    // concurrent first deployments, when there is no existing deployment row
+    // for PostgreSQL to lock.
     sqlx::query(LOCK_WORLD_DEPLOYMENTS)
         .bind(&deployment.world_id)
         .execute(&mut **transaction)
@@ -42,19 +42,11 @@ pub async fn insert_world_deployment(
         .fetch_one(&mut **transaction)
         .await?;
 
-    // Runtime names are deterministic per world/runner/replica. Keep one
-    // authoritative deployment per world so periodic reconciliation cannot
-    // make two historical deployments repeatedly replace each other's
-    // containers.
-    // Record stop intent for the previous deployment, but keep its worker and
-    // runtime rows until the reconciler has removed the runtime resources.
-    // Changing desired_state inside this transaction also frees the partial
-    // unique index before the replacement is inserted.
-    sqlx::query(SUPERSEDE_WORLD_DEPLOYMENTS)
-        .bind(&deployment.world_id)
-        .execute(&mut **transaction)
-        .await?;
-
+    // The new revision is inserted as a candidate; it does not touch the
+    // current active revision for this world. `one_candidate_deployment_per_world`
+    // rejects a second concurrent candidate for the same world, and
+    // promotion (not insertion) is what later transitions the previous
+    // active revision to draining.
     sqlx::query(INSERT_SYSTEM_DEPLOYMENT)
         .bind(deployment.deployment_id)
         .bind(digest)
@@ -62,6 +54,7 @@ pub async fn insert_world_deployment(
         .bind(submission.tenant_id.as_deref().unwrap_or("system"))
         .bind(sqlx::types::Json(deployment))
         .bind(revision)
+        .bind(rollback_of)
         .execute(&mut **transaction)
         .await?;
 

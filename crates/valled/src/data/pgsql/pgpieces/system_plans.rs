@@ -21,6 +21,7 @@ pub async fn activate_system_plans(
                 .bind(&system.binding_id)
                 .bind(runner.object.digest().hex())
                 .bind(sqlx::types::Json(&runner.plan))
+                .bind(deployment.deployment_id)
                 .execute(&mut **transaction)
                 .await?;
         }

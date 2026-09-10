@@ -8,6 +8,9 @@ pub struct VDaemonConfig {
     /// task and is not paced by this interval.
     pub submission_recovery_interval: Duration,
     pub claim_batch_size: i64,
+    /// How long a staged candidate may take to prove itself healthy before
+    /// `actuate_and_verify` gives up and the candidate is aborted.
+    pub activation_timeout: Duration,
 }
 
 impl Default for VDaemonConfig {
@@ -15,6 +18,7 @@ impl Default for VDaemonConfig {
         Self {
             submission_recovery_interval: Duration::from_secs(5),
             claim_batch_size: 32,
+            activation_timeout: Duration::from_secs(60),
         }
     }
 }

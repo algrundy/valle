@@ -122,6 +122,7 @@ impl VDaemon {
                 wake = wake_rx.recv() => {
                     if wake.is_none() { break; }
                     self.drain_submissions().await?;
+                    self.drain_deployments().await;
                 }
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow() { break; }
@@ -162,6 +163,20 @@ impl VDaemon {
         self.repository
             .reconcile_runtime(actuator.as_ref(), None, None)
             .await
+    }
+
+    /// Advances every draining revision one step toward `inactive`. A no-op
+    /// when no actuator is attached (nothing to check pending counts
+    /// against); failures are logged and retried on the next wake rather
+    /// than propagated, matching `drain_deployments`'s own per-row error
+    /// handling.
+    async fn drain_deployments(&self) {
+        let Some(actuator) = &self.actuator else {
+            return;
+        };
+        if let Err(error) = self.repository.drain_deployments(actuator.as_ref()).await {
+            tracing::error!(%error, "could not advance draining deployments");
+        }
     }
 
     async fn drain_submissions(&self) -> anyhow::Result<()> {
@@ -223,14 +238,46 @@ impl VDaemon {
                     .await?;
                 match self.deployer.deploy(&digest, &manifest).await {
                     Ok(deployments) => {
+                        // A generous margin over the activation timeout so the
+                        // submission-claim reclaim sweep can never race a live
+                        // stage/actuate/verify/promote attempt still in flight.
+                        let claimed_until = chrono::Utc::now()
+                            + chrono::Duration::from_std(
+                                self.config.activation_timeout + std::time::Duration::from_secs(30),
+                            )
+                            .unwrap_or(chrono::Duration::seconds(90));
                         self.repository
-                            .activate_manifest(&submission, &digest, &manifest, &deployments)
+                            .stage_manifest_deployments(
+                                &submission,
+                                &digest,
+                                &manifest,
+                                &deployments,
+                                claimed_until,
+                            )
                             .await?;
-                        // Plans are published and recorded before anything is
-                        // started, so a runtime failure leaves an accurate
-                        // record of what *should* be running rather than
-                        // discarding the deployment.
-                        self.actuate(&deployments).await;
+                        // Candidates are actuated and health-verified while
+                        // the previous active revision (if any) keeps
+                        // serving; only a fully healthy batch is promoted.
+                        match self.actuate_and_verify(&deployments).await {
+                            Ok(()) => {
+                                self.repository
+                                    .promote_manifest_deployments(submission.id, &digest, &deployments)
+                                    .await?;
+                            }
+                            Err(reason) => {
+                                if let Some(actuator) = &self.actuator {
+                                    self.repository
+                                        .abort_manifest_deployments(
+                                            submission.id,
+                                            &digest,
+                                            actuator.as_ref(),
+                                            &deployments,
+                                            &reason,
+                                        )
+                                        .await?;
+                                }
+                            }
+                        }
                     }
                     Err(error) => {
                         self.repository
@@ -248,17 +295,23 @@ impl VDaemon {
         Ok(())
     }
 
-    /// Makes every deployment in an activated manifest real.
+    /// Actuates every staged candidate in a manifest and verifies each one
+    /// meets the promotion health bar: every declared runner produced an
+    /// outcome, every outcome is healthy, and the activation deadline has
+    /// not expired. All deployments in the batch are actuated before any
+    /// verdict is reached, so a multi-world manifest promotes or aborts as
+    /// one unit rather than partially.
     ///
-    /// Actuation never propagates its error: the manifest is already
-    /// activated and its plans are already published, so a runtime problem is
-    /// recorded against the runners it affected and the daemon keeps
-    /// draining. Losing the daemon because Docker was down would be a much
-    /// worse failure than a runner marked `failed`.
-    async fn actuate(&self, deployments: &[DeploymentPlan]) {
+    /// Returns `Ok(())` when there is no attached actuator at all (a
+    /// plan-only daemon with nothing to verify, matching prior behavior of
+    /// activating regardless of actuation outcome).
+    async fn actuate_and_verify(&self, deployments: &[DeploymentPlan]) -> Result<(), String> {
         let Some(actuator) = &self.actuator else {
-            return;
+            return Ok(());
         };
+
+        let deadline = tokio::time::Instant::now() + self.config.activation_timeout;
+        let mut all_healthy = true;
 
         for deployment in deployments {
             if let Err(error) = actuator.ensure_topology(deployment).await {
@@ -270,6 +323,7 @@ impl VDaemon {
                 );
                 self.record_deployment_failure(deployment, &error.to_string())
                     .await;
+                all_healthy = false;
                 continue;
             }
 
@@ -285,6 +339,21 @@ impl VDaemon {
                             );
                         }
                     }
+                    let expired = tokio::time::Instant::now() >= deadline;
+                    let deployment_healthy = !expired
+                        && outcomes.len() == deployment.runners.len()
+                        && outcomes
+                            .iter()
+                            .all(|outcome| outcome.health == RunnerHealth::Healthy);
+                    if !deployment_healthy {
+                        all_healthy = false;
+                        if expired {
+                            tracing::error!(
+                                deployment_id = %deployment.deployment_id,
+                                "candidate did not become healthy before the activation deadline"
+                            );
+                        }
+                    }
                     self.record_outcomes(deployment, actuator.kind(), &outcomes)
                         .await;
                 }
@@ -296,8 +365,15 @@ impl VDaemon {
                     );
                     self.record_deployment_failure(deployment, &error.to_string())
                         .await;
+                    all_healthy = false;
                 }
             }
+        }
+
+        if all_healthy {
+            Ok(())
+        } else {
+            Err("one or more candidate deployments did not become healthy".into())
         }
     }
 

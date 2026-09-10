@@ -100,9 +100,10 @@ fn reconcile_subcommand_parses_filters() {
 #[tokio::test]
 async fn plan_only_actuator_reconcile_and_undeploy() {
     let actuator = PlanOnlyActuator;
+    let deployment_id = Uuid::nil();
     assert_eq!(
-        actuator.instance_name("my-world", "my-runner", 0),
-        "valle-my-world-my-runner-0"
+        actuator.instance_name(deployment_id, "my-runner", 0),
+        format!("valle-{}-my-runner-0", deployment_id.simple())
     );
 
     let probe = actuator
@@ -125,8 +126,15 @@ async fn plan_only_actuator_reconcile_and_undeploy() {
 
 #[test]
 fn deterministic_container_names() {
-    assert_eq!(container_name("demo", "extract", 0), "valle-demo-extract-0");
-    assert_eq!(container_name("demo", "extract", 1), "valle-demo-extract-1");
+    let deployment_id = Uuid::parse_str("01a0899b-a20a-7300-ae40-730ee4e6704b").unwrap();
+    assert_eq!(
+        container_name(deployment_id, "extract", 0),
+        format!("valle-{}-extract-0", deployment_id.simple())
+    );
+    assert_eq!(
+        container_name(deployment_id, "extract", 1),
+        format!("valle-{}-extract-1", deployment_id.simple())
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -217,6 +225,9 @@ fn reconcile_report_serializes_cleanly() {
 struct MockActuator {
     healthy: AtomicBool,
     fail_cleanup: AtomicBool,
+    /// Defaults to `false` (not yet drained) — a mock actuator should never
+    /// silently report a deployment drained unless a test says so.
+    drained: AtomicBool,
     cleaned_up: std::sync::Arc<std::sync::Mutex<Vec<Uuid>>>,
     pruned: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     orphans_removed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -248,7 +259,7 @@ impl RuntimeActuator for MockActuator {
                         replica,
                         instance_id: format!("mock-id-{}-{replica}", r.plan.tram_id),
                         instance_name: self.instance_name(
-                            &deployment.world_id,
+                            deployment.deployment_id,
                             &r.plan.tram_id,
                             replica,
                         ),
@@ -274,7 +285,7 @@ impl RuntimeActuator for MockActuator {
             .iter()
             .flat_map(|r| {
                 (0..r.desired_replicas).map(|replica| {
-                    self.instance_name(&deployment.world_id, &r.plan.tram_id, replica)
+                    self.instance_name(deployment.deployment_id, &r.plan.tram_id, replica)
                 })
             })
             .collect::<Vec<_>>();
@@ -292,9 +303,19 @@ impl RuntimeActuator for MockActuator {
         })
     }
 
+    async fn drain_status(
+        &self,
+        _deployment: &DeploymentPlan,
+    ) -> anyhow::Result<crate::deploy::runtime::DrainStatus> {
+        Ok(crate::deploy::runtime::DrainStatus {
+            drained: self.drained.load(Ordering::SeqCst),
+            runners: Vec::new(),
+        })
+    }
+
     async fn probe_instance(&self, expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe> {
         let instance_name =
-            self.instance_name(&expected.world_id, &expected.runner_id, expected.replica);
+            self.instance_name(expected.deployment_id, &expected.runner_id, expected.replica);
         if self.healthy.load(Ordering::SeqCst) {
             Ok(InstanceProbe::Healthy {
                 instance_id: format!("mock-id-{instance_name}"),
@@ -325,8 +346,8 @@ impl RuntimeActuator for MockActuator {
         Ok(removed)
     }
 
-    fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String {
-        format!("valle-{world_id}-{runner_id}-{replica}")
+    fn instance_name(&self, deployment_id: Uuid, runner_id: &str, replica: u32) -> String {
+        format!("valle-{}-{runner_id}-{replica}", deployment_id.simple())
     }
 }
 
@@ -362,8 +383,8 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
     .unwrap();
 
     sqlx::query(
-        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status, revision) \
-         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy', 1)",
+        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, activation_state, status, revision) \
+         VALUES ($1, $2, $3, 'system', 'default', 'running', 'active', 'healthy', 1)",
     )
     .bind(deployment_id)
     .bind(&digest)
@@ -383,7 +404,7 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
     .await
     .unwrap();
 
-    let instance_name = format!("valle-{world_id}-{runner_id}-0");
+    let instance_name = format!("valle-{}-{runner_id}-0", deployment_id.simple());
     sqlx::query(
         "INSERT INTO runtime_instances (deployment_id, worker_id, replica, runtime_kind, instance_id, instance_name) \
          VALUES ($1, $2, 0, 'mock', 'initial-id', $3)",
@@ -550,8 +571,8 @@ async fn undeploy_phased_lifecycle_and_failure_retry() {
     .unwrap();
 
     sqlx::query(
-        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status, revision) \
-         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy', 1)",
+        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, activation_state, status, revision) \
+         VALUES ($1, $2, $3, 'system', 'default', 'running', 'active', 'healthy', 1)",
     )
     .bind(deployment_id)
     .bind(&digest)
@@ -666,121 +687,185 @@ async fn undeploy_phased_lifecycle_and_failure_retry() {
     assert_eq!(req2.deployments_requested, 0);
 }
 
-#[tokio::test]
-#[ignore = "requires VALLED_TEST_DATABASE_URL"]
-async fn one_running_deployment_per_world_enforced() {
-    let url = std::env::var("VALLED_TEST_DATABASE_URL")
-        .expect("VALLED_TEST_DATABASE_URL must be set for database tests");
-    let repository = crate::cli::connect(&url).await.unwrap();
+async fn insert_bare_deployment(
+    pool: &sqlx::PgPool,
+    digest: &str,
+    world_id: &str,
+    deployment_id: Uuid,
+    revision: i64,
+    desired_state: &str,
+    activation_state: &str,
+    status: &str,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO system_deployments \
+         (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, activation_state, status, revision) \
+         VALUES ($1, $2, $3, 'system', 'default', $4, $5, $6, $7)",
+    )
+    .bind(deployment_id)
+    .bind(digest)
+    .bind(world_id)
+    .bind(desired_state)
+    .bind(activation_state)
+    .bind(status)
+    .bind(revision)
+    .execute(pool)
+    .await
+}
 
-    let world_id = format!("test-unique-{}", Uuid::now_v7());
-    let dep1 = Uuid::now_v7();
-    let dep2 = Uuid::now_v7();
-    let digest = format!("digest-{}", Uuid::now_v7());
-
+async fn insert_bare_manifest(pool: &sqlx::PgPool, digest: &str, world_id: &str) {
     sqlx::query(
         "INSERT INTO system_manifests (digest, source_digest, source_size, manifest_size, manifest) \
          VALUES ($1, 'src', 10, 10, '{}')",
     )
-    .bind(&digest)
-    .execute(repository.pool())
+    .bind(digest)
+    .execute(pool)
     .await
     .unwrap();
 
     sqlx::query(
         "INSERT INTO system_manifest_systems (manifest_digest, system_id, ordinal) VALUES ($1, $2, 0)",
     )
-    .bind(&digest)
-    .bind(&world_id)
-    .execute(repository.pool())
+    .bind(digest)
+    .bind(world_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
+async fn one_active_deployment_per_world_enforced() {
+    let url = std::env::var("VALLED_TEST_DATABASE_URL")
+        .expect("VALLED_TEST_DATABASE_URL must be set for database tests");
+    let repository = crate::cli::connect(&url).await.unwrap();
+
+    let world_id = format!("test-active-unique-{}", Uuid::now_v7());
+    let digest = format!("digest-{}", Uuid::now_v7());
+    insert_bare_manifest(repository.pool(), &digest, &world_id).await;
+
+    insert_bare_deployment(
+        repository.pool(),
+        &digest,
+        &world_id,
+        Uuid::now_v7(),
+        1,
+        "running",
+        "active",
+        "healthy",
+    )
     .await
     .unwrap();
 
-    // Insert first running deployment: succeeds
-    sqlx::query(
-        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status, revision) \
-         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy', 1)",
+    let duplicate = insert_bare_deployment(
+        repository.pool(),
+        &digest,
+        &world_id,
+        Uuid::now_v7(),
+        2,
+        "running",
+        "active",
+        "healthy",
     )
-    .bind(dep1)
-    .bind(&digest)
-    .bind(&world_id)
-    .execute(repository.pool())
-    .await
-    .unwrap();
-
-    // Insert second running deployment for same world: should fail due to unique index
-    let duplicate_result = sqlx::query(
-        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status, revision) \
-         VALUES ($1, $2, $3, 'system', 'default', 'running', 'healthy', 2)",
-    )
-    .bind(dep2)
-    .bind(&digest)
-    .bind(&world_id)
-    .execute(repository.pool())
     .await;
-
     assert!(
-        duplicate_result.is_err(),
-        "expected unique index violation for two running deployments for same world"
+        duplicate.is_err(),
+        "expected one_active_deployment_per_world to reject a second active row"
     );
+}
 
-    sqlx::query(
-        "INSERT INTO deployment_workers (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, maximum_replicas, desired_replicas, status) \
-         VALUES ($1, $2, 'w1', 'runner', 1, 1, 1, 'healthy')",
+#[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
+async fn one_candidate_deployment_per_world_enforced() {
+    let url = std::env::var("VALLED_TEST_DATABASE_URL")
+        .expect("VALLED_TEST_DATABASE_URL must be set for database tests");
+    let repository = crate::cli::connect(&url).await.unwrap();
+
+    let world_id = format!("test-candidate-unique-{}", Uuid::now_v7());
+    let digest = format!("digest-{}", Uuid::now_v7());
+    insert_bare_manifest(repository.pool(), &digest, &world_id).await;
+
+    // A candidate may coexist with an active revision for the same world...
+    insert_bare_deployment(
+        repository.pool(),
+        &digest,
+        &world_id,
+        Uuid::now_v7(),
+        1,
+        "running",
+        "active",
+        "healthy",
     )
-    .bind(dep1)
-    .bind(&digest)
-    .execute(repository.pool())
+    .await
+    .unwrap();
+    insert_bare_deployment(
+        repository.pool(),
+        &digest,
+        &world_id,
+        Uuid::now_v7(),
+        2,
+        "running",
+        "candidate",
+        "planned",
+    )
     .await
     .unwrap();
 
-    sqlx::query(
-        "INSERT INTO runtime_instances (deployment_id, worker_id, replica, runtime_kind, instance_id, instance_name) \
-         VALUES ($1, 'w1', 0, 'mock', 'i1', 'valle-replacement-w1-0')",
+    // ...but a second candidate for the same world must not.
+    let duplicate = insert_bare_deployment(
+        repository.pool(),
+        &digest,
+        &world_id,
+        Uuid::now_v7(),
+        3,
+        "running",
+        "candidate",
+        "planned",
     )
-    .bind(dep1)
-    .execute(repository.pool())
-    .await
-    .unwrap();
+    .await;
+    assert!(
+        duplicate.is_err(),
+        "expected one_candidate_deployment_per_world to reject a second candidate row"
+    );
+}
 
-    // Superseding transitions the old deployment into the cleanup lifecycle.
-    // It must not erase the runtime inventory before cleanup succeeds.
-    sqlx::query(
-        "UPDATE system_deployments \
-         SET desired_state = 'stopped', status = 'stopping', \
-             stop_requested_at = now(), runtime_error = NULL \
-         WHERE system_id = $1 AND desired_state = 'running'",
+#[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
+async fn desired_state_and_activation_state_must_stay_consistent() {
+    let url = std::env::var("VALLED_TEST_DATABASE_URL")
+        .expect("VALLED_TEST_DATABASE_URL must be set for database tests");
+    let repository = crate::cli::connect(&url).await.unwrap();
+
+    let world_id = format!("test-state-consistency-{}", Uuid::now_v7());
+    let digest = format!("digest-{}", Uuid::now_v7());
+    insert_bare_manifest(repository.pool(), &digest, &world_id).await;
+
+    // desired_state = 'running' requires activation_state in
+    // (candidate, active, draining) — 'inactive' must be rejected.
+    let inconsistent_running = insert_bare_deployment(
+        repository.pool(),
+        &digest,
+        &world_id,
+        Uuid::now_v7(),
+        1,
+        "running",
+        "inactive",
+        "planned",
     )
-    .bind(&world_id)
-    .execute(repository.pool())
-    .await
-    .unwrap();
+    .await;
+    assert!(inconsistent_running.is_err());
 
-    sqlx::query(
-        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, status, revision) \
-         VALUES ($1, $2, $3, 'system', 'default', 'running', 'planned', 2)",
+    // desired_state = 'stopped' requires activation_state = 'inactive'.
+    let inconsistent_stopped = insert_bare_deployment(
+        repository.pool(),
+        &digest,
+        &world_id,
+        Uuid::now_v7(),
+        2,
+        "stopped",
+        "active",
+        "stopped",
     )
-    .bind(dep2)
-    .bind(&digest)
-    .bind(&world_id)
-    .execute(repository.pool())
-    .await
-    .unwrap();
-
-    let (desired_state, status): (String, String) =
-        sqlx::query_as("SELECT desired_state, status FROM system_deployments WHERE id = $1")
-            .bind(dep1)
-            .fetch_one(repository.pool())
-            .await
-            .unwrap();
-    assert_eq!(desired_state, "stopped");
-    assert_eq!(status, "stopping");
-
-    let runtime_rows: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM runtime_instances WHERE deployment_id = $1")
-            .bind(dep1)
-            .fetch_one(repository.pool())
-            .await
-            .unwrap();
-    assert_eq!(runtime_rows, 1);
+    .await;
+    assert!(inconsistent_stopped.is_err());
 }

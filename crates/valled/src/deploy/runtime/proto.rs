@@ -74,3 +74,23 @@ pub struct RuntimeCleanup {
     pub instances_removed: Vec<String>,
     pub consumers_removed: Vec<String>,
 }
+
+/// Whether a draining deployment's consumers have finished delivering and
+/// acknowledging every in-flight message. `drained` is true only when every
+/// runner's consumer reports zero pending and zero ack-pending messages (a
+/// missing consumer counts as already drained, the same idempotent
+/// tolerance used elsewhere for a consumer already removed by a previous
+/// partial pass).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DrainStatus {
+    pub drained: bool,
+    pub runners: Vec<RunnerDrainStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunnerDrainStatus {
+    pub runner_id: String,
+    pub num_pending: u64,
+    pub num_ack_pending: usize,
+    pub error: Option<String>,
+}

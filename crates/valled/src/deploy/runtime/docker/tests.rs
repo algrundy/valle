@@ -27,19 +27,30 @@ fn expected_instance() -> ExpectedInstance {
 
 #[test]
 fn container_names_are_deterministic_and_dns_safe() {
+    let deployment_id = Uuid::parse_str("01a0899b-a20a-7300-ae40-730ee4e6704b").unwrap();
     assert_eq!(
-        container_name("sec-research", "documents", 0),
-        "valle-sec-research-documents-0"
+        container_name(deployment_id, "documents", 0),
+        format!("valle-{}-documents-0", deployment_id.simple())
     );
     // Same inputs, same name — this is what makes re-applying a
     // deployment converge instead of accumulating containers.
     assert_eq!(
-        container_name("sec-research", "documents", 0),
-        container_name("sec-research", "documents", 0)
+        container_name(deployment_id, "documents", 0),
+        container_name(deployment_id, "documents", 0)
     );
     assert_ne!(
-        container_name("sec-research", "documents", 0),
-        container_name("sec-research", "documents", 1)
+        container_name(deployment_id, "documents", 0),
+        container_name(deployment_id, "documents", 1)
+    );
+}
+
+#[test]
+fn container_names_change_with_the_deployment() {
+    let first = Uuid::parse_str("01a0899b-a20a-7300-ae40-730ee4e6704b").unwrap();
+    let second = Uuid::parse_str("01a0899b-a20a-7300-ae40-730ee4e6704c").unwrap();
+    assert_ne!(
+        container_name(first, "documents", 0),
+        container_name(second, "documents", 0)
     );
 }
 

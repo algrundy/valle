@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use crate::{
     deploy::runtime::{
-        ExpectedInstance, InstanceProbe, RunnerHealth, RunnerOutcome, RuntimeActuator,
+        DrainStatus, ExpectedInstance, InstanceProbe, RunnerHealth, RunnerOutcome, RuntimeActuator,
         RuntimeCleanup,
     },
     proto::deploy::DeploymentPlan,
@@ -22,13 +22,18 @@ impl RuntimeActuator for PlanOnlyActuator {
         Ok(())
     }
 
+    // Reports every runner healthy rather than failed: candidate promotion
+    // now gates on `apply`'s outcomes, and a plan-only daemon's contract is
+    // "plans are published, nothing real is started" rather than "actuation
+    // always fails." Callers who need to know nothing is actually running
+    // should check `kind() == "plan-only"`, not the outcome health.
     async fn apply(&self, deployment: &DeploymentPlan) -> anyhow::Result<Vec<RunnerOutcome>> {
         Ok(deployment
             .runners
             .iter()
             .map(|runner| RunnerOutcome {
                 runner_id: runner.plan.tram_id.clone(),
-                health: RunnerHealth::failed("no runtime actuator is configured"),
+                health: RunnerHealth::Healthy,
                 instances: Vec::new(),
             })
             .collect())
@@ -38,10 +43,17 @@ impl RuntimeActuator for PlanOnlyActuator {
         Ok(RuntimeCleanup::default())
     }
 
+    async fn drain_status(&self, _deployment: &DeploymentPlan) -> anyhow::Result<DrainStatus> {
+        Ok(DrainStatus {
+            drained: true,
+            runners: Vec::new(),
+        })
+    }
+
     async fn probe_instance(&self, expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe> {
         Ok(InstanceProbe::Failed {
             instance_name: self.instance_name(
-                &expected.world_id,
+                expected.deployment_id,
                 &expected.runner_id,
                 expected.replica,
             ),
@@ -64,8 +76,8 @@ impl RuntimeActuator for PlanOnlyActuator {
         Ok(Vec::new())
     }
 
-    fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String {
-        crate::deploy::runtime::docker::container_name(world_id, runner_id, replica)
+    fn instance_name(&self, deployment_id: Uuid, runner_id: &str, replica: u32) -> String {
+        crate::deploy::runtime::docker::container_name(deployment_id, runner_id, replica)
     }
 }
 

@@ -35,9 +35,10 @@ ON CONFLICT DO NOTHING
 pub const INSERT_SYSTEM_DEPLOYMENT: &str = r#"
 INSERT INTO system_deployments
     (id, manifest_digest, system_id, tenant_id, deployment_plan, revision,
-     target_cohort, desired_state, status)
--- valled emits an intent; only an external runtime agent may make it active.
-VALUES ($1, $2, $3, $4, $5, $6, 'default', 'running', 'planned')
+     rollback_of, target_cohort, desired_state, activation_state, status)
+-- Every deployment starts life as a candidate: staged and health-verified
+-- before it may take over routing authority for its world.
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'default', 'running', 'candidate', 'planned')
 "#;
 
 pub const INSERT_DEPLOYMENT_WORKER: &str = r#"
@@ -64,10 +65,11 @@ pub const INSERT_DISPATCH: &str =
     "INSERT INTO dispatch_outbox (id,job_id,subject,payload) VALUES ($1,$2,$3,$4)";
 
 pub const UPSERT_ACTIVE_SYSTEM_PLAN: &str = r#"
-INSERT INTO active_ecs_system_plans (world_id, system_id, plan_digest, plan, activated_at)
-VALUES ($1, $2, $3, $4, now())
+INSERT INTO active_ecs_system_plans (world_id, system_id, plan_digest, plan, deployment_id, activated_at)
+VALUES ($1, $2, $3, $4, $5, now())
 ON CONFLICT (world_id, system_id) DO UPDATE
-SET plan_digest = EXCLUDED.plan_digest, plan = EXCLUDED.plan, activated_at = now()
+SET plan_digest = EXCLUDED.plan_digest, plan = EXCLUDED.plan,
+    deployment_id = EXCLUDED.deployment_id, activated_at = now()
 "#;
 
 pub const REGISTER_RELEASE: &str = r#"

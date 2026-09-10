@@ -12,6 +12,7 @@ mod traits;
 pub use aux::{control_actuator, reconciliation_actuator};
 pub use plan::PlanOnlyActuator;
 pub use proto::{
-    ExpectedInstance, InstanceProbe, RunnerHealth, RunnerInstance, RunnerOutcome, RuntimeCleanup,
+    DrainStatus, ExpectedInstance, InstanceProbe, RunnerDrainStatus, RunnerHealth, RunnerInstance,
+    RunnerOutcome, RuntimeCleanup,
 };
 pub use traits::RuntimeActuator;

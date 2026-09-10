@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    deploy::runtime::{ExpectedInstance, InstanceProbe, RunnerOutcome, RuntimeCleanup},
+    deploy::runtime::{DrainStatus, ExpectedInstance, InstanceProbe, RunnerOutcome, RuntimeCleanup},
     proto::deploy::DeploymentPlan,
 };
 
@@ -18,6 +18,12 @@ pub trait RuntimeActuator: Send + Sync {
 
     async fn cleanup(&self, deployment: &DeploymentPlan) -> anyhow::Result<RuntimeCleanup>;
 
+    /// Reports whether a draining deployment's consumers have finished
+    /// delivering and acknowledging every in-flight message. Called
+    /// repeatedly until `drained` is true; must never destroy anything
+    /// itself.
+    async fn drain_status(&self, deployment: &DeploymentPlan) -> anyhow::Result<DrainStatus>;
+
     async fn probe_instance(&self, expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe>;
 
     async fn prune_unexpected(
@@ -31,5 +37,5 @@ pub trait RuntimeActuator: Send + Sync {
         active_deployments: &std::collections::HashSet<Uuid>,
     ) -> anyhow::Result<Vec<String>>;
 
-    fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String;
+    fn instance_name(&self, deployment_id: Uuid, runner_id: &str, replica: u32) -> String;
 }

@@ -82,8 +82,15 @@ world {world_name} {{
         submitted_by: "test-runner".into(),
     };
 
+    let claimed_until = chrono::Utc::now() + chrono::Duration::minutes(5);
     repository
-        .activate_manifest(&submission, &digest, &manifest, &[deployment.clone()])
+        .stage_manifest_deployments(
+            &submission,
+            &digest,
+            &manifest,
+            &[deployment.clone()],
+            claimed_until,
+        )
         .await?;
 
     actuator.ensure_topology(deployment).await?;
@@ -94,6 +101,12 @@ world {world_name} {{
             .record_runner_outcome(deployment_id, actuator.kind(), outcome)
             .await?;
     }
+    repository
+        .record_deployment_runtime_status(deployment_id, "healthy")
+        .await?;
+    repository
+        .promote_manifest_deployments(submission.id, &digest, &[deployment.clone()])
+        .await?;
 
     // 2. Confirm worker container exists and is healthy
     let runner = &deployment.runners[0];
@@ -126,7 +139,7 @@ world {world_name} {{
     );
 
     // 4. Manually remove the container
-    let container_name = actuator.instance_name(&deployment.world_id, &runner.plan.tram_id, 0);
+    let container_name = actuator.instance_name(deployment_id, &runner.plan.tram_id, 0);
     tokio::process::Command::new("docker")
         .args(["rm", "--force", &container_name])
         .output()

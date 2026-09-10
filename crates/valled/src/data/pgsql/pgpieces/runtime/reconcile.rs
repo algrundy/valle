@@ -71,7 +71,7 @@ impl PostgresRepository {
                 .iter()
                 .flat_map(|worker| {
                     (0..worker.desired_replicas.max(0) as u32).map(|replica| {
-                        actuator.instance_name(&deployment.system_id, &worker.worker_id, replica)
+                        actuator.instance_name(deployment.id, &worker.worker_id, replica)
                     })
                 })
                 .collect::<Vec<_>>();
@@ -104,7 +104,7 @@ impl PostgresRepository {
                         plan_digest: worker.plan_digest.clone(),
                     };
                     let instance_name = actuator.instance_name(
-                        &expected.world_id,
+                        expected.deployment_id,
                         &expected.runner_id,
                         expected.replica,
                     );

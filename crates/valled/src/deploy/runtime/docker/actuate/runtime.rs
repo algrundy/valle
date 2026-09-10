@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     deploy::runtime::{
-        ExpectedInstance, InstanceProbe, RunnerHealth, RunnerOutcome, RuntimeActuator,
+        DrainStatus, ExpectedInstance, InstanceProbe, RunnerHealth, RunnerOutcome, RuntimeActuator,
         RuntimeCleanup,
         docker::{
             aux::container_name,
@@ -32,7 +32,14 @@ impl RuntimeActuator for DockerActuator {
 
     async fn apply(&self, deployment: &DeploymentPlan) -> anyhow::Result<Vec<RunnerOutcome>> {
         self.require_runtime(&deployment.container.image).await?;
-        self.remove_world_containers(&deployment.world_id).await?;
+        // Only this deployment's own (candidate's) leftover containers from
+        // a previous partial attempt are cleared here — never the whole
+        // world's, since the currently active or draining revision for this
+        // world may still be serving traffic under different container
+        // names (container names are deployment-scoped precisely so this
+        // can never collide with them).
+        self.remove_deployment_containers(deployment.deployment_id)
+            .await?;
 
         let mut outcomes = Vec::with_capacity(deployment.runners.len());
         for (runner_index, runner) in deployment.runners.iter().enumerate() {
@@ -111,6 +118,10 @@ impl RuntimeActuator for DockerActuator {
         self.probe_expected_instance(expected).await
     }
 
+    async fn drain_status(&self, deployment: &DeploymentPlan) -> anyhow::Result<DrainStatus> {
+        self.consumer_drain_status(deployment).await
+    }
+
     async fn prune_unexpected(
         &self,
         deployment_id: Uuid,
@@ -184,7 +195,7 @@ impl RuntimeActuator for DockerActuator {
         Ok(orphans)
     }
 
-    fn instance_name(&self, world_id: &str, runner_id: &str, replica: u32) -> String {
-        container_name(world_id, runner_id, replica)
+    fn instance_name(&self, deployment_id: Uuid, runner_id: &str, replica: u32) -> String {
+        container_name(deployment_id, runner_id, replica)
     }
 }

@@ -99,14 +99,14 @@ pub const COMPLETE_SUBMISSION: &str = r#"
 UPDATE virlang_submissions
 SET status = 'compiled', manifest_digest = $2, diagnostics = NULL,
     claimed_by = NULL, claimed_until = NULL, completed_at = now()
-WHERE id = $1 AND status = 'compiling'
+WHERE id = $1 AND status = 'deploying'
 "#;
 
 pub const REJECT_SUBMISSION: &str = r#"
 UPDATE virlang_submissions
 SET status = 'rejected', diagnostics = $2,
     claimed_by = NULL, claimed_until = NULL, completed_at = now()
-WHERE id = $1 AND status = 'compiling'
+WHERE id = $1 AND status IN ('compiling', 'deploying')
 "#;
 
 pub const SET_RUNNER_RUNTIME_STATUS: &str = r#"
@@ -121,19 +121,62 @@ pub const SET_DEPLOYMENT_RUNTIME_STATUS: &str =
 pub const DELETE_RUNTIME_INSTANCES: &str =
     "DELETE FROM runtime_instances WHERE deployment_id = $1 AND worker_id = $2";
 
-pub const SUPERSEDE_WORLD_DEPLOYMENTS: &str = r#"
+pub const MARK_SUBMISSION_DEPLOYING: &str = r#"
+UPDATE virlang_submissions
+SET status = 'deploying', manifest_digest = $2, claimed_until = $3
+WHERE id = $1 AND status = 'compiling'
+"#;
+
+// A draining revision keeps serving (desired_state stays 'running') until
+// its consumers are confirmed empty; only activation_state changes here.
+pub const DRAIN_ACTIVE_DEPLOYMENT: &str = r#"
+UPDATE system_deployments
+SET activation_state = 'draining'
+WHERE id = $1 AND activation_state = 'active'
+"#;
+
+// The WHERE clause is the promotion-time health confirmation: 0 rows
+// affected means the candidate is missing, already handled, or not yet
+// healthy, and the caller must abort the whole promotion transaction.
+pub const PROMOTE_CANDIDATE_DEPLOYMENT: &str = r#"
+UPDATE system_deployments
+SET activation_state = 'active'
+WHERE id = $1 AND activation_state = 'candidate' AND desired_state = 'running' AND status = 'healthy'
+"#;
+
+pub const FINISH_DRAINING_DEPLOYMENT: &str = r#"
+UPDATE system_deployments
+SET desired_state = 'stopped', activation_state = 'inactive', status = 'stopping'
+WHERE id = $1 AND activation_state = 'draining'
+"#;
+
+// Candidate never took over routing (activation_state flips straight to
+// 'inactive'), so the previously active revision is never touched.
+pub const ABORT_CANDIDATE_DEPLOYMENT: &str = r#"
 UPDATE system_deployments
 SET desired_state = 'stopped',
-    status = 'stopping',
-    stop_requested_at = now(),
-    runtime_error = NULL
-WHERE system_id = $1 AND desired_state = 'running'
-RETURNING id
+    activation_state = 'inactive',
+    status = 'failed',
+    runtime_error = $2
+WHERE id = $1 AND activation_state = 'candidate'
+"#;
+
+pub const RECORD_ABORT_CLEANUP_FAILURE: &str = r#"
+UPDATE system_deployments
+SET runtime_error = $2
+WHERE id = $1 AND activation_state = 'inactive' AND status = 'failed' AND stopped_at IS NULL
+"#;
+
+pub const FINISH_ABORT_CANDIDATE_DEPLOYMENT: &str = r#"
+UPDATE system_deployments
+SET stopped_at = now()
+WHERE id = $1 AND activation_state = 'inactive' AND status = 'failed' AND stopped_at IS NULL
 "#;
 
 pub const REQUEST_UNDEPLOY_WORLD: &str = r#"
 UPDATE system_deployments
 SET desired_state = 'stopped',
+    activation_state = 'inactive',
     status = 'stopping',
     stop_requested_at = now(),
     runtime_error = NULL
@@ -144,6 +187,7 @@ RETURNING id
 pub const REQUEST_UNDEPLOY_DEPLOYMENT: &str = r#"
 UPDATE system_deployments
 SET desired_state = 'stopped',
+    activation_state = 'inactive',
     status = 'stopping',
     stop_requested_at = now(),
     runtime_error = NULL

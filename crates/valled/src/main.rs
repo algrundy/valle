@@ -73,6 +73,8 @@ async fn run_daemon() -> anyhow::Result<()> {
     let submission_recovery_interval =
         Duration::from_millis(environment_u64("VALLED_POLL_MS", 5_000)?);
     let batch_size = environment_i64("VALLED_CLAIM_BATCH", 32)?;
+    let activation_timeout =
+        Duration::from_secs(environment_u64("VALLED_ACTIVATION_TIMEOUT_SECONDS", 60)?);
     let deployer = Deployer::new(DeploymentConfig::from_environment()?)?;
 
     // One NATS client/JetStream context for the process, shared (via cloned
@@ -107,6 +109,7 @@ async fn run_daemon() -> anyhow::Result<()> {
         VDaemonConfig {
             submission_recovery_interval,
             claim_batch_size: batch_size,
+            activation_timeout,
         },
         deployer,
     )?

@@ -1,4 +1,5 @@
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::deploy::{names::resource_name, runtime::ExpectedInstance};
 
@@ -28,6 +29,16 @@ pub(crate) fn consumer_does_not_exist(
             if error.code() == 404
                 || error.error_code() == ErrorCode::CONSUMER_NOT_FOUND
                 || error.error_code() == ErrorCode::CONSUMER_DOES_NOT_EXIST
+    )
+}
+
+pub(crate) fn consumer_info_not_found(
+    error: &async_nats::jetstream::context::ConsumerInfoError,
+) -> bool {
+    use async_nats::jetstream::context::ConsumerInfoErrorKind;
+    matches!(
+        error.kind(),
+        ConsumerInfoErrorKind::NotFound | ConsumerInfoErrorKind::StreamNotFound
     )
 }
 
@@ -64,6 +75,13 @@ pub(crate) fn verify_managed_labels(
     Ok(())
 }
 
-pub fn container_name(world_id: &str, runner_id: &str, replica: u32) -> String {
-    resource_name(&format!("valle-{world_id}-{runner_id}-{replica}"))
+// Deployment-scoped, like the NATS subjects/consumers in `deploy::names`:
+// an active revision and a staged candidate for the same world can share a
+// runner id, and both may be running containers at once, so the world id
+// alone is not a safe uniqueness key for the container name.
+pub fn container_name(deployment_id: Uuid, runner_id: &str, replica: u32) -> String {
+    resource_name(&format!(
+        "valle-{}-{runner_id}-{replica}",
+        deployment_id.simple()
+    ))
 }
