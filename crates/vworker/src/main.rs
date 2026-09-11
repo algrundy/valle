@@ -23,11 +23,11 @@ async fn main() -> anyhow::Result<()> {
             let source = bootstrap.load_plan(&store).await?;
             let summary = serde_json::to_string(&source.summary())?;
             tracing::info!(plan = %summary, cache_root = %bootstrap.cache_root.display(), "validated worker startup plan");
-            let worker = match source.plan.runtime_lane()? {
+            let runner = match source.plan.runtime_lane()? {
                 RuntimeLane::System => assemble_system(&bootstrap, source).await?,
                 RuntimeLane::Service => assemble_service(&bootstrap, source).await?,
             };
-            worker.run().await
+            runner.run().await
         }
         Command::Health(check) => {
             HealthFile::check(

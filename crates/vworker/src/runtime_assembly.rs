@@ -1,27 +1,52 @@
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use valle_core::{
-    audit::{AuditSinkPlan, WorkerIdentity},
+    audit::AuditSinkPlan,
     objects::ContentDigest,
-    plans::{InputTransport, OutputTransport, RuntimeLane},
+    plans::{InputTransport, OutputTransport, RuntimeLane, SystemRunnerPlan},
+    transport::{ResultPublisher, WorkSource},
 };
 
 use crate::{
-    HealthFile, PinnedPlanAuthorizer, PlanSource, Worker, WorkerBootstrap, WorkerConfig,
+    HealthFile, PinnedPlanAuthorizer, PlanSource, Runner, RunnerConfig, ServiceRunner,
+    SystemRunner, WorkerBootstrap,
     adapters::{
         CachedArtifactResolver, DataClients, DescriptorKeyring, MinioArtifactStore,
         MinioConnection, MinioObjectStores, NatsResultPublisher, NatsWorkSource,
         RuntimeStatusIdentity, RuntimeStatusPublisher, SnoopAuditAdapter, WasmtimeVactEngine,
     },
+    executor::ComponentExecutor,
 };
+
+/// Infrastructure shared by both runtime lanes, built exactly once per
+/// process by `assemble_common`. Each lane's public entry point turns this
+/// into its own `Runner` variant.
+struct RuntimeAssembly {
+    plan: Arc<SystemRunnerPlan>,
+    source: Arc<dyn WorkSource>,
+    publisher: Arc<dyn ResultPublisher>,
+    executor: Arc<ComponentExecutor>,
+    health: Arc<HealthFile>,
+    runtime_status: Arc<RuntimeStatusPublisher>,
+    config: RunnerConfig,
+}
 
 /// Assembles pooled ECS system bindings after checking that the pinned plan
 /// belongs to the system lane.
 pub async fn assemble_system(
     bootstrap: &WorkerBootstrap,
     source: PlanSource,
-) -> anyhow::Result<Arc<Worker>> {
-    assemble_runtime(bootstrap, source, RuntimeLane::System).await
+) -> anyhow::Result<Runner> {
+    let assembly = assemble_common(bootstrap, source, RuntimeLane::System).await?;
+    let runner = SystemRunner::new(
+        assembly.config,
+        assembly.source,
+        assembly.publisher,
+        assembly.executor,
+    )?
+    .with_health(assembly.health)
+    .with_runtime_status(assembly.runtime_status);
+    Ok(Runner::System(Arc::new(runner)))
 }
 
 /// Assembles one resident service binding. Services use the same signed,
@@ -30,18 +55,28 @@ pub async fn assemble_system(
 pub async fn assemble_service(
     bootstrap: &WorkerBootstrap,
     source: PlanSource,
-) -> anyhow::Result<Arc<Worker>> {
-    assemble_runtime(bootstrap, source, RuntimeLane::Service).await
+) -> anyhow::Result<Runner> {
+    let assembly = assemble_common(bootstrap, source, RuntimeLane::Service).await?;
+    let runner = ServiceRunner::new(
+        assembly.config,
+        &assembly.plan,
+        assembly.source,
+        assembly.publisher,
+        assembly.executor,
+    )?
+    .with_health(assembly.health)
+    .with_runtime_status(assembly.runtime_status);
+    Ok(Runner::Service(Arc::new(runner)))
 }
 
 /// Builds the infrastructure shared by both runtime lanes. Every client is
-/// constructed once here and then owned by `Worker` (or its engine) for the
-/// process lifetime.
-async fn assemble_runtime(
+/// constructed once here and then owned by the `ComponentExecutor` (or the
+/// resulting runner) for the process lifetime.
+async fn assemble_common(
     bootstrap: &WorkerBootstrap,
     source: PlanSource,
     expected_lane: RuntimeLane,
-) -> anyhow::Result<Arc<Worker>> {
+) -> anyhow::Result<RuntimeAssembly> {
     let actual_lane = source.plan.runtime_lane()?;
     anyhow::ensure!(
         actual_lane == expected_lane,
@@ -132,20 +167,31 @@ async fn assemble_runtime(
         .or_else(|_| std::env::var("HOSTNAME"))
         .map_err(|_| anyhow::anyhow!("VWORKER_INSTANCE_ID or HOSTNAME is required"))?;
     let plan_digest = ContentDigest::blake3(source.digest)?;
-    let worker_identity = Arc::new(WorkerIdentity {
+    let worker_identity = Arc::new(valle_core::audit::WorkerIdentity {
         system_id: plan.system_id.clone(),
         deployment_id: deployment_id.clone(),
         instance_id: instance_id.clone(),
         plan_digest: plan_digest.clone(),
     });
-    let config = WorkerConfig {
+    let authorizer = Arc::new(PinnedPlanAuthorizer::new(&plan));
+
+    let executor = Arc::new(ComponentExecutor::new(
+        Arc::clone(&plan),
+        artifacts,
+        engine,
+        authorizer,
+        audit,
+        plan.audit.failure_policy,
+        worker_identity,
+    )?);
+
+    let config = RunnerConfig {
         dead_letter_after_attempt: optional("VWORKER_DEAD_LETTER_AFTER", "3").parse()?,
-        audit_failure_policy: plan.audit.failure_policy,
         heartbeat_interval: Duration::from_secs(
             optional("VWORKER_HEARTBEAT_SECONDS", "30").parse()?,
         ),
+        maximum_concurrency: plan.worker.maximum_concurrency as usize,
     };
-    let authorizer = Arc::new(PinnedPlanAuthorizer::new(&plan));
     let health = Arc::new(HealthFile::new(&bootstrap.health_file));
 
     // Runtime status cannot be inferred from a container/pod name: identity
@@ -169,20 +215,15 @@ async fn assemble_runtime(
         },
     ));
 
-    let worker = Worker::new(
-        config,
+    Ok(RuntimeAssembly {
         plan,
-        work_source,
-        artifacts,
-        engine,
-        authorizer,
+        source: work_source,
         publisher,
-        audit,
-        worker_identity,
-    )?
-    .with_health(health)
-    .with_runtime_status(runtime_status);
-    Ok(Arc::new(worker))
+        executor,
+        health,
+        runtime_status,
+        config,
+    })
 }
 
 fn read_routes(bootstrap: &WorkerBootstrap) -> anyhow::Result<BTreeSet<(String, String)>> {
