@@ -10,7 +10,7 @@ use valang::{CompileOptions, LanguageProfile};
 
 use crate::{
     daemon::{
-        aux::{notification_loop, polling_loop},
+        aux::{notification_loop, polling_loop, runtime_control_loop},
         config::VDaemonConfig,
     },
     data::pgsql::postgres::PostgresRepository,
@@ -52,6 +52,12 @@ impl VDaemon {
         anyhow::ensure!(
             !config.submission_recovery_interval.is_zero(),
             "submission recovery interval must be positive"
+        );
+        anyhow::ensure!(
+            config
+                .reconciliation_interval
+                .is_none_or(|interval| !interval.is_zero()),
+            "reconciliation interval must be positive when enabled"
         );
         Ok(Self {
             repository,
@@ -115,6 +121,22 @@ impl VDaemon {
                 deadlines.run(shutdown).await;
             })
         });
+        // Runtime convergence is independent of submission notifications. It
+        // may inspect Docker or wait for replacement health, so it runs in a
+        // separate task rather than delaying new submission claims. Draining
+        // shares the task to serialize old-revision cleanup with repair.
+        let runtime_control_task =
+            match (self.actuator.as_ref(), self.config.reconciliation_interval) {
+                (Some(actuator), Some(interval)) if actuator.kind() != "plan-only" => {
+                    let repository = self.repository.clone();
+                    let actuator = Arc::clone(actuator);
+                    let shutdown = shutdown.clone();
+                    Some(tokio::spawn(async move {
+                        runtime_control_loop(repository, actuator, interval, shutdown).await;
+                    }))
+                }
+                _ => None,
+            };
 
         let mut shutdown = shutdown;
         loop {
@@ -122,7 +144,6 @@ impl VDaemon {
                 wake = wake_rx.recv() => {
                     if wake.is_none() { break; }
                     self.drain_submissions().await?;
-                    self.drain_deployments().await;
                 }
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow() { break; }
@@ -138,6 +159,9 @@ impl VDaemon {
             task.await??;
         }
         if let Some(task) = deadline_task {
+            task.await?;
+        }
+        if let Some(task) = runtime_control_task {
             task.await?;
         }
         Ok(())
@@ -163,20 +187,6 @@ impl VDaemon {
         self.repository
             .reconcile_runtime(actuator.as_ref(), None, None)
             .await
-    }
-
-    /// Advances every draining revision one step toward `inactive`. A no-op
-    /// when no actuator is attached (nothing to check pending counts
-    /// against); failures are logged and retried on the next wake rather
-    /// than propagated, matching `drain_deployments`'s own per-row error
-    /// handling.
-    async fn drain_deployments(&self) {
-        let Some(actuator) = &self.actuator else {
-            return;
-        };
-        if let Err(error) = self.repository.drain_deployments(actuator.as_ref()).await {
-            tracing::error!(%error, "could not advance draining deployments");
-        }
     }
 
     async fn drain_submissions(&self) -> anyhow::Result<()> {

@@ -342,8 +342,9 @@ plan and its deployment-scoped input subjects. Jobs already written to the old
 subjects may still be pending or in flight, so the old revision remains
 `running/draining`.
 
-On each daemon wake, Valled checks every draining deployment's durable
-consumers. A revision is drained only when every runner consumer reports:
+On each automatic runtime-controller pass, Valled checks every draining
+deployment's durable consumers. A revision is drained only when every runner
+consumer reports:
 
 ```text
 num_pending = 0
@@ -361,6 +362,30 @@ and finishes the deployment as stopped.
 
 There is currently no drain deadline or operator-selected force policy. A
 consumer that never reaches zero can keep a revision draining indefinitely.
+
+## Automatic runtime reconciliation
+
+Normal health projection remains event-driven: Vworkers publish Started,
+Ready, Heartbeat, Stopping, Stopped, and Failed envelopes to NATS. Independently,
+Valled now runs a non-overlapping runtime-controller pass every 30 seconds by
+default. The first pass runs immediately at daemon startup.
+
+The controller serializes two operations in this order:
+
+1. Advance and clean up revisions whose consumers have finished draining.
+2. Reconcile PostgreSQL desired state against the attached runtime actuator.
+
+Reconciliation excludes candidate revisions owned by the in-flight activation
+path. For every other running deployment it removes unexpected replicas,
+probes every expected replica and verifies its immutable identity, updates the
+recorded runner/deployment state, and replaces only replicas proven missing,
+unhealthy, or pinned to the wrong plan. Healthy sibling replicas are not
+restarted. A fully unscoped pass also removes managed Docker containers whose
+deployment is no longer recorded as running.
+
+`VALLED_RECONCILIATION_INTERVAL_SECONDS` controls the period. Set it to `0` to
+disable the controller for isolated tests or deliberate manual operation. The
+`valled reconcile` command remains available to force an immediate pass.
 
 ## Explicit undeploy
 
@@ -475,6 +500,16 @@ proven Docker old/new rollback test are not part of the current implementation.
 The following issues are visible in the current implementation and should be
 addressed before treating staged activation as production-safe.
 
+### 0. Keep JetStream stream subject patterns aligned
+
+Runner plans generate subjects shaped like
+`valle.deployments.<deployment>.runners.<runner>.runs`. The Docker actuator and
+Compose initializer now use `valle.deployments.*.runners.*.runs` and the
+corresponding commands/dead-letter forms. Keep all three definitions and their
+tests aligned when the topology evolves; a NATS `*` matches exactly one token.
+The operator verification is recorded in
+[the deployment runbook](deployment-runbook.md).
+
 ### 1. Recover expired `deploying` submissions
 
 The claim query currently reclaims `pending` and expired `compiling`
@@ -535,11 +570,27 @@ status model exposes runtime status without `desired_state` or
 revision per world for a submission. Add world-level deployment history and
 surface candidate, active, draining, inactive, and failure detail to Vux.
 
+### 8. Enforce work idempotency durably
+
+Work envelopes carry an idempotency key, but the current `jobs` table and
+scheduling path do not enforce uniqueness on it. Each scheduling call creates a
+fresh dispatch UUID. Add an appropriately scoped unique key and idempotent
+replay behavior before callers rely on retries after an ambiguous response.
+
+### 9. Add persistent repair backoff and intervention state
+
+Automatic passes do not overlap, but a permanently broken image, network, or
+configuration is retried on every reconciliation interval. Record consecutive
+repair failures and a bounded exponential backoff per replica, expose the next
+attempt and terminal intervention state, and make an operator override
+explicit rather than allowing a hot failure loop.
+
 ## Remaining implementation work
 
 Recommended order:
 
-1. Fix deploying-submission recovery, promotion compensation, and stale active
+1. Correct the JetStream stream wildcards, then fix deploying-submission
+   recovery, promotion compensation, and stale active
    plan removal.
 2. Add deployment-time release resolution and authorization.
 3. Add VGate release lifecycle states, visibility policy, and a
@@ -559,7 +610,8 @@ Recommended order:
     envelopes so a Valang topology becomes a continuously running pipeline.
 11. Add output consumers/ingestors for ClickHouse facts and indexes rather than
     treating MinIO result objects as the final analytical store.
-12. Add production authentication and authorization around VAPI, Vux spaces,
+12. Add durable, scope-correct job idempotency to scheduling and dispatch.
+13. Add production authentication and authorization around VAPI, Vux spaces,
     deployment operations, and NATS subjects.
 
 ## Verification currently present

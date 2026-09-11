@@ -1,9 +1,6 @@
-//! Proves that `VDaemon::run`'s normal wake cycle no longer calls into any
-//! runtime-inspection behavior (`probe_instance`, `prune_unexpected`,
-//! `sweep_orphans`): those belonged to the periodic `reconcile_runtime` pass
-//! this task removes from the daemon's hot path. Requires a live database
-//! because `VDaemon::run` drives real submission-notification and
-//! submission-recovery loops against Postgres.
+//! Proves that `VDaemon::run` supervises automatic runtime reconciliation on
+//! a task independent from submission notification and recovery. Requires a
+//! live database because both loops use the real PostgreSQL repository.
 
 use std::{
     collections::HashSet,
@@ -109,7 +106,7 @@ fn empty_deployer() -> Deployer {
 
 #[tokio::test]
 #[ignore = "requires VALLED_TEST_DATABASE_URL"]
-async fn normal_wakeups_never_call_runtime_inspection_methods() {
+async fn daemon_runs_automatic_runtime_reconciliation() {
     let url = std::env::var("VALLED_TEST_DATABASE_URL")
         .expect("VALLED_TEST_DATABASE_URL must be set for database tests");
     let repository = crate::cli::connect(&url).await.unwrap();
@@ -119,6 +116,7 @@ async fn normal_wakeups_never_call_runtime_inspection_methods() {
         repository,
         VDaemonConfig {
             submission_recovery_interval: Duration::from_millis(20),
+            reconciliation_interval: Some(Duration::from_millis(20)),
             claim_batch_size: 8,
             activation_timeout: Duration::from_secs(60),
         },
@@ -131,8 +129,7 @@ async fn normal_wakeups_never_call_runtime_inspection_methods() {
     let database_url = url.clone();
     let handle = tokio::spawn(async move { daemon.run(&database_url, shutdown_rx).await });
 
-    // Long enough for the initial wake plus several submission-recovery
-    // ticks (every 20ms) to fire.
+    // Long enough for the immediate reconciliation pass and several ticks.
     tokio::time::sleep(Duration::from_millis(150)).await;
     shutdown_tx.send(true).ok();
     tokio::time::timeout(Duration::from_secs(5), handle)
@@ -141,19 +138,8 @@ async fn normal_wakeups_never_call_runtime_inspection_methods() {
         .unwrap()
         .unwrap();
 
-    assert_eq!(
-        actuator.probe_calls.load(Ordering::SeqCst),
-        0,
-        "no wake cycle should probe any instance"
-    );
-    assert_eq!(
-        actuator.prune_calls.load(Ordering::SeqCst),
-        0,
-        "no wake cycle should prune unexpected instances"
-    );
-    assert_eq!(
-        actuator.sweep_calls.load(Ordering::SeqCst),
-        0,
-        "no wake cycle should sweep orphaned instances"
+    assert!(
+        actuator.sweep_calls.load(Ordering::SeqCst) > 0,
+        "the automatic unscoped pass should reach orphan inspection"
     );
 }

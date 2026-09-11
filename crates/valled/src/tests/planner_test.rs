@@ -64,7 +64,11 @@ world demo {
     );
     assert!(matches!(
         &runner.plan.transport.input,
-        InputTransport::Nats { subject, .. } if subject == "valle.worlds.demo.documents.runs"
+        InputTransport::Nats { subject, .. }
+            if subject == &format!(
+                "valle.deployments.{}.runners.documents.runs",
+                deployments[0].deployment_id.simple()
+            )
     ));
     Ok(())
 }

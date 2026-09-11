@@ -29,17 +29,17 @@ pub(crate) struct StreamSpec {
 pub(crate) const STREAMS: &[StreamSpec] = &[
     StreamSpec {
         name: RUNS_STREAM,
-        subjects: &["valle.deployments.*.runs"],
+        subjects: &["valle.deployments.*.runners.*.runs"],
         retention: RetentionPolicy::WorkQueue,
     },
     StreamSpec {
         name: COMMANDS_STREAM,
-        subjects: &["valle.deployments.*.commands"],
+        subjects: &["valle.deployments.*.runners.*.commands"],
         retention: RetentionPolicy::Limits,
     },
     StreamSpec {
         name: DEAD_LETTER_STREAM,
-        subjects: &["valle.deployments.*.runs.dead"],
+        subjects: &["valle.deployments.*.runners.*.runs.dead"],
         retention: RetentionPolicy::Limits,
     },
     StreamSpec {

@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 
 use clap::Parser as _;
 use uuid::Uuid;
@@ -9,8 +12,8 @@ use crate::{
         ReconcileReport, ReconciledDeployment, ReconciledRunner, UndeployReport,
     },
     deploy::runtime::{
-        ExpectedInstance, InstanceProbe, PlanOnlyActuator, RunnerOutcome, RuntimeActuator,
-        docker::container_name,
+        ExpectedInstance, InstanceProbe, PlanOnlyActuator, RunnerInstance, RunnerOutcome,
+        RuntimeActuator, docker::container_name,
     },
     proto::deploy::DeploymentPlan,
 };
@@ -224,6 +227,10 @@ fn reconcile_report_serializes_cleanly() {
 #[derive(Default)]
 struct MockActuator {
     healthy: AtomicBool,
+    healthy_replicas: std::sync::Arc<std::sync::Mutex<HashSet<u32>>>,
+    repair_succeeds: AtomicBool,
+    apply_calls: AtomicUsize,
+    repaired: std::sync::Arc<std::sync::Mutex<Vec<(String, u32)>>>,
     fail_cleanup: AtomicBool,
     /// Defaults to `false` (not yet drained) — a mock actuator should never
     /// silently report a deployment drained unless a test says so.
@@ -244,6 +251,7 @@ impl RuntimeActuator for MockActuator {
     }
 
     async fn apply(&self, deployment: &DeploymentPlan) -> anyhow::Result<Vec<RunnerOutcome>> {
+        self.apply_calls.fetch_add(1, Ordering::SeqCst);
         Ok(deployment
             .runners
             .iter()
@@ -314,9 +322,18 @@ impl RuntimeActuator for MockActuator {
     }
 
     async fn probe_instance(&self, expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe> {
-        let instance_name =
-            self.instance_name(expected.deployment_id, &expected.runner_id, expected.replica);
-        if self.healthy.load(Ordering::SeqCst) {
+        let instance_name = self.instance_name(
+            expected.deployment_id,
+            &expected.runner_id,
+            expected.replica,
+        );
+        if self.healthy.load(Ordering::SeqCst)
+            || self
+                .healthy_replicas
+                .lock()
+                .unwrap()
+                .contains(&expected.replica)
+        {
             Ok(InstanceProbe::Healthy {
                 instance_id: format!("mock-id-{instance_name}"),
                 instance_name,
@@ -327,6 +344,30 @@ impl RuntimeActuator for MockActuator {
                 reason: format!("container `{instance_name}` does not exist"),
             })
         }
+    }
+
+    async fn repair_instance(
+        &self,
+        _deployment: &DeploymentPlan,
+        expected: &ExpectedInstance,
+    ) -> anyhow::Result<RunnerInstance> {
+        self.repaired
+            .lock()
+            .unwrap()
+            .push((expected.runner_id.clone(), expected.replica));
+        anyhow::ensure!(
+            self.repair_succeeds.load(Ordering::SeqCst),
+            "mock surgical repair failed"
+        );
+        Ok(RunnerInstance {
+            replica: expected.replica,
+            instance_id: format!("repaired-{}-{}", expected.runner_id, expected.replica),
+            instance_name: self.instance_name(
+                expected.deployment_id,
+                &expected.runner_id,
+                expected.replica,
+            ),
+        })
     }
 
     async fn prune_unexpected(
@@ -538,6 +579,101 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
         .await
         .unwrap();
     assert_eq!(after_undeploy.reconciled_deployments, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
+async fn reconciliation_repairs_only_failed_replicas() {
+    let url = std::env::var("VALLED_TEST_DATABASE_URL")
+        .expect("VALLED_TEST_DATABASE_URL must be set for database tests");
+    let repository = crate::cli::connect(&url).await.unwrap();
+    let world_id = format!("test-surgical-repair-{}", Uuid::now_v7());
+    let source = format!(
+        r#"
+system worker {{
+  version: 1.0.0
+  reads: [raw]
+  writes: [processed]
+  run-on: worker
+}}
+world {world_id} {{
+  version: 1.0.0
+  systems: [worker@1.0.0]
+}}
+"#
+    );
+    let manifest = valang::compile(
+        &source,
+        valang::CompileOptions::system(valang::LanguageProfile::Valle),
+    )
+    .unwrap();
+    let digest = repository
+        .component_manifest(&source, &manifest)
+        .await
+        .unwrap();
+    let config = crate::proto::deploy::DeploymentConfig {
+        worker_image: "valle/vworker:test".into(),
+        plan_bucket: "valle-plans".into(),
+        minio_endpoint: "http://unused".into(),
+        minio_region: "us-east-1".into(),
+        minio_access_key: "development".into(),
+        minio_secret_key: "development".into(),
+        minio_allow_http: true,
+    };
+    let mut deployment = crate::deploy::planner::compile(&digest, &manifest, &config)
+        .unwrap()
+        .remove(0);
+    deployment.runners[0].desired_replicas = 2;
+    deployment.runners[0].maximum_replicas = 2;
+    let deployment_id = deployment.deployment_id;
+    let runner = &deployment.runners[0];
+
+    sqlx::query(
+        "INSERT INTO system_deployments \
+         (id, manifest_digest, system_id, tenant_id, deployment_plan, revision, \
+          target_cohort, desired_state, activation_state, status) \
+         VALUES ($1, $2, $3, 'system', $4, 1, 'default', 'running', 'active', 'healthy')",
+    )
+    .bind(deployment_id)
+    .bind(&digest)
+    .bind(&world_id)
+    .bind(sqlx::types::Json(&deployment))
+    .execute(repository.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO deployment_workers \
+         (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, \
+          maximum_replicas, desired_replicas, plan_digest, status) \
+         VALUES ($1, $2, $3, 'runner', 1, 2, 2, $4, 'healthy')",
+    )
+    .bind(deployment_id)
+    .bind(&digest)
+    .bind(&runner.plan.tram_id)
+    .bind(runner.object.digest().hex())
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    let mock = MockActuator {
+        healthy_replicas: std::sync::Arc::new(std::sync::Mutex::new(HashSet::from([0]))),
+        repair_succeeds: AtomicBool::new(true),
+        ..Default::default()
+    };
+    let report = repository
+        .reconcile_runtime(&mock, Some(&world_id), Some(deployment_id))
+        .await
+        .unwrap();
+
+    assert_eq!(mock.apply_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        mock.repaired.lock().unwrap().as_slice(),
+        &[(runner.plan.tram_id.clone(), 1)]
+    );
+    assert_eq!(report.healthy_instances, 2);
+    assert_eq!(report.failed_instances, 0);
+    assert_eq!(report.deployments[0].status, "healthy");
+    assert_eq!(report.deployments[0].runners[0].healthy_replicas, 2);
 }
 
 #[tokio::test]

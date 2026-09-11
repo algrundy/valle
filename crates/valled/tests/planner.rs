@@ -67,7 +67,11 @@ world demo {
     );
     assert!(matches!(
         &runner.plan.transport.input,
-        InputTransport::Nats { subject, .. } if subject == "valle.worlds.demo.documents.runs"
+        InputTransport::Nats { subject, .. }
+            if subject == &format!(
+                "valle.deployments.{}.runners.documents.runs",
+                deployments[0].deployment_id.simple()
+            )
     ));
     Ok(())
 }
@@ -387,11 +391,11 @@ fn local_csv_demo_compiles_to_the_worker_release_and_routes() -> anyhow::Result<
     assert_eq!(
         runner.transport.input,
         InputTransport::Nats {
-            subject: "valle.worlds.valled-demo.csv.runs".into(),
-            consumer: format!(
-                "vworker-valled-demo-csv-{}",
+            subject: format!(
+                "valle.deployments.{}.runners.csv.runs",
                 deployment.deployment_id.simple()
             ),
+            consumer: format!("vworker-{}-csv", deployment.deployment_id.simple()),
         }
     );
     Ok(())
@@ -429,11 +433,11 @@ fn each_deployment_owns_a_distinct_durable_consumer() -> anyhow::Result<()> {
     );
     assert_ne!(first_consumer, second_consumer);
     assert!(
-        first_consumer.ends_with(&first_deployment.deployment_id.simple().to_string()),
+        first_consumer.contains(&first_deployment.deployment_id.simple().to_string()),
         "consumer should carry its deployment identity"
     );
     assert!(
-        second_consumer.ends_with(&second_deployment.deployment_id.simple().to_string()),
+        second_consumer.contains(&second_deployment.deployment_id.simple().to_string()),
         "consumer should carry its deployment identity"
     );
     Ok(())

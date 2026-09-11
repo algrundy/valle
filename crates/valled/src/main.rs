@@ -72,6 +72,8 @@ async fn run_daemon() -> anyhow::Result<()> {
     let repository = PostgresRepository::new(pool);
     let submission_recovery_interval =
         Duration::from_millis(environment_u64("VALLED_POLL_MS", 5_000)?);
+    let reconciliation_interval =
+        optional_interval_seconds("VALLED_RECONCILIATION_INTERVAL_SECONDS", 30)?;
     let batch_size = environment_i64("VALLED_CLAIM_BATCH", 32)?;
     let activation_timeout =
         Duration::from_secs(environment_u64("VALLED_ACTIVATION_TIMEOUT_SECONDS", 60)?);
@@ -108,6 +110,7 @@ async fn run_daemon() -> anyhow::Result<()> {
         repository.clone(),
         VDaemonConfig {
             submission_recovery_interval,
+            reconciliation_interval,
             claim_batch_size: batch_size,
             activation_timeout,
         },
@@ -173,4 +176,9 @@ fn environment_u64(name: &str, default: u64) -> anyhow::Result<u64> {
 
 fn environment_i64(name: &str, default: i64) -> anyhow::Result<i64> {
     Ok(std::env::var(name).map_or(Ok(default), |value| value.parse())?)
+}
+
+fn optional_interval_seconds(name: &str, default: u64) -> anyhow::Result<Option<Duration>> {
+    let seconds = environment_u64(name, default)?;
+    Ok((seconds != 0).then(|| Duration::from_secs(seconds)))
 }

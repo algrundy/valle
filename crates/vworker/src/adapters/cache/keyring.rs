@@ -1,20 +1,20 @@
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+
     sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
+
+        atomic::{AtomicU64},
     },
 };
 
-use async_trait::async_trait;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-use sha2::{Digest as _, Sha256};
-use tokio::sync::Mutex;
+
+
 use valle_core::{
-    artifacts::{ArtifactResolver, ArtifactStore, VerifiedArtifact},
-    objects::{ContentDigest, DigestAlgorithm, ObjectRef, SignedObjectRef},
+
+    objects::{ SignedObjectRef},
     releases::{
         COMPONENT_DESCRIPTOR_PAYLOAD_KIND, COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
         descriptor_signature_payload,
@@ -23,7 +23,7 @@ use valle_core::{
 
 use crate::adapters::cache::aux::validate_key_id;
 
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
 
 #[derive(Clone, Default)]
 pub struct DescriptorKeyring {

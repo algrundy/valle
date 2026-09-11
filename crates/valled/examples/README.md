@@ -5,6 +5,11 @@ runner plan, creates NATS topology, starts a Docker worker, schedules one job,
 and verifies its MinIO result. It uses insecure local credentials and ingress;
 do not use these settings outside a development machine.
 
+Use the [deployment runbook](../../../docs/deployment-runbook.md) for the
+current staged-activation procedure, preflight checks, and troubleshooting.
+In particular, correct and verify the deployment-scoped JetStream wildcards
+described there before running this example.
+
 Prepare infrastructure, signed component artifacts, the CSV input, and the
 two local binaries:
 
@@ -38,6 +43,7 @@ export VALLE_CONTAINER_MINIO_ENDPOINT=http://minio:9000
 export VALLED_INGRESS_MODE=insecure-development-open-tcp
 export VWORKER_DESCRIPTOR_KEYS_JSON="{\"development\":\"$VWORKER_DESCRIPTOR_PUBLIC_KEY\"}"
 export VWORKER_MINIO_READ_ROUTES=primary:valle-plans,primary:valle-components,primary:valle-evidence
+export VALLED_ACTIVATION_TIMEOUT_SECONDS=120
 target/debug/valled run
 ```
 
@@ -69,8 +75,11 @@ healthy deployment state; output contract and record count; 145-byte object;
 Blake3 digest; exact Apple and Microsoft records; and absence of a matching
 dead letter.
 
-Stop Valled with `Ctrl-C`. To remove only this demo's managed worker:
+Before stopping Valled, remove the demo through the control plane so its
+containers, consumers, active plans, and PostgreSQL state agree:
 
 ```bash
-docker rm --force valle-valled-demo-csv-0
+target/debug/valled undeploy --world-id valled-demo
 ```
+
+Then stop Valled with `Ctrl-C`.

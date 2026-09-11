@@ -118,6 +118,58 @@ impl RuntimeActuator for DockerActuator {
         self.probe_expected_instance(expected).await
     }
 
+    async fn repair_instance(
+        &self,
+        deployment: &DeploymentPlan,
+        expected: &ExpectedInstance,
+    ) -> anyhow::Result<crate::deploy::runtime::RunnerInstance> {
+        anyhow::ensure!(
+            deployment.deployment_id == expected.deployment_id
+                && deployment.world_id == expected.world_id,
+            "repair target does not belong to deployment {}",
+            deployment.deployment_id
+        );
+        let runner = deployment
+            .runners
+            .iter()
+            .find(|runner| runner.plan.tram_id == expected.runner_id)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "deployment {} has no runner `{}`",
+                    deployment.deployment_id,
+                    expected.runner_id
+                )
+            })?;
+        anyhow::ensure!(
+            expected.replica < runner.desired_replicas,
+            "replica {} is outside runner `{}` desired range 0..{}",
+            expected.replica,
+            expected.runner_id,
+            runner.desired_replicas
+        );
+        if let Some(digest) = &expected.plan_digest {
+            anyhow::ensure!(
+                digest == runner.object.digest().hex(),
+                "repair plan digest does not match runner `{}`",
+                expected.runner_id
+            );
+        }
+
+        let instance_name = self.instance_name(
+            expected.deployment_id,
+            &expected.runner_id,
+            expected.replica,
+        );
+        self.remove(std::slice::from_ref(&instance_name)).await?;
+        let instance = self
+            .start_replica(deployment, runner, expected.replica)
+            .await?;
+        self.wait_for_health(deployment, runner, std::slice::from_ref(&instance))
+            .await
+            .map_err(anyhow::Error::msg)?;
+        Ok(instance)
+    }
+
     async fn drain_status(&self, deployment: &DeploymentPlan) -> anyhow::Result<DrainStatus> {
         self.consumer_drain_status(deployment).await
     }

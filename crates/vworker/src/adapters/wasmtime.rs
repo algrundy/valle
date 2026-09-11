@@ -6,9 +6,7 @@ use std::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use vact_host_bindings::{
-    exports::virgil::vact::guest as abi_guest, virgil::vact::host as abi_host,
-};
+use vact_host_bindings::{exports::valle::vact::guest as abi_guest, valle::vact::host as abi_host};
 use valle_core::{
     components::{ComponentDescriptor, ContractId, HostCapability},
     context::ExecutionContext,
@@ -143,7 +141,7 @@ impl VactRuntime for WasmtimeVactEngine {
                         failure("component_instantiation_failed", error.to_string())
                     })?;
             bindings
-                .virgil_vact_guest()
+                .valle_vact_guest()
                 .call_process(&mut store, &invocation)
                 .await
                 .map_err(runtime_failure)?

@@ -8,7 +8,7 @@ use std::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use vact_host_bindings::{
-    exports::virgil::vact::guest as abi_guest, virgil::vact::host as abi_host,
+    exports::valle::vact::guest as abi_guest, valle::vact::host as abi_host,
 };
 use valle_core::{
     components::{ComponentDescriptor, ContractId, HostCapability},

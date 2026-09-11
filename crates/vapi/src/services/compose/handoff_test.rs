@@ -41,7 +41,12 @@ async fn composer_inbox_daemon_publishes_plans_and_reports_actuation_failure(poo
     let store = Arc::new(InMemory::new());
     let daemon = VDaemon::new(
         repository.clone(),
-        VDaemonConfig {submission_recovery_interval:Duration::from_millis(50),claim_batch_size:4, activation_timeout: Duration::from_secs(10) },
+        VDaemonConfig {
+            submission_recovery_interval: Duration::from_millis(50),
+            reconciliation_interval: None,
+            claim_batch_size: 4,
+            activation_timeout: Duration::from_secs(10),
+        },
         Deployer::with_store(
             DeploymentConfig {
                 worker_image: "valle/vworker:test".into(),

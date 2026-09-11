@@ -7,6 +7,10 @@ pub struct VDaemonConfig {
     /// consumer in `crate::transport::runtime_events`, which runs on its own
     /// task and is not paced by this interval.
     pub submission_recovery_interval: Duration,
+    /// How often the runtime controller compares recorded desired state with
+    /// the attached actuator and repairs drift. `None` disables automatic
+    /// reconciliation for isolated tests and plan-only operation.
+    pub reconciliation_interval: Option<Duration>,
     pub claim_batch_size: i64,
     /// How long a staged candidate may take to prove itself healthy before
     /// `actuate_and_verify` gives up and the candidate is aborted.
@@ -17,6 +21,7 @@ impl Default for VDaemonConfig {
     fn default() -> Self {
         Self {
             submission_recovery_interval: Duration::from_secs(5),
+            reconciliation_interval: Some(Duration::from_secs(30)),
             claim_batch_size: 32,
             activation_timeout: Duration::from_secs(60),
         }

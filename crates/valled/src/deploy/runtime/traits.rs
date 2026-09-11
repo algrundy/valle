@@ -2,7 +2,9 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    deploy::runtime::{DrainStatus, ExpectedInstance, InstanceProbe, RunnerOutcome, RuntimeCleanup},
+    deploy::runtime::{
+        DrainStatus, ExpectedInstance, InstanceProbe, RunnerInstance, RunnerOutcome, RuntimeCleanup,
+    },
     proto::deploy::DeploymentPlan,
 };
 
@@ -25,6 +27,25 @@ pub trait RuntimeActuator: Send + Sync {
     async fn drain_status(&self, deployment: &DeploymentPlan) -> anyhow::Result<DrainStatus>;
 
     async fn probe_instance(&self, expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe>;
+
+    /// Converges one expected replica without disturbing healthy siblings.
+    /// Implementations must replace only the named deployment/runner/replica
+    /// and return after the replacement meets the runtime health bar.
+    async fn repair_instance(
+        &self,
+        _deployment: &DeploymentPlan,
+        expected: &ExpectedInstance,
+    ) -> anyhow::Result<RunnerInstance> {
+        anyhow::bail!(
+            "{} actuator does not support surgical repair of `{}`",
+            self.kind(),
+            self.instance_name(
+                expected.deployment_id,
+                &expected.runner_id,
+                expected.replica
+            )
+        )
+    }
 
     async fn prune_unexpected(
         &self,

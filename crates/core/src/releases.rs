@@ -154,7 +154,7 @@ mod tests {
         let descriptor = ComponentDescriptor {
             component_id: ComponentId::declared("example")?,
             version: ComponentVersion::declared("1.0.0")?,
-            abi: AbiVersion::declared("virgil:vact@1.0.0")?,
+            abi: AbiVersion::declared("valle:vact@1.0.0")?,
             artifact: component_object()?,
             accepts: BTreeSet::from([ContractId::declared("valle.ecs.system-input.v1")?]),
             emits: BTreeSet::from([ContractId::declared("valle.ecs.command-buffer.v1")?]),

@@ -3,7 +3,8 @@
 The builder now uses the real control-plane intake, not placeholder deployment
 receipts. The authoritative state model, staged replacement behavior, runtime
 execution path, and current limitations are documented in
-[the deployment lifecycle](deployment-lifecycle.md).
+[the deployment lifecycle](deployment-lifecycle.md). Commands and operational
+diagnosis are in [the deployment runbook](deployment-runbook.md).
 
 ```text
 Vux map (symbols, links, settings)

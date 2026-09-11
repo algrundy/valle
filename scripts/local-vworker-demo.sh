@@ -191,7 +191,7 @@ build_and_publish_component() {
       --wasm target/wasm32-unknown-unknown/release/vact_csv_to_json.component.wasm \
       --component-id virgil.csv-to-json \
       --version 0.1.0 \
-      --abi virgil:vact@1.0.0 \
+      --abi valle:vact@1.0.0 \
       --input document.csv \
       --output records.csv.json
   ) > "$release_tmp"

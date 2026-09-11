@@ -1,7 +1,9 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use uuid::Uuid;
 
-use super::proto::{DeploymentRow, ReconcileReport, ReconciledDeployment, ReconciledRunner, WorkerRow};
+use super::proto::{
+    DeploymentRow, ReconcileReport, ReconciledDeployment, ReconciledRunner, WorkerRow,
+};
 use crate::{
     data::pgsql::{
         postgres::PostgresRepository,
@@ -29,10 +31,11 @@ impl PostgresRepository {
     /// its worker/deployment is updated to `failed` with the exact probe failure
     /// in `last_error`.
     ///
-    /// This remains available as the explicit `valled reconcile` manual
-    /// diagnostic/repair command. Normal daemon operation no longer calls
-    /// this: runtime status now arrives through the event-driven NATS
-    /// consumer in `crate::transport::runtime_events`.
+    /// The daemon runs this automatically from its runtime-controller task;
+    /// `valled reconcile` remains available to force an immediate scoped or
+    /// unscoped pass. Runtime status normally arrives first through the
+    /// event-driven NATS consumer, while this pass independently verifies and
+    /// converges the real actuator state.
     pub async fn reconcile_runtime(
         &self,
         actuator: &dyn RuntimeActuator,
@@ -59,9 +62,9 @@ impl PostgresRepository {
                 continue;
             }
 
-            let mut deployment_healthy = 0;
-            let mut deployment_pending = 0;
-            let mut deployment_failed = 0;
+            let mut deployment_healthy = 0usize;
+            let mut deployment_pending = 0usize;
+            let mut deployment_failed = 0usize;
             let workers = sqlx::query_as::<_, WorkerRow>(SELECT_DEPLOYMENT_WORKERS_FOR_RECONCILE)
                 .bind(deployment.id)
                 .fetch_all(&self.pool)
@@ -88,6 +91,7 @@ impl PostgresRepository {
             let mut all_workers_healthy = true;
             let mut any_worker_pending = false;
             let mut runner_reports = Vec::new();
+            let mut failed_instances = Vec::new();
 
             for worker in workers {
                 let desired = worker.desired_replicas.max(0) as u32;
@@ -156,6 +160,7 @@ impl PostgresRepository {
                             reason,
                         } => {
                             deployment_failed += 1;
+                            failed_instances.push(expected.clone());
                             sqlx::query(DELETE_RUNTIME_INSTANCE_REPLICA)
                                 .bind(deployment.id)
                                 .bind(&worker.worker_id)
@@ -217,86 +222,85 @@ impl PostgresRepository {
                 "failed"
             };
 
-            // A probe pass first records exactly what was observed. If the
-            // deployment drifted and its immutable plan is available, apply
-            // that plan again. Docker's apply operation replaces the world's
-            // managed containers, so this converges missing, unhealthy,
-            // stale-plan, and partial-replica states in one bounded action.
-            if new_deployment_status == "failed"
+            // Repair only replicas that the probe proved missing, unhealthy,
+            // or pinned to the wrong immutable plan. Reapplying the complete
+            // deployment here would restart healthy sibling runners and turn
+            // ordinary self-healing into an avoidable outage.
+            if !failed_instances.is_empty()
                 && let Some(sqlx::types::Json(plan)) = deployment.deployment_plan.as_ref()
             {
-                let repair = async {
-                    actuator.ensure_topology(plan).await?;
-                    actuator.apply(plan).await
-                }
-                .await;
+                let topology_error = actuator
+                    .ensure_topology(plan)
+                    .await
+                    .err()
+                    .map(|error| error.to_string());
+                let mut repaired = 0usize;
 
-                match repair {
-                    Ok(outcomes) if !outcomes.is_empty() => {
-                        let desired_by_runner = runner_reports
-                            .iter()
-                            .map(|runner| (runner.runner_id.clone(), runner.desired_replicas))
-                            .collect::<BTreeMap<_, _>>();
-                        for outcome in &outcomes {
-                            self.record_runner_outcome(deployment.id, actuator.kind(), outcome)
-                                .await?;
-                        }
-                        let repaired_healthy = outcomes
-                            .iter()
-                            .all(|outcome| outcome.health.status() == "healthy");
-                        new_deployment_status = if repaired_healthy {
-                            "healthy"
-                        } else {
-                            "failed"
-                        };
-                        deployment_healthy = outcomes
-                            .iter()
-                            .filter(|outcome| outcome.health.status() == "healthy")
-                            .map(|outcome| outcome.instances.len())
-                            .sum();
-                        deployment_pending = 0;
-                        deployment_failed = outcomes
-                            .iter()
-                            .filter(|outcome| outcome.health.status() != "healthy")
-                            .count();
-                        runner_reports = outcomes
-                            .into_iter()
-                            .map(|outcome| {
-                                let desired_replicas = desired_by_runner
-                                    .get(&outcome.runner_id)
-                                    .copied()
-                                    .unwrap_or(outcome.instances.len() as u32);
-                                ReconciledRunner {
-                                    runner_id: outcome.runner_id,
-                                    status: outcome.health.status().into(),
-                                    desired_replicas,
-                                    healthy_replicas: if outcome.health.status() == "healthy" {
-                                        outcome.instances.len() as u32
-                                    } else {
-                                        0
-                                    },
-                                    last_error: outcome.health.reason().map(str::to_owned),
-                                }
-                            })
-                            .collect();
-                    }
-                    Ok(_) => {
-                        new_deployment_status = "failed";
-                    }
-                    Err(error) => {
-                        new_deployment_status = "failed";
-                        if let Some(runner) = runner_reports.first_mut() {
-                            runner.last_error = Some(format!("runtime repair failed: {error}"));
-                            sqlx::query(SET_RUNNER_RUNTIME_STATUS)
+                for expected in &failed_instances {
+                    let repair = match &topology_error {
+                        Some(error) => Err(anyhow::anyhow!(error.clone())),
+                        None => actuator.repair_instance(plan, expected).await,
+                    };
+                    let Some(report) = runner_reports
+                        .iter_mut()
+                        .find(|runner| runner.runner_id == expected.runner_id)
+                    else {
+                        continue;
+                    };
+
+                    match repair {
+                        Ok(instance) => {
+                            sqlx::query(INSERT_RUNTIME_INSTANCE)
                                 .bind(deployment.id)
-                                .bind(&runner.runner_id)
-                                .bind("failed")
-                                .bind(&runner.last_error)
+                                .bind(&expected.runner_id)
+                                .bind(expected.replica as i32)
+                                .bind(actuator.kind())
+                                .bind(&instance.instance_id)
+                                .bind(&instance.instance_name)
                                 .execute(&self.pool)
                                 .await?;
+                            report.healthy_replicas += 1;
+                            repaired += 1;
+                        }
+                        Err(error) => {
+                            report.last_error = Some(format!(
+                                "replica {} repair failed: {error}",
+                                expected.replica
+                            ));
                         }
                     }
                 }
+
+                deployment_healthy += repaired;
+                deployment_failed = deployment_failed.saturating_sub(repaired);
+                for report in &mut runner_reports {
+                    if report.healthy_replicas == report.desired_replicas {
+                        report.status = "healthy".into();
+                        report.last_error = None;
+                    } else if report.status != "starting" {
+                        report.status = "failed".into();
+                    }
+                    sqlx::query(SET_RUNNER_RUNTIME_STATUS)
+                        .bind(deployment.id)
+                        .bind(&report.runner_id)
+                        .bind(&report.status)
+                        .bind(&report.last_error)
+                        .execute(&self.pool)
+                        .await?;
+                }
+                new_deployment_status = if runner_reports
+                    .iter()
+                    .all(|runner| runner.status == "healthy")
+                {
+                    "healthy"
+                } else if runner_reports
+                    .iter()
+                    .any(|runner| runner.status == "starting")
+                {
+                    "starting"
+                } else {
+                    "failed"
+                };
             }
 
             total_healthy += deployment_healthy;
@@ -349,4 +353,3 @@ impl PostgresRepository {
         })
     }
 }
-

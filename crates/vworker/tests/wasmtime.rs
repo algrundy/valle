@@ -36,7 +36,7 @@ async fn executes_the_real_csv_component_through_the_vact_host() -> anyhow::Resu
     let input_artifact = verified(&input_path, &input_bytes)?;
     let wit_artifact = verified(&wit_path, &wit_bytes)?;
     let descriptor = ComponentDescriptor {
-        component_id: ComponentId::declared("virgil.csv-to-json")?,
+        component_id: ComponentId::declared("valle.csv-to-json")?,
         version: ComponentVersion::declared("0.1.0")?,
         abi: AbiVersion::declared(vact_host_bindings::ABI)?,
         wit_contract: object("component-v1.wit", WIT_CONTRACT_MEDIA_TYPE, &wit_bytes)?,
