@@ -1,4 +1,6 @@
 <script lang="ts">
+	import Palette from './Palette.svelte';
+	import SettingFields from './SettingFields.svelte';
 	import SymbolGlyph from './SymbolGlyph.svelte';
 	import {
 		KIND_COLOR,
@@ -9,6 +11,7 @@
 		type CatalogEntry,
 		type Composition,
 		type Diagnostic,
+		type SettingField,
 		type SettingValue
 	} from './model';
 
@@ -20,6 +23,7 @@
 		onlabel,
 		onannotation,
 		onsetting,
+		onreplace,
 		onunlink,
 		onremove,
 		onclose,
@@ -31,7 +35,10 @@
 		diagnostics: Diagnostic[];
 		onlabel: (value: string) => void;
 		onannotation: (value: string) => void;
-		onsetting: (name: string, value: SettingValue) => void;
+		/** `undefined` deletes the setting — a blank numeric field is missing,
+		 *  never coerced to zero. */
+		onsetting: (name: string, value: SettingValue | undefined) => void;
+		onreplace: (entry: CatalogEntry, settings: Record<string, SettingValue>) => void;
 		onunlink: (linkId: string) => void;
 		onremove: () => void;
 		onclose: () => void;
@@ -40,20 +47,64 @@
 
 	let entry = $derived(findEntry(catalog, symbol.catalogRef));
 	let mine = $derived(diagnosticsForSymbol(diagnostics, symbol.id));
+	let symbolLevelProblems = $derived(mine.filter((d) => d.anchor.kind !== 'setting'));
 	let labelOf = $derived(new Map(composition.symbols.map((item) => [item.id, item.label])));
 
 	let incoming = $derived(composition.links.filter((link) => link.toSymbolId === symbol.id));
 	let outgoing = $derived(composition.links.filter((link) => link.fromSymbolId === symbol.id));
 
-	function listValue(value: SettingValue | undefined): string {
-		return Array.isArray(value) ? value.join(', ') : '';
+	function fieldProblems(name: string): Diagnostic[] {
+		return mine.filter((d) => d.anchor.kind === 'setting' && d.anchor.settingName === name);
 	}
 
-	function parseList(raw: string): string[] {
-		return raw
-			.split(',')
-			.map((item) => item.trim())
-			.filter(Boolean);
+	// ---------------------------------------------------------------------
+	// Change component
+	// ---------------------------------------------------------------------
+
+	let showReplacePicker = $state(false);
+	let replaceCandidate = $state<CatalogEntry | null>(null);
+
+	function mergedSettingsFor(newEntry: CatalogEntry): {
+		settings: Record<string, SettingValue>;
+		discarded: SettingField[];
+	} {
+		const next: Record<string, SettingValue> = {};
+		for (const field of newEntry.settings) {
+			const stillDeclared = entry?.settings.some(
+				(old) => old.name === field.name && old.kind === field.kind
+			);
+			const oldValue = symbol.settings[field.name];
+			if (stillDeclared && oldValue !== undefined) {
+				next[field.name] = oldValue;
+			} else if (field.defaultValue !== null && field.defaultValue !== undefined) {
+				next[field.name] = field.defaultValue;
+			}
+		}
+		const discarded = (entry?.settings ?? []).filter((field) => {
+			const stillDeclared = newEntry.settings.some(
+				(fresh) => fresh.name === field.name && fresh.kind === field.kind
+			);
+			return !stillDeclared && symbol.settings[field.name] !== undefined;
+		});
+		return { settings: next, discarded };
+	}
+
+	function requestReplace(newEntry: CatalogEntry) {
+		showReplacePicker = false;
+		const preview = mergedSettingsFor(newEntry);
+		if (preview.discarded.length === 0) {
+			onreplace(newEntry, preview.settings);
+		} else {
+			replaceCandidate = newEntry;
+		}
+	}
+
+	let replacePreview = $derived(replaceCandidate ? mergedSettingsFor(replaceCandidate) : null);
+
+	function confirmReplace() {
+		if (!replaceCandidate || !replacePreview) return;
+		onreplace(replaceCandidate, replacePreview.settings);
+		replaceCandidate = null;
 	}
 </script>
 
@@ -80,13 +131,38 @@
 
 	{#if entry}
 		<p class="summary">{entry.summary}</p>
+		<p class="meta">
+			v{entry.version || '—'}
+			{#if entry.tags.length > 0}
+				· {entry.tags.join(', ')}
+			{/if}
+		</p>
 	{:else}
 		<p class="summary warn">This symbol has nothing chosen to run yet.</p>
 	{/if}
 
-	{#if mine.length > 0}
+	{#if entry && symbol.kind === 'fact'}
+		<div class="fact-preview">
+			<p class="section">Fact preview</p>
+			<p class="fact-name"><b>{symbol.label}</b></p>
+			{#if entry.consumes.length > 0}
+				<p class="fact-contracts">
+					<span>Accepts</span>
+					{entry.consumes.map((port) => port.carries).join(', ')}
+				</p>
+			{/if}
+			{#if entry.produces.length > 0}
+				<p class="fact-contracts">
+					<span>Emits</span>
+					{entry.produces.map((port) => port.carries).join(', ')}
+				</p>
+			{/if}
+		</div>
+	{/if}
+
+	{#if symbolLevelProblems.length > 0}
 		<ul class="problems">
-			{#each mine as diagnostic}
+			{#each symbolLevelProblems as diagnostic}
 				<li class={diagnostic.severity}>
 					<b>{diagnostic.message}</b>
 					{#if diagnostic.remedy}<small>{diagnostic.remedy}</small>{/if}
@@ -95,47 +171,45 @@
 		</ul>
 	{/if}
 
+	{#if entry}
+		<div class="tool-anchor">
+			<button type="button" onclick={() => (showReplacePicker = !showReplacePicker)}>
+				⇄ Change component
+			</button>
+			{#if showReplacePicker}
+				<Palette
+					{catalog}
+					heading="Change component"
+					kindFilter={symbol.kind}
+					onpick={requestReplace}
+					ondismiss={() => (showReplacePicker = false)}
+				/>
+			{/if}
+		</div>
+
+		{#if replaceCandidate && replacePreview}
+			<div class="confirm" role="alertdialog" aria-label="Confirm component change">
+				<p>
+					Switching to <b>{replaceCandidate.label}</b> discards
+					{replacePreview.discarded.length}
+					setting{replacePreview.discarded.length === 1 ? '' : 's'} this component doesn't declare:
+				</p>
+				<ul>
+					{#each replacePreview.discarded as field}
+						<li>{field.label}</li>
+					{/each}
+				</ul>
+				<div class="confirm-actions">
+					<button type="button" onclick={confirmReplace}>Switch anyway</button>
+					<button type="button" onclick={() => (replaceCandidate = null)}>Cancel</button>
+				</div>
+			</div>
+		{/if}
+	{/if}
+
 	{#if entry && entry.settings.length > 0}
 		<p class="section">Settings</p>
-		{#each entry.settings as field (field.name)}
-			<label class="field">
-				<span>{field.label}{field.required ? ' *' : ''}</span>
-				{#if field.kind === 'toggle'}
-					<input
-						type="checkbox"
-						checked={Boolean(symbol.settings[field.name])}
-						onchange={(event) => onsetting(field.name, event.currentTarget.checked)}
-					/>
-				{:else if field.kind === 'choice'}
-					<select
-						value={String(symbol.settings[field.name] ?? '')}
-						onchange={(event) => onsetting(field.name, event.currentTarget.value)}
-					>
-						{#each field.choices as choice}
-							<option value={choice}>{choice}</option>
-						{/each}
-					</select>
-				{:else if field.kind === 'number'}
-					<input
-						type="number"
-						value={Number(symbol.settings[field.name] ?? 0)}
-						oninput={(event) => onsetting(field.name, Number(event.currentTarget.value))}
-					/>
-				{:else if field.kind === 'text_list'}
-					<input
-						value={listValue(symbol.settings[field.name])}
-						placeholder="Comma separated"
-						oninput={(event) => onsetting(field.name, parseList(event.currentTarget.value))}
-					/>
-				{:else}
-					<input
-						value={String(symbol.settings[field.name] ?? '')}
-						oninput={(event) => onsetting(field.name, event.currentTarget.value)}
-					/>
-				{/if}
-				{#if field.help}<small class="help">{field.help}</small>{/if}
-			</label>
-		{/each}
+		<SettingFields {entry} values={symbol.settings} fieldDiagnostics={fieldProblems} {onsetting} />
 	{/if}
 
 	<p class="section">Connections</p>
@@ -144,6 +218,7 @@
 			<li>
 				<span class="direction in">in</span>
 				<b>{labelOf.get(link.fromSymbolId) ?? link.fromSymbolId}</b>
+				<small class="port-name">{link.toPort}</small>
 				<button type="button" onclick={() => onunlink(link.id)} aria-label="Remove connection">
 					✕
 				</button>
@@ -153,13 +228,14 @@
 			<li>
 				<span class="direction out">out</span>
 				<b>{labelOf.get(link.toSymbolId) ?? link.toSymbolId}</b>
+				<small class="port-name">{link.fromPort}</small>
 				<button type="button" onclick={() => onunlink(link.id)} aria-label="Remove connection">
 					✕
 				</button>
 			</li>
 		{/each}
 		{#if incoming.length === 0 && outgoing.length === 0}
-			<li class="none">Nothing connected. Drag from the handle on the right edge.</li>
+			<li class="none">Nothing connected. Drag from a port on the ring's edge.</li>
 		{/if}
 	</ul>
 
@@ -220,10 +296,7 @@
 		text-transform: uppercase;
 		letter-spacing: 0.08em;
 	}
-	.field input[type='text'],
-	.field input:not([type]),
-	.field input[type='number'],
-	.field select {
+	.field input:not([type]) {
 		height: 32px;
 		padding: 0 9px;
 		border: 1px solid var(--line);
@@ -233,20 +306,14 @@
 		color: var(--text);
 		font-size: 12px;
 	}
-	.field input:focus,
-	.field select:focus {
+	.field input:focus {
 		border-color: var(--brand-strong);
-	}
-	.field input[type='checkbox'] {
-		width: 16px;
-		height: 16px;
 	}
 	.help {
 		color: var(--muted-low);
 		font-size: 10px;
 		line-height: 1.4;
 	}
-
 	.summary {
 		margin: 0;
 		color: var(--muted);
@@ -255,6 +322,80 @@
 	}
 	.summary.warn {
 		color: #f0d5a0;
+	}
+	.fact-preview {
+		padding: 9px 10px;
+		border: 1px solid var(--line);
+		border-radius: 9px;
+		background: var(--ink);
+	}
+	.fact-name {
+		margin: 0 0 4px;
+		font-size: 12px;
+	}
+	.fact-contracts {
+		margin: 0;
+		color: var(--muted);
+		font-size: 10.5px;
+		font-family: ui-monospace, monospace;
+	}
+	.fact-contracts span {
+		margin-right: 5px;
+		color: var(--muted-low);
+		font-family: inherit;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+	}
+	.meta {
+		margin: 0;
+		color: var(--muted-low);
+		font-size: 10px;
+	}
+
+	.tool-anchor {
+		position: relative;
+	}
+	.tool-anchor > button {
+		width: 100%;
+		height: 30px;
+		border: 1px solid var(--line-strong);
+		border-radius: 8px;
+		background: var(--ink);
+		color: inherit;
+		font-size: 11px;
+		cursor: pointer;
+	}
+	.tool-anchor > button:hover {
+		background: var(--ink-raised);
+	}
+
+	.confirm {
+		padding: 10px;
+		border: 1px solid color-mix(in srgb, var(--status-warning) 50%, var(--line));
+		border-radius: 9px;
+		background: rgba(250, 178, 25, 0.08);
+		font-size: 11px;
+	}
+	.confirm p {
+		margin: 0 0 6px;
+	}
+	.confirm ul {
+		margin: 0 0 8px;
+		padding-left: 16px;
+	}
+	.confirm-actions {
+		display: flex;
+		gap: 6px;
+	}
+	.confirm-actions button {
+		height: 28px;
+		padding: 0 10px;
+		border: 1px solid var(--line-strong);
+		border-radius: 7px;
+		background: var(--ink);
+		color: inherit;
+		font-size: 10.5px;
+		cursor: pointer;
 	}
 
 	.section {
@@ -317,6 +458,10 @@
 		font-weight: 400;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.links .port-name {
+		color: var(--muted-low);
+		font-size: 9.5px;
 	}
 	.links button {
 		margin-left: auto;

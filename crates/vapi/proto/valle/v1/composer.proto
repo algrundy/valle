@@ -186,6 +186,10 @@ message CatalogEntry {
   // that the thing they want exists and is not ready.
   bool available = 8;
   string unavailable_reason = 9;
+  // The signed release version this entry projects. Display only; the
+  // client never constructs or compares versions itself.
+  string version = 10;
+  repeated string tags = 11;
 }
 
 message Port {
@@ -195,6 +199,10 @@ message Port {
   // "revenue records"). For display and compatibility hints only.
   string carries = 3;
   bool required = 4;
+  // Whether more than one link may feed (input) or leave (output) this
+  // port. A non-multiple input accepts exactly one incoming link.
+  bool multiple = 5;
+  string description = 6;
 }
 
 message SettingField {
@@ -205,6 +213,24 @@ message SettingField {
   string help = 5;
   // For SETTING_KIND_CHOICE.
   repeated string choices = 6;
+  // The value this field starts with when a symbol is first placed. Absent
+  // means the field has no declared default — the client must not invent
+  // one.
+  google.protobuf.Value default_value = 7;
+  // True when this field's value must never be echoed back in prose
+  // (diagnostics, logs) and should be edited behind a secret control.
+  bool sensitive = 8;
+  SettingApplyMode apply_mode = 9;
+}
+
+enum SettingApplyMode {
+  SETTING_APPLY_MODE_UNSPECIFIED = 0;
+  // Read fresh on every unit of work.
+  SETTING_APPLY_MODE_INVOCATION = 1;
+  // Read once when the runtime starts.
+  SETTING_APPLY_MODE_STARTUP = 2;
+  // Only takes effect on the next deployment.
+  SETTING_APPLY_MODE_DEPLOYMENT = 3;
 }
 
 enum SettingKind {

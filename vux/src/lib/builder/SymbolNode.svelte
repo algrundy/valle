@@ -1,30 +1,46 @@
 <script lang="ts">
 	import SymbolGlyph from './SymbolGlyph.svelte';
-	import { KIND_COLOR, KIND_LABEL, type SymbolKind } from './model';
+	import { KIND_COLOR, KIND_LABEL, portAnchorKey, type CatalogEntry, type SymbolKind } from './model';
 	import type { PositionedSymbol } from './layout';
 
 	let {
 		symbol,
+		entry,
 		selected = false,
 		invalid = false,
-		linking = false,
-		linkable = false,
+		linkingActive = false,
+		compatibleInputKeys = new Set(),
 		onselect,
-		ongrab,
-		onstartlink,
-		oncompletelink
+		ongrabmove,
+		onportpointerdown,
+		onportkeydown,
+		onportregister
 	}: {
 		symbol: PositionedSymbol;
+		entry: CatalogEntry | undefined;
 		selected?: boolean;
 		invalid?: boolean;
-		/** This symbol is the one a link is currently being dragged from. */
-		linking?: boolean;
-		/** A link is in flight and could legally land here. */
-		linkable?: boolean;
+		/** A link is currently being drawn (by pointer or keyboard), anywhere
+		 *  on the canvas — dims inputs that aren't valid targets for it. */
+		linkingActive?: boolean;
+		compatibleInputKeys?: Set<string>;
 		onselect: (id: string) => void;
-		ongrab: (id: string, event: PointerEvent) => void;
-		onstartlink: (id: string, event: PointerEvent) => void;
-		oncompletelink: (id: string) => void;
+		ongrabmove: (id: string, event: PointerEvent) => void;
+		onportpointerdown: (
+			symbolId: string,
+			direction: 'in' | 'out',
+			port: string,
+			contract: string,
+			event: PointerEvent
+		) => void;
+		onportkeydown: (
+			symbolId: string,
+			direction: 'in' | 'out',
+			port: string,
+			contract: string,
+			event: KeyboardEvent
+		) => void;
+		onportregister: (key: string, el: HTMLButtonElement | null) => void;
 	} = $props();
 
 	let color = $derived(KIND_COLOR[symbol.kind as SymbolKind]);
@@ -33,14 +49,32 @@
 			? `${KIND_LABEL[symbol.kind]} · ${symbol.annotation}`
 			: KIND_LABEL[symbol.kind]
 	);
+
+	let inputs = $derived(entry?.consumes ?? []);
+	let outputs = $derived(entry?.produces ?? []);
+
+	function offset(index: number, count: number): number {
+		// Evenly spaced along the ring's vertical span, single port centred.
+		if (count <= 1) return 50;
+		const span = 70;
+		const start = 50 - span / 2;
+		return start + (span * index) / (count - 1);
+	}
+
+	function registerPort(node: HTMLButtonElement, key: string) {
+		onportregister(key, node);
+		return {
+			destroy() {
+				onportregister(key, null);
+			}
+		};
+	}
 </script>
 
 <div
 	class="symbol"
 	class:selected
 	class:invalid
-	class:linking
-	class:linkable
 	style={`left:${symbol.x}%; top:${symbol.y}%; --ring:${color}`}
 >
 	<button
@@ -49,28 +83,56 @@
 		aria-label={`${symbol.label}, ${caption}`}
 		aria-pressed={selected}
 		onpointerdown={(event) => {
-			if (linkable) {
-				oncompletelink(symbol.id);
-				return;
-			}
-			ongrab(symbol.id, event);
+			if (event.button !== 0) return;
+			ongrabmove(symbol.id, event);
 		}}
 		onclick={() => onselect(symbol.id)}
 	>
 		<span class="glyph"><SymbolGlyph kind={symbol.kind} /></span>
 	</button>
 
-	<!-- The outbound handle only appears on hover or selection: the canvas
-	     should read as a diagram at rest and become a tool on approach. -->
-	<button
-		class="handle"
-		type="button"
-		aria-label={`Draw a connection from ${symbol.label}`}
-		onpointerdown={(event) => {
-			event.stopPropagation();
-			onstartlink(symbol.id, event);
-		}}
-	></button>
+	{#each inputs as port, index (port.name)}
+		{@const key = portAnchorKey(symbol.id, 'in', port.name)}
+		<button
+			class="port port-in"
+			class:compatible={compatibleInputKeys.has(key)}
+			class:dimmed={linkingActive && !compatibleInputKeys.has(key)}
+			type="button"
+			style={`top:${offset(index, inputs.length)}%`}
+			data-symbol-id={symbol.id}
+			data-direction="in"
+			data-port={port.name}
+			data-contract={port.carries}
+			aria-label={`${symbol.label}, input, ${port.label}, ${port.carries}`}
+			use:registerPort={key}
+			onpointerdown={(event) => {
+				if (event.button !== 0) return;
+				event.stopPropagation();
+			}}
+			onkeydown={(event) => onportkeydown(symbol.id, 'in', port.name, port.carries, event)}
+		></button>
+	{/each}
+
+	{#each outputs as port, index (port.name)}
+		{@const key = portAnchorKey(symbol.id, 'out', port.name)}
+		<button
+			class="port port-out"
+			type="button"
+			style={`top:${offset(index, outputs.length)}%`}
+			data-symbol-id={symbol.id}
+			data-direction="out"
+			data-port={port.name}
+			data-contract={port.carries}
+			aria-label={`${symbol.label}, output, ${port.label}, ${port.carries}`}
+			use:registerPort={key}
+			onpointerdown={(event) => {
+				if (event.button !== 0) return;
+				event.stopPropagation();
+				onportpointerdown(symbol.id, 'out', port.name, port.carries, event);
+			}}
+			onkeydown={(event) => onportkeydown(symbol.id, 'out', port.name, port.carries, event)}
+		></button>
+	{/each}
 
 	<div class="caption">
 		<b>{symbol.label}</b>
@@ -146,33 +208,41 @@
 		color: #f0a3a3;
 	}
 
-	.symbol.linkable .ring {
-		border-style: dashed;
-		border-color: var(--brand-strong);
-	}
-	.symbol.linking .ring {
-		border-color: var(--brand-strong);
-	}
-
-	.handle {
+	.port {
 		position: absolute;
-		top: 46px;
-		right: 12px;
+		z-index: 4;
 		width: 13px;
 		height: 13px;
 		padding: 0;
 		border: 2px solid var(--black);
 		border-radius: 50%;
 		background: var(--palette-orange);
-		opacity: 0;
 		cursor: crosshair;
-		box-shadow: 0 0 12px rgba(236, 135, 48, 0.75);
-		transition: opacity 120ms ease;
+		box-shadow: 0 0 10px rgba(236, 135, 48, 0.65);
+		transition:
+			opacity 120ms ease,
+			transform 120ms ease,
+			box-shadow 120ms ease;
+		transform: translateY(-50%);
 	}
-	.symbol:hover .handle,
-	.symbol.selected .handle,
-	.handle:focus-visible {
-		opacity: 1;
+	.port-in {
+		left: 4px;
+		background: #9fdcff;
+		box-shadow: 0 0 10px rgba(159, 220, 255, 0.6);
+	}
+	.port-out {
+		right: 4px;
+	}
+	.port:focus-visible {
+		outline: 2px solid var(--brand-strong);
+		outline-offset: 2px;
+	}
+	.port.compatible {
+		transform: translateY(-50%) scale(1.35);
+		box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand-strong) 35%, transparent);
+	}
+	.port.dimmed {
+		opacity: 0.28;
 	}
 
 	.caption {

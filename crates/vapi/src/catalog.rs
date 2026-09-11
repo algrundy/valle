@@ -6,13 +6,15 @@
 
 use valang::{CompileOptions, LanguageProfile};
 use valle_core::components::{
-    ComponentCatalogKind, ComponentPort, ConfigurationField, ConfigurationKind,
+    ComponentCatalogKind, ComponentPort, ConfigurationApplyMode, ConfigurationField,
+    ConfigurationKind,
 };
 use valle_core::releases::ComponentRelease;
 
 use crate::{
     proto::{
-        CatalogEntry, Port as ProtoPort, SettingField as ProtoSettingField, SettingKind, SymbolKind,
+        CatalogEntry, Port as ProtoPort, SettingApplyMode, SettingField as ProtoSettingField,
+        SettingKind, SymbolKind,
     },
     vgate::ComponentMap,
 };
@@ -68,6 +70,8 @@ fn to_proto(release: &ComponentRelease) -> CatalogEntry {
         settings: metadata.configuration.iter().map(setting).collect(),
         available: true,
         unavailable_reason: String::new(),
+        version: release.version.clone(),
+        tags: metadata.tags.iter().cloned().collect(),
     }
 }
 
@@ -92,6 +96,8 @@ fn port(port: &ComponentPort) -> ProtoPort {
         // Compatibility is a contract identity, not presentation prose.
         carries: port.contract.as_str().to_owned(),
         required: port.required,
+        multiple: port.multiple,
+        description: port.description.clone(),
     }
 }
 
@@ -103,7 +109,39 @@ fn setting(field: &ConfigurationField) -> ProtoSettingField {
         required: field.required,
         help: field.description.clone(),
         choices: field.choices.clone(),
+        default_value: field.default_value.as_ref().map(json_to_prost_value),
+        sensitive: field.sensitive,
+        apply_mode: apply_mode(field.apply_mode) as i32,
     }
+}
+
+fn apply_mode(mode: ConfigurationApplyMode) -> SettingApplyMode {
+    match mode {
+        ConfigurationApplyMode::Invocation => SettingApplyMode::Invocation,
+        ConfigurationApplyMode::Startup => SettingApplyMode::Startup,
+        ConfigurationApplyMode::Deployment => SettingApplyMode::Deployment,
+    }
+}
+
+/// Configuration defaults are declared as plain JSON on the signed release
+/// (text, number, bool, or a list of strings — see
+/// `valle_core::components::validate_configuration_value`), so this only
+/// needs to cover those shapes; anything else becomes protobuf null rather
+/// than panicking on a signed value this crate does not control.
+fn json_to_prost_value(value: &serde_json::Value) -> prost_types::Value {
+    use prost_types::value::Kind;
+
+    let kind = match value {
+        serde_json::Value::Null => Kind::NullValue(0),
+        serde_json::Value::Bool(flag) => Kind::BoolValue(*flag),
+        serde_json::Value::Number(number) => Kind::NumberValue(number.as_f64().unwrap_or(0.0)),
+        serde_json::Value::String(text) => Kind::StringValue(text.clone()),
+        serde_json::Value::Array(items) => Kind::ListValue(prost_types::ListValue {
+            values: items.iter().map(json_to_prost_value).collect(),
+        }),
+        serde_json::Value::Object(_) => Kind::NullValue(0),
+    };
+    prost_types::Value { kind: Some(kind) }
 }
 
 fn setting_kind(kind: ConfigurationKind) -> SettingKind {
@@ -159,6 +197,15 @@ pub fn test_component_map() -> ComponentMap {
         }
     }
 
+    /// A port that accepts (or produces) more than one link at once — e.g.
+    /// a store fed by several compilers.
+    fn multi_port(name: &str, label: &str, contract_id: &str, required: bool) -> ComponentPort {
+        ComponentPort {
+            multiple: true,
+            ..port(name, label, contract_id, required)
+        }
+    }
+
     fn setting(
         name: &str,
         label: &str,
@@ -177,6 +224,26 @@ pub fn test_component_map() -> ComponentMap {
             choices: choices.iter().map(|choice| (*choice).into()).collect(),
             sensitive: false,
             apply_mode: ConfigurationApplyMode::Invocation,
+        }
+    }
+
+    fn setting_with_default(
+        name: &str,
+        label: &str,
+        kind: ConfigurationKind,
+        description: &str,
+        default_value: serde_json::Value,
+    ) -> ConfigurationField {
+        ConfigurationField {
+            default_value: Some(default_value),
+            ..setting(name, label, kind, false, description, &[])
+        }
+    }
+
+    fn sensitive_setting(name: &str, label: &str, description: &str) -> ConfigurationField {
+        ConfigurationField {
+            sensitive: true,
+            ..setting(name, label, ConfigurationKind::Text, false, description, &[])
         }
     }
 
@@ -220,6 +287,11 @@ pub fn test_component_map() -> ComponentMap {
                     false,
                     "Leave empty to follow every company in the space.",
                     &[],
+                ),
+                sensitive_setting(
+                    "api_key",
+                    "EDGAR API key",
+                    "Only needed for the elevated-rate-limit tier.",
                 ),
             ],
         },
@@ -297,6 +369,24 @@ pub fn test_component_map() -> ComponentMap {
             )],
         },
         TestSpec {
+            id: "virgil:filing-review",
+            reference: "catalog/filing-review",
+            label: "Filing review",
+            description: "Pairs records with their source text for review.",
+            kind: ComponentCatalogKind::Indexer,
+            mode: ComponentExecutionMode::Job,
+            role: "indexer",
+            pool: "documents",
+            // Two inputs from the same upstream extractor, exercising
+            // distinct port pairs between the same pair of symbols.
+            inputs: vec![
+                port("records", "Records", "financial.records", true),
+                port("text", "Source text", "document.text", true),
+            ],
+            outputs: vec![],
+            configuration: vec![],
+        },
+        TestSpec {
             id: "virgil:fact-store",
             reference: "catalog/fact-store",
             label: "Fact store",
@@ -305,16 +395,28 @@ pub fn test_component_map() -> ComponentMap {
             mode: ComponentExecutionMode::Resident,
             role: "service",
             pool: "facts",
-            inputs: vec![port("facts", "Facts", "facts", true)],
+            inputs: vec![multi_port("facts", "Facts", "facts", true)],
             outputs: vec![],
-            configuration: vec![setting(
+            configuration: vec![setting_with_default(
                 "retention_days",
                 "Retention (days)",
                 ConfigurationKind::Number,
-                false,
                 "How long superseded facts stay readable.",
-                &[],
+                serde_json::json!(90),
             )],
+        },
+        TestSpec {
+            id: "virgil:relay",
+            reference: "catalog/relay",
+            label: "Relay",
+            description: "Test-only fixture whose input and output share a contract, so two of them can be wired into a cycle.",
+            kind: ComponentCatalogKind::Service,
+            mode: ComponentExecutionMode::Job,
+            role: "service",
+            pool: "misc",
+            inputs: vec![port("in", "In", "relay.signal", true)],
+            outputs: vec![port("out", "Out", "relay.signal", false)],
+            configuration: vec![],
         },
         TestSpec {
             id: "virgil:tantivy-service",
@@ -408,6 +510,9 @@ mod tests {
         let release = components.get_mut("virgil:sec-edgar-target").unwrap();
         release.descriptor.catalog.display_name = "Current SEC watcher".into();
         release.descriptor.catalog.description = "Metadata supplied by VGate.".into();
+        release.version = "2.3.1".into();
+        release.descriptor.catalog.tags.insert("sec".into());
+        release.descriptor.catalog.tags.insert("filings".into());
 
         let entries = entries(&components);
         let entry = entries
@@ -417,6 +522,51 @@ mod tests {
         assert_eq!(entry.label, "Current SEC watcher");
         assert_eq!(entry.summary, "Metadata supplied by VGate.");
         assert_eq!(entry.produces[0].carries, "filing.documents");
+        assert_eq!(entry.version, "2.3.1");
+        assert_eq!(entry.tags, vec!["filings".to_owned(), "sec".to_owned()]);
+
+        let sensitive_field = entry
+            .settings
+            .iter()
+            .find(|field| field.name == "api_key")
+            .expect("sensitive setting is projected");
+        assert!(sensitive_field.sensitive);
+        assert!(sensitive_field.default_value.is_none());
+    }
+
+    #[test]
+    fn catalog_port_cardinality_and_setting_defaults_are_projected() {
+        let components = test_component_map();
+        let entries = entries(&components);
+
+        let fact_store = entries
+            .iter()
+            .find(|entry| entry.r#ref == "catalog/fact-store")
+            .unwrap();
+        assert!(
+            fact_store.consumes[0].multiple,
+            "a store fed by many compilers must expose multiple: true"
+        );
+        let retention = fact_store
+            .settings
+            .iter()
+            .find(|field| field.name == "retention_days")
+            .unwrap();
+        assert_eq!(
+            retention.default_value,
+            Some(prost_types::Value {
+                kind: Some(prost_types::value::Kind::NumberValue(90.0))
+            })
+        );
+
+        let fact_compiler = entries
+            .iter()
+            .find(|entry| entry.r#ref == "catalog/fact-compiler")
+            .unwrap();
+        assert!(
+            !fact_compiler.consumes[0].multiple,
+            "a fact compiler's records input stays single-fed by default"
+        );
     }
 
     #[test]

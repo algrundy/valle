@@ -213,6 +213,15 @@ pub fn validate_composition(
     let mut link_ids = BTreeSet::<&str>::new();
     let mut connections = BTreeSet::<(String, String, String, String)>::new();
     let mut fed_inputs = BTreeSet::<(String, String)>::new();
+    // Distinct from `fed_inputs`: a `duplicate_connection` (same 4-tuple
+    // twice) is caught separately, but a `!multiple` input fed by two
+    // *different* upstream ports is a cardinality violation, not a
+    // duplicate, so it needs its own count rather than a presence set.
+    let mut input_feed_counts = BTreeMap::<(String, String), u32>::new();
+    // Links that passed every other check, kept so a cycle — a property of
+    // the accepted graph, not of any single link — can be reported against
+    // the exact wires that close the loop.
+    let mut accepted_edges = Vec::<(&str, String, String)>::new();
 
     for link in &composition.links {
         if link.id.trim().is_empty() {
@@ -335,10 +344,27 @@ pub fn validate_composition(
         }
 
         fed_inputs.insert((destination.id.clone(), destination_port.name.clone()));
+        *input_feed_counts
+            .entry((destination.id.clone(), destination_port.name.clone()))
+            .or_insert(0) += 1;
+        accepted_edges.push((link.id.as_str(), source.id.clone(), destination.id.clone()));
     }
 
     // ---------------------------------------------------------------
-    // Required inputs
+    // Cycles
+    // ---------------------------------------------------------------
+
+    for link_id in cyclic_link_ids(&accepted_edges) {
+        diagnostics.push(error_diagnostic(
+            "cyclic_connection",
+            "This connection closes a loop.",
+            "Break the loop by removing one of the connections in it.",
+            Some(link_anchor(link_id)),
+        ));
+    }
+
+    // ---------------------------------------------------------------
+    // Required inputs and input cardinality
     // ---------------------------------------------------------------
 
     for symbol in composition.symbols.iter() {
@@ -347,10 +373,10 @@ pub fn validate_composition(
         };
         let item = &release.descriptor.catalog;
 
-        for port in item.inputs.iter().filter(|port| port.required) {
-            let fed = fed_inputs.contains(&(symbol.id.clone(), port.name.to_owned()));
+        for port in item.inputs.iter() {
+            let key = (symbol.id.clone(), port.name.clone());
 
-            if !fed {
+            if port.required && !fed_inputs.contains(&key) {
                 diagnostics.push(error_diagnostic(
                     "unfed_input",
                     format!(
@@ -365,8 +391,267 @@ pub fn validate_composition(
                     Some(symbol_anchor(&symbol.id)),
                 ));
             }
+
+            let feed_count = input_feed_counts.get(&key).copied().unwrap_or(0);
+            if !port.multiple && feed_count > 1 {
+                diagnostics.push(error_diagnostic(
+                    "input_overconnected",
+                    format!(
+                        "“{}” only accepts one connection into {}.",
+                        symbol.label,
+                        port.label.to_ascii_lowercase()
+                    ),
+                    "Remove one of the connections.",
+                    Some(symbol_anchor(&symbol.id)),
+                ));
+            }
         }
     }
 
     diagnostics
+}
+
+/// An edge `from -> to` belongs to a directed cycle exactly when `to` can
+/// reach `from`. Checking that condition per edge avoids blaming a downstream
+/// tail merely because it is reachable from a real cycle.
+fn cyclic_link_ids<'a>(edges: &[(&'a str, String, String)]) -> Vec<&'a str> {
+    let mut outgoing: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+
+    for (_, from, to) in edges {
+        outgoing.entry(from.as_str()).or_default().push(to.as_str());
+    }
+
+    edges
+        .iter()
+        .filter(|(_, from, to)| can_reach(to.as_str(), from.as_str(), &outgoing))
+        .map(|(link_id, _, _)| *link_id)
+        .collect()
+}
+
+fn can_reach(start: &str, target: &str, outgoing: &BTreeMap<&str, Vec<&str>>) -> bool {
+    let mut pending = vec![start];
+    let mut visited = BTreeSet::new();
+
+    while let Some(node) = pending.pop() {
+        if node == target {
+            return true;
+        }
+        if !visited.insert(node) {
+            continue;
+        }
+        pending.extend(outgoing.get(node).into_iter().flatten().copied());
+    }
+
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::{Link, SymbolKind};
+
+    fn symbol(id: &str, catalog_ref: &str, kind: SymbolKind) -> ProtoSymbol {
+        ProtoSymbol {
+            id: id.into(),
+            kind: kind as i32,
+            label: id.into(),
+            catalog_ref: catalog_ref.into(),
+            annotation: String::new(),
+            settings: None,
+        }
+    }
+
+    fn link(id: &str, from: &str, from_port: &str, to: &str, to_port: &str) -> Link {
+        Link {
+            id: id.into(),
+            from_symbol_id: from.into(),
+            to_symbol_id: to.into(),
+            from_port: from_port.into(),
+            to_port: to_port.into(),
+        }
+    }
+
+    fn composition(symbols: Vec<ProtoSymbol>, links: Vec<Link>) -> Composition {
+        Composition {
+            composition_version: COMPOSITION_VERSION,
+            space_id: "test-space".into(),
+            composition_id: "test-composition".into(),
+            title: "Test".into(),
+            symbols,
+            links,
+            settings: None,
+        }
+    }
+
+    fn codes(diagnostics: &[Diagnostic]) -> Vec<&str> {
+        diagnostics.iter().map(|d| d.code.as_str()).collect()
+    }
+
+    fn validate(symbols: Vec<ProtoSymbol>, links: Vec<Link>) -> Vec<Diagnostic> {
+        validate_composition(&composition(symbols, links), &catalog::test_component_map())
+    }
+
+    #[test]
+    fn omitted_sole_port_resolves_backward_compatibly() {
+        let diagnostics = validate(
+            vec![
+                symbol("a", "catalog/sec-edgar-target", SymbolKind::Target),
+                symbol("b", "catalog/filing-extractor", SymbolKind::Extractor),
+            ],
+            vec![link("l1", "a", "", "b", "documents")],
+        );
+
+        assert!(
+            !codes(&diagnostics).contains(&"invalid_source_port"),
+            "{diagnostics:#?}"
+        );
+    }
+
+    #[test]
+    fn dangling_source_is_rejected() {
+        let diagnostics = validate(
+            vec![symbol("b", "catalog/filing-extractor", SymbolKind::Extractor)],
+            vec![link("l1", "missing", "documents", "b", "documents")],
+        );
+
+        assert!(codes(&diagnostics).contains(&"dangling_link"), "{diagnostics:#?}");
+    }
+
+    #[test]
+    fn self_link_is_rejected() {
+        let diagnostics = validate(
+            vec![symbol("a", "catalog/filing-extractor", SymbolKind::Extractor)],
+            vec![link("l1", "a", "records", "a", "documents")],
+        );
+
+        assert!(codes(&diagnostics).contains(&"self_link"), "{diagnostics:#?}");
+    }
+
+    #[test]
+    fn mismatched_contract_is_rejected() {
+        let diagnostics = validate(
+            vec![
+                symbol("a", "catalog/sec-edgar-target", SymbolKind::Target),
+                symbol("b", "catalog/text-indexer", SymbolKind::Indexer),
+            ],
+            // `a` produces filing.documents; `b` wants document.text.
+            vec![link("l1", "a", "documents", "b", "text")],
+        );
+
+        assert!(
+            codes(&diagnostics).contains(&"incompatible_connection"),
+            "{diagnostics:#?}"
+        );
+    }
+
+    #[test]
+    fn two_distinct_port_pairs_between_the_same_symbols_are_both_accepted() {
+        let diagnostics = validate(
+            vec![
+                symbol("extractor", "catalog/filing-extractor", SymbolKind::Extractor),
+                symbol("review", "catalog/filing-review", SymbolKind::Indexer),
+            ],
+            vec![
+                link("l1", "extractor", "records", "review", "records"),
+                link("l2", "extractor", "text", "review", "text"),
+            ],
+        );
+
+        assert!(
+            !codes(&diagnostics).contains(&"duplicate_connection"),
+            "{diagnostics:#?}"
+        );
+        assert!(
+            !codes(&diagnostics).contains(&"incompatible_connection"),
+            "{diagnostics:#?}"
+        );
+    }
+
+    #[test]
+    fn a_non_multiple_input_fed_twice_is_rejected() {
+        let diagnostics = validate(
+            vec![
+                symbol("e1", "catalog/filing-extractor", SymbolKind::Extractor),
+                symbol("e2", "catalog/filing-extractor", SymbolKind::Extractor),
+                symbol("compiler", "catalog/fact-compiler", SymbolKind::Fact),
+            ],
+            vec![
+                link("l1", "e1", "records", "compiler", "records"),
+                link("l2", "e2", "records", "compiler", "records"),
+            ],
+        );
+
+        assert!(
+            codes(&diagnostics).contains(&"input_overconnected"),
+            "{diagnostics:#?}"
+        );
+    }
+
+    #[test]
+    fn a_multiple_input_fed_by_several_sources_is_accepted() {
+        let diagnostics = validate(
+            vec![
+                symbol("c1", "catalog/fact-compiler", SymbolKind::Fact),
+                symbol("c2", "catalog/fact-compiler", SymbolKind::Fact),
+                symbol("store", "catalog/fact-store", SymbolKind::Service),
+            ],
+            vec![
+                link("l1", "c1", "facts", "store", "facts"),
+                link("l2", "c2", "facts", "store", "facts"),
+            ],
+        );
+
+        assert!(
+            !codes(&diagnostics).contains(&"input_overconnected"),
+            "{diagnostics:#?}"
+        );
+    }
+
+    #[test]
+    fn a_cycle_between_two_symbols_is_rejected() {
+        let diagnostics = validate(
+            vec![
+                symbol("a", "catalog/relay", SymbolKind::Service),
+                symbol("b", "catalog/relay", SymbolKind::Service),
+            ],
+            vec![
+                link("l1", "a", "out", "b", "in"),
+                link("l2", "b", "out", "a", "in"),
+            ],
+        );
+
+        let cyclic = diagnostics
+            .iter()
+            .filter(|d| d.code == "cyclic_connection")
+            .count();
+        assert_eq!(cyclic, 2, "{diagnostics:#?}");
+    }
+
+    #[test]
+    fn an_edge_leaving_a_cycle_is_not_reported_as_cyclic() {
+        let edges = vec![
+            ("cycle-a-b", "a".into(), "b".into()),
+            ("cycle-b-a", "b".into(), "a".into()),
+            ("tail-b-c", "b".into(), "c".into()),
+            ("tail-c-d", "c".into(), "d".into()),
+        ];
+
+        assert_eq!(cyclic_link_ids(&edges), vec!["cycle-a-b", "cycle-b-a"]);
+    }
+
+    #[test]
+    fn an_acyclic_chain_has_no_cycle_diagnostic() {
+        let diagnostics = validate(
+            vec![
+                symbol("a", "catalog/sec-edgar-target", SymbolKind::Target),
+                symbol("b", "catalog/filing-extractor", SymbolKind::Extractor),
+            ],
+            vec![link("l1", "a", "documents", "b", "documents")],
+        );
+
+        assert!(
+            !codes(&diagnostics).contains(&"cyclic_connection"),
+            "{diagnostics:#?}"
+        );
+    }
 }

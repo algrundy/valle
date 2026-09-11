@@ -2,13 +2,14 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { loadWorlds } from '$lib/api/build';
+	import { DEFAULT_SPACE } from '$lib/builder/space';
 
 	let state = $state<'loading' | 'empty'>('loading');
 
 	onMount(async () => {
 		const { worlds } = await loadWorlds();
 		if (worlds[0]) {
-			await goto(`/build/${worlds[0].id}`, { replaceState: true });
+			await goto(`/build/${DEFAULT_SPACE}/${worlds[0].id}`, { replaceState: true });
 		} else {
 			state = 'empty';
 		}

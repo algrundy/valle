@@ -1,50 +1,79 @@
 <script lang="ts">
 	import SymbolNode from './SymbolNode.svelte';
-	import { layoutComposition, linkPath, linksWithEndpoints, type PositionedSymbol } from './layout';
+	import { layoutComposition, linkPath, type PositionedSymbol } from './layout';
 	import {
 		KIND_COLOR,
+		findEntry,
+		inputAtCapacity,
+		portAnchorKey,
+		resolvePort,
 		wouldCycle,
-		linkExists,
 		type CanvasLayout,
+		type CatalogEntry,
 		type Composition,
-		type Diagnostic
+		type ConnectRequest,
+		type Diagnostic,
+		type LinkEndpoint
 	} from './model';
 
 	let {
 		composition,
 		layout,
+		catalog,
 		diagnostics = [],
 		selectedId = null,
+		selectedLinkId = null,
 		onselect,
+		onselectlink,
+		onmovestart,
 		onmove,
-		onconnect
+		onconnect,
+		onunlink
 	}: {
 		composition: Composition;
 		layout: CanvasLayout;
+		catalog: CatalogEntry[];
 		diagnostics?: Diagnostic[];
 		selectedId?: string | null;
+		selectedLinkId?: string | null;
 		onselect: (id: string | null) => void;
+		onselectlink: (id: string | null) => void;
+		/** Fired once per drag gesture, before the first `onmove` — the right
+		 *  place to snapshot undo history without one entry per pixel. */
+		onmovestart?: (symbolId: string) => void;
 		onmove: (id: string, x: number, y: number) => void;
-		onconnect: (fromId: string, toId: string) => void;
+		onconnect: (request: ConnectRequest) => void;
+		onunlink: (linkId: string) => void;
 	} = $props();
 
 	let surface = $state<HTMLDivElement | null>(null);
 
-	// Dragging a symbol and dragging a link are the same gesture with
-	// different intent, so they share one pointer session and one cleanup.
+	// Dragging a symbol and drawing a link are the same pointer session with
+	// different intent. A `link` session with `pointerId: null` is one begun
+	// from the keyboard instead of a pointer.
 	type Session =
-		| { mode: 'move'; symbolId: string }
-		| { mode: 'link'; fromId: string; x: number; y: number };
+		| { mode: 'move'; symbolId: string; pointerId: number }
+		| {
+				mode: 'link';
+				pointerId: number | null;
+				from: LinkEndpoint;
+				fromContract: string;
+				x: number;
+				y: number;
+			};
 	let session = $state<Session | null>(null);
+	let keyboardFocusIndex = $state(0);
+
+	// Real DOM handles, keyed by `portAnchorKey`. Never persisted — anchors
+	// are re-measured from these after every render and resize.
+	const portElements = new Map<string, HTMLButtonElement>();
+	let portRegistryVersion = $state(0);
+	let resizeTick = $state(0);
+	let anchors = $state<Map<string, { x: number; y: number }>>(new Map());
 
 	let laidOut = $derived(layoutComposition(composition, layout));
-	let edges = $derived(linksWithEndpoints(composition.links, laidOut.symbols));
-
-	// Narrowed once here rather than inside the template: a link in flight is
-	// the only session that draws anything.
-	let draft = $derived(session?.mode === 'link' ? session : null);
-	let draftOrigin = $derived(
-		draft ? (laidOut.symbols.find((symbol) => symbol.id === draft.fromId) ?? null) : null
+	let entryOf = $derived(
+		new Map(composition.symbols.map((symbol) => [symbol.id, findEntry(catalog, symbol.catalogRef)]))
 	);
 
 	let invalidIds = $derived(
@@ -54,16 +83,85 @@
 				.map((diagnostic) => diagnostic.anchor.symbolId as string)
 		)
 	);
+	let invalidLinkIds = $derived(
+		new Set(
+			diagnostics
+				.filter((diagnostic) => diagnostic.severity === 'error' && diagnostic.anchor.linkId)
+				.map((diagnostic) => diagnostic.anchor.linkId as string)
+		)
+	);
 
-	/** Where a link in flight may legally land: not itself, not somewhere it
-	 *  already goes, and not anywhere that would close a loop. */
-	function isLinkable(symbolId: string): boolean {
-		if (!session || session.mode !== 'link') return false;
-		const from = session.fromId;
-		if (from === symbolId) return false;
-		if (linkExists(composition, from, symbolId)) return false;
-		return !wouldCycle(composition, from, symbolId);
-	}
+	/** Symbols whose input, right now, would legally accept the link in
+	 *  flight: matching contract, no cycle, free cardinality. Empty when no
+	 *  link session is active. */
+	let compatibleInputs = $derived.by((): LinkEndpoint[] => {
+		if (!session || session.mode !== 'link') return [];
+		const list: LinkEndpoint[] = [];
+		for (const symbol of composition.symbols) {
+			const entry = entryOf.get(symbol.id);
+			if (!entry) continue;
+			for (const port of entry.consumes) {
+				if (port.carries !== session.fromContract) continue;
+				if (wouldCycle(composition, session.from.symbolId, symbol.id)) continue;
+				const to: LinkEndpoint = { symbolId: symbol.id, port: port.name };
+				if (inputAtCapacity(composition, catalog, to)) continue;
+				list.push(to);
+			}
+		}
+		return list;
+	});
+	let compatibleInputKeys = $derived(
+		new Set(compatibleInputs.map((endpoint) => portAnchorKey(endpoint.symbolId, 'in', endpoint.port)))
+	);
+
+	let edges = $derived.by(() => {
+		const bySymbol = new Map(laidOut.symbols.map((symbol) => [symbol.id, symbol]));
+		const result: {
+			id: string;
+			linkId: string;
+			from: { x: number; y: number };
+			to: { x: number; y: number };
+			fromColor: string;
+			toColor: string;
+			label: string;
+			invalid: boolean;
+		}[] = [];
+		for (const link of composition.links) {
+			const fromSymbol = bySymbol.get(link.fromSymbolId);
+			const toSymbol = bySymbol.get(link.toSymbolId);
+			if (!fromSymbol || !toSymbol) continue;
+			const fromPort = resolvePort(entryOf.get(link.fromSymbolId), 'produces', link.fromPort);
+			const toPort = resolvePort(entryOf.get(link.toSymbolId), 'consumes', link.toPort);
+			const from = (fromPort && anchors.get(portAnchorKey(link.fromSymbolId, 'out', fromPort.name))) ?? {
+				x: fromSymbol.x,
+				y: fromSymbol.y
+			};
+			const to = (toPort && anchors.get(portAnchorKey(link.toSymbolId, 'in', toPort.name))) ?? {
+				x: toSymbol.x,
+				y: toSymbol.y
+			};
+			result.push({
+				id: link.id,
+				linkId: link.id,
+				from,
+				to,
+				fromColor: KIND_COLOR[fromSymbol.kind],
+				toColor: KIND_COLOR[toSymbol.kind],
+				label: `${fromPort?.label ?? (link.fromPort || 'output')} → ${toPort?.label ?? (link.toPort || 'input')}`,
+				invalid: invalidLinkIds.has(link.id)
+			});
+		}
+		return result;
+	});
+
+	let draftOrigin = $derived.by(() => {
+		if (!session || session.mode !== 'link') return null;
+		const from = session.from;
+		const anchor = anchors.get(portAnchorKey(from.symbolId, 'out', from.port));
+		if (anchor) return anchor;
+		const symbol = laidOut.symbols.find((item) => item.id === from.symbolId);
+		return symbol ? { x: symbol.x, y: symbol.y } : null;
+	});
 
 	function toPercent(event: PointerEvent): { x: number; y: number } {
 		const rect = surface?.getBoundingClientRect();
@@ -74,45 +172,185 @@
 		};
 	}
 
-	function grab(symbolId: string, event: PointerEvent) {
-		if (event.button !== 0) return;
-		(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId);
-		session = { mode: 'move', symbolId };
-	}
-
-	function startLink(fromId: string, event: PointerEvent) {
-		if (event.button !== 0) return;
-		const point = toPercent(event);
-		session = { mode: 'link', fromId, x: point.x, y: point.y };
-	}
-
-	function pointerMove(event: PointerEvent) {
-		if (!session) return;
-		const point = toPercent(event);
-		if (session.mode === 'move') {
-			onmove(session.symbolId, clamp(point.x, 6, 94), clamp(point.y, 8, 92));
-		} else {
-			session = { ...session, x: point.x, y: point.y };
-		}
-	}
-
-	function completeLink(toId: string) {
-		if (session?.mode === 'link' && isLinkable(toId)) {
-			onconnect(session.fromId, toId);
-		}
-		session = null;
-	}
-
-	function endSession() {
-		session = null;
-	}
-
 	function clamp(value: number, low: number, high: number): number {
 		return Math.min(high, Math.max(low, value));
 	}
 
-	function colorOf(symbol: PositionedSymbol): string {
-		return KIND_COLOR[symbol.kind];
+	function grabMove(symbolId: string, event: PointerEvent) {
+		(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId);
+		onmovestart?.(symbolId);
+		session = { mode: 'move', symbolId, pointerId: event.pointerId };
+	}
+
+	function portPointerDown(
+		symbolId: string,
+		direction: 'in' | 'out',
+		port: string,
+		contract: string,
+		event: PointerEvent
+	) {
+		if (direction !== 'out') return;
+		(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId);
+		const point = toPercent(event);
+		session = {
+			mode: 'link',
+			pointerId: event.pointerId,
+			from: { symbolId, port },
+			fromContract: contract,
+			x: point.x,
+			y: point.y
+		};
+	}
+
+	function portKeyDown(
+		symbolId: string,
+		direction: 'in' | 'out',
+		port: string,
+		contract: string,
+		event: KeyboardEvent
+	) {
+		if (session?.mode === 'link' && session.pointerId === null) return;
+		if (direction !== 'out') return;
+		if (event.key !== 'Enter' && event.key !== ' ') return;
+		event.preventDefault();
+		session = {
+			mode: 'link',
+			pointerId: null,
+			from: { symbolId, port },
+			fromContract: contract,
+			x: 0,
+			y: 0
+		};
+		keyboardFocusIndex = 0;
+		queueMicrotask(focusKeyboardCandidate);
+	}
+
+	function focusKeyboardCandidate() {
+		const target = compatibleInputs[keyboardFocusIndex];
+		if (!target) return;
+		portElements.get(portAnchorKey(target.symbolId, 'in', target.port))?.focus();
+	}
+
+	function moveKeyboardFocus(delta: number) {
+		const count = compatibleInputs.length;
+		if (count === 0) return;
+		keyboardFocusIndex = (keyboardFocusIndex + delta + count) % count;
+		focusKeyboardCandidate();
+	}
+
+	function confirmKeyboardLink() {
+		if (session?.mode !== 'link') return;
+		const target = compatibleInputs[keyboardFocusIndex];
+		if (target) onconnect({ from: session.from, to: target });
+		session = null;
+	}
+
+	$effect(() => {
+		if (!session) return;
+		function onKeyDown(event: KeyboardEvent) {
+			if (event.key === 'Escape') {
+				event.preventDefault();
+				session = null;
+				return;
+			}
+			if (session?.mode !== 'link' || session.pointerId !== null) return;
+			if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+				event.preventDefault();
+				moveKeyboardFocus(1);
+			} else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+				event.preventDefault();
+				moveKeyboardFocus(-1);
+			} else if (event.key === 'Enter' || event.key === ' ') {
+				event.preventDefault();
+				confirmKeyboardLink();
+			}
+		}
+		window.addEventListener('keydown', onKeyDown);
+		return () => window.removeEventListener('keydown', onKeyDown);
+	});
+
+	function pointerMove(event: PointerEvent) {
+		if (!session) return;
+		if (session.mode === 'move' && session.pointerId === event.pointerId) {
+			const point = toPercent(event);
+			onmove(session.symbolId, clamp(point.x, 6, 94), clamp(point.y, 8, 92));
+		} else if (session.mode === 'link' && session.pointerId === event.pointerId) {
+			const point = toPercent(event);
+			session = { ...session, x: point.x, y: point.y };
+		}
+	}
+
+	function pointerUp(event: PointerEvent) {
+		if (session?.mode === 'link' && session.pointerId === event.pointerId) {
+			completePointerLink(event.clientX, event.clientY);
+		}
+		endSession(event);
+	}
+
+	function completePointerLink(clientX: number, clientY: number) {
+		if (session?.mode !== 'link') return;
+		const target = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+		const button = target?.closest('[data-direction="in"]') as HTMLElement | null;
+		if (!button) return;
+		const symbolId = button.dataset.symbolId;
+		const port = button.dataset.port;
+		if (!symbolId || port === undefined) return;
+		if (!compatibleInputKeys.has(portAnchorKey(symbolId, 'in', port))) return;
+		onconnect({ from: session.from, to: { symbolId, port } });
+	}
+
+	function endSession(event?: PointerEvent) {
+		if (event && session?.pointerId != null) {
+			try {
+				(event.target as Element).releasePointerCapture?.(event.pointerId);
+			} catch {
+				/* already released */
+			}
+		}
+		session = null;
+	}
+
+	function registerPort(key: string, el: HTMLButtonElement | null) {
+		if (el) portElements.set(key, el);
+		else portElements.delete(key);
+		portRegistryVersion += 1;
+	}
+
+	function measureAnchors() {
+		const rect = surface?.getBoundingClientRect();
+		if (!rect || rect.width === 0 || rect.height === 0) return;
+		const next = new Map<string, { x: number; y: number }>();
+		for (const [key, el] of portElements) {
+			const box = el.getBoundingClientRect();
+			next.set(key, {
+				x: ((box.left + box.width / 2 - rect.left) / rect.width) * 100,
+				y: ((box.top + box.height / 2 - rect.top) / rect.height) * 100
+			});
+		}
+		anchors = next;
+	}
+
+	$effect(() => {
+		void portRegistryVersion;
+		void laidOut;
+		void resizeTick;
+		measureAnchors();
+	});
+
+	$effect(() => {
+		if (!surface) return;
+		const observer = new ResizeObserver(() => {
+			resizeTick += 1;
+		});
+		observer.observe(surface);
+		return () => observer.disconnect();
+	});
+
+	function linkKeyDown(linkId: string, event: KeyboardEvent) {
+		if (event.key === 'Delete' || event.key === 'Backspace') {
+			event.preventDefault();
+			onunlink(linkId);
+		}
 	}
 </script>
 
@@ -122,10 +360,13 @@
 	role="application"
 	aria-label="System builder canvas"
 	onpointermove={pointerMove}
-	onpointerup={endSession}
-	onpointerleave={endSession}
+	onpointerup={pointerUp}
+	onpointercancel={endSession}
 	onpointerdown={(event) => {
-		if (event.target === surface) onselect(null);
+		if (event.target === surface) {
+			onselect(null);
+			onselectlink(null);
+		}
 	}}
 >
 	{#if laidOut.symbols.length === 0}
@@ -134,40 +375,70 @@
 			<p class="hint">Add a root to start building this system.</p>
 		</div>
 	{:else}
-		<svg class="wires" aria-hidden="true" preserveAspectRatio="none" viewBox="0 0 100 100">
+		<svg class="wires" aria-hidden="false" preserveAspectRatio="none" viewBox="0 0 100 100">
 			<defs>
-				<!-- A link is painted from its source's colour to its target's,
-				     so a branch announces where it is going before you read the
-				     label at the end of it. -->
-				{#each edges as edge (edge.link.id)}
+				{#each edges as edge (edge.id)}
 					<linearGradient
-						id={`wire-${edge.link.id}`}
+						id={`wire-${edge.id}`}
 						gradientUnits="userSpaceOnUse"
 						x1={edge.from.x}
 						y1={edge.from.y}
 						x2={edge.to.x}
 						y2={edge.to.y}
 					>
-						<stop offset="0%" stop-color={colorOf(edge.from)} />
-						<stop offset="100%" stop-color={colorOf(edge.to)} />
+						<stop offset="0%" stop-color={edge.fromColor} />
+						<stop offset="100%" stop-color={edge.toColor} />
 					</linearGradient>
 				{/each}
 			</defs>
 
-			{#each edges as edge (edge.link.id)}
+			{#each edges as edge (edge.id)}
 				<path class="wire-shadow" d={linkPath(edge.from, edge.to)} vector-effect="non-scaling-stroke" />
 				<path
 					class="wire"
+					class:selected={selectedLinkId === edge.linkId}
+					class:invalid={edge.invalid}
 					d={linkPath(edge.from, edge.to)}
-					stroke={`url(#wire-${edge.link.id})`}
+					stroke={`url(#wire-${edge.id})`}
 					vector-effect="non-scaling-stroke"
+					tabindex={0}
+					role="button"
+					aria-label={`Connection, ${edge.label}. Press Delete to remove.`}
+					onclick={(event) => {
+						event.stopPropagation();
+						onselectlink(edge.linkId);
+					}}
+					onkeydown={(event) => linkKeyDown(edge.linkId, event)}
 				/>
+				{#if selectedLinkId === edge.linkId}
+					{@const midX = (edge.from.x + edge.to.x) / 2}
+					{@const midY = (edge.from.y + edge.to.y) / 2}
+					<g
+						class="wire-delete"
+						tabindex={0}
+						role="button"
+						aria-label={`Remove connection, ${edge.label}`}
+						onclick={(event) => {
+							event.stopPropagation();
+							onunlink(edge.linkId);
+						}}
+						onkeydown={(event) => {
+							if (event.key === 'Enter' || event.key === ' ') {
+								event.preventDefault();
+								onunlink(edge.linkId);
+							}
+						}}
+					>
+						<circle cx={midX} cy={midY} r="3.2" />
+						<text x={midX} y={midY + 1.1} text-anchor="middle">✕</text>
+					</g>
+				{/if}
 			{/each}
 
-			{#if draft && draftOrigin}
+			{#if session?.mode === 'link' && draftOrigin}
 				<path
 					class="wire-draft"
-					d={linkPath(draftOrigin, { x: draft.x, y: draft.y })}
+					d={linkPath(draftOrigin, { x: session.x, y: session.y })}
 					vector-effect="non-scaling-stroke"
 				/>
 			{/if}
@@ -184,14 +455,19 @@
 		{#each laidOut.symbols as symbol (symbol.id)}
 			<SymbolNode
 				{symbol}
+				entry={entryOf.get(symbol.id)}
 				selected={selectedId === symbol.id}
 				invalid={invalidIds.has(symbol.id)}
-				linking={draft?.fromId === symbol.id}
-				linkable={isLinkable(symbol.id)}
-				{onselect}
-				ongrab={grab}
-				onstartlink={startLink}
-				oncompletelink={completeLink}
+				linkingActive={session?.mode === 'link'}
+				{compatibleInputKeys}
+				onselect={(id) => {
+					onselect(id);
+					onselectlink(null);
+				}}
+				ongrabmove={grabMove}
+				onportpointerdown={portPointerDown}
+				onportkeydown={portKeyDown}
+				onportregister={registerPort}
 			/>
 		{/each}
 	{/if}
@@ -225,6 +501,15 @@
 		stroke-width: 2.4;
 		stroke-linecap: round;
 		opacity: 0.95;
+		cursor: pointer;
+	}
+	.wire:focus-visible,
+	.wire.selected {
+		stroke-width: 3.4;
+		opacity: 1;
+	}
+	.wire.invalid {
+		stroke: var(--status-critical);
 	}
 	/* A dark underlay keeps a bright wire legible where it crosses the dot
 	   grid, without dimming the wire itself. */
@@ -240,6 +525,18 @@
 		stroke-width: 2;
 		stroke-dasharray: 5 5;
 		opacity: 0.85;
+	}
+	.wire-delete {
+		cursor: pointer;
+	}
+	.wire-delete circle {
+		fill: var(--black);
+		stroke: var(--status-critical);
+		stroke-width: 0.6;
+	}
+	.wire-delete text {
+		fill: #e39b9b;
+		font-size: 3.4px;
 	}
 
 	.junction {

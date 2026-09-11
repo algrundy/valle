@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(mkdir -p \"src/routes/facts/[space]\")",
+      "Bash(npm test *)",
+      "Bash(command -v chromium-cli)",
+      "Bash(echo \"chromium-cli: $?\")",
+      "Bash(command -v chromium)",
+      "Bash(echo \"chromium: $?\")",
+      "Bash(command -v google-chrome)",
+      "Bash(npm ls *)",
+      "Bash(node -e \"require.resolve\\('playwright'\\)\")",
+      "Bash(pip show *)",
+      "Bash(apt list *)"
+    ],
+    "additionalDirectories": [
+      "/home/smackman/flatfoot-intelligence/valle/vux/src/routes/facts"
+    ]
+  }
+}

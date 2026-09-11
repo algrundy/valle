@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { loadWorlds } from '$lib/api/build';
 	import type { WorldSummary } from '$lib/build/contracts';
+	import { DEFAULT_SPACE } from '$lib/builder/space';
 
 	let worlds = $state<WorldSummary[]>([]);
 	let apiStatus = $state<'loading' | 'live' | 'fallback'>('loading');
@@ -31,7 +32,7 @@
 
 	<div class="world-grid">
 		{#each worlds as world}
-			<a class="world-card" href={`/build/${world.id}`}>
+			<a class="world-card" href={`/build/${DEFAULT_SPACE}/${world.id}`}>
 				<div class="world-card-top">
 					<span class:valid={world.valid} class:invalid={!world.valid} class="status-dot"></span>
 					<span class="world-status">{world.valid ? 'Valid' : 'Invalid'}</span>

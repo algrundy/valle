@@ -1,19 +1,24 @@
 <script lang="ts">
 	import SymbolGlyph from './SymbolGlyph.svelte';
-	import { KIND_COLOR, KIND_LABEL, SYMBOL_KINDS, type CatalogEntry } from './model';
+	import { KIND_COLOR, KIND_LABEL, SYMBOL_KINDS, type CatalogEntry, type SymbolKind } from './model';
 
 	let {
 		catalog,
 		heading = 'Add to canvas',
-		/** When set, only entries able to consume this are offered — adding
-		 *  downstream should not present pieces that cannot be connected. */
+		/** When set, only entries able to consume this exact contract are
+		 *  offered — adding downstream should not present pieces that cannot
+		 *  be connected. */
 		mustConsume = null,
+		/** When set, only entries of this kind are offered — e.g. the fact
+		 *  builder only ever creates `fact` symbols. */
+		kindFilter = null,
 		onpick,
 		ondismiss
 	}: {
 		catalog: CatalogEntry[];
 		heading?: string;
 		mustConsume?: string[] | null;
+		kindFilter?: SymbolKind | null;
 		onpick: (entry: CatalogEntry) => void;
 		ondismiss: () => void;
 	} = $props();
@@ -22,6 +27,7 @@
 
 	let offered = $derived(
 		catalog.filter((entry) => {
+			if (kindFilter && entry.kind !== kindFilter) return false;
 			if (mustConsume && !entry.consumes.some((port) => mustConsume.includes(port.carries))) {
 				return false;
 			}

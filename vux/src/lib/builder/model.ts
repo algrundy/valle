@@ -29,6 +29,8 @@ export const KIND_COLOR: Record<SymbolKind, string> = {
 
 export type SettingKind = 'text' | 'number' | 'toggle' | 'choice' | 'text_list';
 
+export type SettingApplyMode = 'invocation' | 'startup' | 'deployment';
+
 export type SettingField = {
 	name: string;
 	label: string;
@@ -36,14 +38,27 @@ export type SettingField = {
 	required: boolean;
 	help: string;
 	choices: string[];
+	/** The value a symbol starts with when placed. Null means the release
+	 *  declared no default — the client must never invent one (0, false, an
+	 *  empty list, or the first choice). */
+	defaultValue: SettingValue | null;
+	/** Must never be echoed back in a diagnostic, notice, or log; render
+	 *  behind a secret control. */
+	sensitive: boolean;
+	applyMode: SettingApplyMode;
 };
 
 export type Port = {
 	name: string;
 	label: string;
-	/** Human-readable description of what crosses this port. */
+	/** The exact contract identity this port carries — compared, never
+	 *  parsed. Presentation text lives in `label`/`description`. */
 	carries: string;
 	required: boolean;
+	/** Whether more than one link may terminate at (input) or leave
+	 *  (output) this port. A non-multiple input accepts one incoming link. */
+	multiple: boolean;
+	description: string;
 };
 
 export type CatalogEntry = {
@@ -56,6 +71,8 @@ export type CatalogEntry = {
 	settings: SettingField[];
 	available: boolean;
 	unavailableReason: string;
+	version: string;
+	tags: string[];
 };
 
 export type SettingValue = string | number | boolean | string[];
@@ -76,6 +93,20 @@ export type BuilderLink = {
 	fromPort: string;
 	toPort: string;
 };
+
+/** A specific port on a specific symbol — never coordinates, never a DOM id.
+ *  This is what a link-drawing gesture actually carries. */
+export type LinkEndpoint = { symbolId: string; port: string };
+
+export type ConnectRequest = { from: LinkEndpoint; to: LinkEndpoint };
+
+export type PortDirection = 'in' | 'out';
+
+/** The key a port's DOM handle and its measured anchor are stored under.
+ *  Purely a lookup key — never persisted, never sent to the server. */
+export function portAnchorKey(symbolId: string, direction: PortDirection, port: string): string {
+	return `${symbolId}:${direction}:${port}`;
+}
 
 export type Placement = { symbolId: string; x: number; y: number; pinned: boolean };
 
@@ -160,10 +191,16 @@ export function emptyComposition(spaceId: string, compositionId: string, title: 
 	};
 }
 
+/** A symbol carries only the settings its schema declares a real default
+ *  for. A field with no declared default starts unset — never coerced to 0,
+ *  false, an empty list, or the first choice — so `localDiagnostics` can
+ *  tell "the person hasn't answered yet" from "the person picked zero." */
 export function symbolFromCatalog(entry: CatalogEntry): BuilderSymbol {
 	const settings: Record<string, SettingValue> = {};
 	for (const field of entry.settings) {
-		settings[field.name] = defaultSettingValue(field);
+		if (field.defaultValue !== null && field.defaultValue !== undefined) {
+			settings[field.name] = field.defaultValue;
+		}
 	}
 	return {
 		id: newId('sym'),
@@ -173,21 +210,6 @@ export function symbolFromCatalog(entry: CatalogEntry): BuilderSymbol {
 		annotation: '',
 		settings
 	};
-}
-
-function defaultSettingValue(field: SettingField): SettingValue {
-	switch (field.kind) {
-		case 'number':
-			return 0;
-		case 'toggle':
-			return false;
-		case 'text_list':
-			return [];
-		case 'choice':
-			return field.choices[0] ?? '';
-		default:
-			return '';
-	}
 }
 
 export function findEntry(catalog: CatalogEntry[], ref: string): CatalogEntry | undefined {
@@ -204,15 +226,55 @@ export function soleConsumedPort(entry: CatalogEntry | undefined): string {
 	return entry?.consumes.length === 1 ? entry.consumes[0].name : '';
 }
 
-export function linkExists(composition: Composition, fromId: string, toId: string): boolean {
+export function resolvePort(
+	entry: CatalogEntry | undefined,
+	direction: 'consumes' | 'produces',
+	name: string
+): Port | undefined {
+	if (!entry) return undefined;
+	const ports = entry[direction];
+	if (name) return ports.find((port) => port.name === name);
+	return ports.length === 1 ? ports[0] : undefined;
+}
+
+/** Edge identity mirrors the server's: `(from symbol, from port, to symbol,
+ *  to port)`. Two links between the same pair of symbols are only the same
+ *  edge when they also use the same pair of ports. */
+export function linkExists(
+	composition: Composition,
+	from: LinkEndpoint,
+	to: LinkEndpoint
+): boolean {
 	return composition.links.some(
-		(link) => link.fromSymbolId === fromId && link.toSymbolId === toId
+		(link) =>
+			link.fromSymbolId === from.symbolId &&
+			link.fromPort === from.port &&
+			link.toSymbolId === to.symbolId &&
+			link.toPort === to.port
 	);
 }
 
-/** Rejects a link that would close a loop. The server would refuse it too,
- *  but refusing at the moment of the drag is the difference between a rule
- *  and a lecture. */
+/** True once a non-`multiple` input already has an incoming link — from any
+ *  source, not just the one about to be drawn. A `multiple` input, or one
+ *  whose port can't be resolved yet, is never at capacity. */
+export function inputAtCapacity(
+	composition: Composition,
+	catalog: CatalogEntry[],
+	to: LinkEndpoint
+): boolean {
+	const symbol = composition.symbols.find((item) => item.id === to.symbolId);
+	const entry = symbol ? findEntry(catalog, symbol.catalogRef) : undefined;
+	const port = resolvePort(entry, 'consumes', to.port);
+	if (!port || port.multiple) return false;
+	return composition.links.some(
+		(link) => link.toSymbolId === to.symbolId && (link.toPort === port.name || (!link.toPort && !to.port))
+	);
+}
+
+/** Rejects a link that would close a loop. Cycles are a property of symbol
+ *  reachability, not of any one port pair, so this stays symbol-level — the
+ *  server would refuse it too, but refusing at the moment of the drag is the
+ *  difference between a rule and a lecture. */
 export function wouldCycle(composition: Composition, fromId: string, toId: string): boolean {
 	if (fromId === toId) return true;
 	const outgoing = new Map<string, string[]>();
@@ -246,10 +308,16 @@ export function removeSymbol(composition: Composition, symbolId: string): Compos
 /** Client-side checks that mirror what a plan will say, so the canvas can
  *  mark a symbol the moment it becomes wrong instead of at the next round
  *  trip. The server remains the authority; this never gates Deploy on its
- *  own opinion. */
+ *  own opinion.
+ *
+ *  `catalogReady` distinguishes "the catalog loaded and this ref really
+ *  isn't in it" from "the catalog hasn't loaded (or is down) so nothing can
+ *  be said about any ref yet" — without it, a cold load or an outage would
+ *  wrongly flag every placed symbol as unavailable. */
 export function localDiagnostics(
 	composition: Composition,
-	catalog: CatalogEntry[]
+	catalog: CatalogEntry[],
+	catalogReady: boolean
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
 
@@ -275,7 +343,18 @@ export function localDiagnostics(
 			continue;
 		}
 		const entry = findEntry(catalog, symbol.catalogRef);
-		if (!entry) continue;
+		if (!entry) {
+			if (catalogReady) {
+				diagnostics.push({
+					code: 'catalog_ref_unavailable',
+					message: `“${symbol.label}” runs a component that is no longer in the catalog.`,
+					severity: 'error',
+					anchor: { kind: 'symbol', symbolId: symbol.id },
+					remedy: 'It may have been revoked or removed. Replace it before deploying.'
+				});
+			}
+			continue;
+		}
 
 		for (const field of entry.settings) {
 			if (!field.required) continue;
@@ -296,17 +375,25 @@ export function localDiagnostics(
 		}
 
 		for (const port of entry.consumes) {
-			if (!port.required) continue;
-			const fed = composition.links.some(
+			const feeds = composition.links.filter(
 				(link) => link.toSymbolId === symbol.id && (link.toPort === port.name || !link.toPort)
 			);
-			if (!fed) {
+			if (port.required && feeds.length === 0) {
 				diagnostics.push({
 					code: 'unfed_input',
 					message: `“${symbol.label}” has nothing feeding ${port.label.toLowerCase()}.`,
 					severity: 'error',
 					anchor: { kind: 'symbol', symbolId: symbol.id },
 					remedy: `Connect something that produces ${port.carries}.`
+				});
+			}
+			if (!port.multiple && feeds.length > 1) {
+				diagnostics.push({
+					code: 'input_overconnected',
+					message: `“${symbol.label}” only accepts one connection into ${port.label.toLowerCase()}.`,
+					severity: 'error',
+					anchor: { kind: 'symbol', symbolId: symbol.id },
+					remedy: 'Remove one of the connections.'
 				});
 			}
 		}

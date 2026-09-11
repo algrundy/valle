@@ -5,28 +5,32 @@
 // composition into — the whole point of the contract is that the builder can
 // stay ignorant of that and still be correct.
 //
-// Every call degrades the same way the rest of vux does: if vapi is
-// unreachable the builder keeps working against a local catalog and a local
-// dry run, and says so, rather than presenting an empty tool.
+// The catalog is the one call that must never lie by omission: if vapi is
+// unreachable, `loadCatalog` says so plainly instead of quietly substituting
+// a local palette. The only local palette that exists is `DEMO_CATALOG`
+// (`$lib/builder/demo.ts`), and it is reachable only when the app is built
+// with `PUBLIC_VUX_DEMO_MODE` set — never as a silent fallback.
 
 import { createClient, ConnectError } from '@connectrpc/connect';
 import type { JsonObject } from '@bufbuild/protobuf';
+import type { Value as ApiValue } from '@bufbuild/protobuf/wkt';
 import { createGrpcWebTransport } from '@connectrpc/connect-web';
 import { env } from '$env/dynamic/public';
 import {
 	CommitIntent as ApiCommitIntent,
 	ComposerService,
 	Severity as ApiSeverity,
+	SettingApplyMode as ApiSettingApplyMode,
 	SettingKind as ApiSettingKind,
 	SymbolKind as ApiSymbolKind,
 	type Anchor as ApiAnchor,
-	type Catalog as ApiCatalog,
 	type CatalogEntry as ApiCatalogEntry,
 	type CompositionDocument as ApiCompositionDocument,
 	type CompositionPlan as ApiCompositionPlan,
-	type Diagnostic as ApiDiagnostic
+	type Diagnostic as ApiDiagnostic,
+	type Port as ApiPort
 } from './gen/valle/v1/composer_pb';
-import { FALLBACK_CATALOG } from '$lib/builder/catalog';
+import { DEMO_CATALOG } from '$lib/builder/demo';
 import {
 	COMPOSITION_VERSION,
 	localDiagnostics,
@@ -36,6 +40,9 @@ import {
 	type Composition,
 	type CompositionPlan,
 	type Diagnostic,
+	type Port,
+	type SettingApplyMode,
+	type SettingField,
 	type SettingKind,
 	type SettingValue,
 	type Severity,
@@ -48,7 +55,22 @@ const transport = createGrpcWebTransport({
 
 const composerClient = createClient(ComposerService, transport);
 
+/** Demo mode is an explicit, visible, non-deployable stand-in for a live
+ *  backend — never a silent substitute during an outage. See `demo.ts`. */
+export function isDemoMode(): boolean {
+	return env.PUBLIC_VUX_DEMO_MODE === '1' || env.PUBLIC_VUX_DEMO_MODE === 'true';
+}
+
 export type Live<T> = T & { live: boolean };
+
+/** The catalog either loaded from a live VAPI, or it did not — there is no
+ *  third option where a fixed local palette quietly stands in. `reason` is
+ *  the raw connect-error message/code; VAPI does not yet return structured
+ *  gRPC error details for this (tracked in `docs/vapi-todo.md`), so this is
+ *  an honest interim string, not something this file parses for meaning. */
+export type CatalogLoad =
+	| { status: 'ready'; entries: CatalogEntry[]; catalogDigest: string }
+	| { status: 'unavailable'; reason: string };
 
 export type SaveOutcome = {
 	revision: bigint;
@@ -74,13 +96,20 @@ export type CommitKind = 'deploy' | 'redeploy' | 'retire';
 // Calls
 // ---------------------------------------------------------------------------
 
-export async function loadCatalog(spaceId: string): Promise<Live<{ entries: CatalogEntry[] }>> {
+export async function loadCatalog(spaceId: string): Promise<CatalogLoad> {
+	if (isDemoMode()) {
+		return { status: 'ready', entries: DEMO_CATALOG, catalogDigest: 'demo' };
+	}
 	try {
 		const response = await composerClient.getCatalog({ spaceId });
-		return { entries: convertCatalog(response), live: true };
+		return {
+			status: 'ready',
+			entries: response.entries.map(convertEntry),
+			catalogDigest: response.catalogDigest
+		};
 	} catch (error) {
-		console.warn('vapi unavailable; using the local palette', error);
-		return { entries: FALLBACK_CATALOG, live: false };
+		console.warn('vapi catalog unavailable', error);
+		return { status: 'unavailable', reason: ConnectError.from(error).message };
 	}
 }
 
@@ -133,7 +162,8 @@ export async function saveComposition(
 /** Dry run. Identical resolution to a commit, minus the write. */
 export async function planComposition(
 	composition: Composition,
-	catalog: CatalogEntry[]
+	catalog: CatalogEntry[],
+	catalogReady: boolean
 ): Promise<Live<CompositionPlan>> {
 	try {
 		const response = await composerClient.planComposition({
@@ -142,7 +172,7 @@ export async function planComposition(
 		return { ...convertPlan(response), live: true };
 	} catch (error) {
 		console.warn('vapi unavailable; showing a local dry run only', error);
-		return { ...localPlan(composition, catalog), live: false };
+		return { ...localPlan(composition, catalog, catalogReady), live: false };
 	}
 }
 
@@ -260,39 +290,77 @@ function toStruct(values: Record<string, SettingValue>): JsonObject {
 // Wire → model
 // ---------------------------------------------------------------------------
 
-function convertCatalog(catalog: ApiCatalog): CatalogEntry[] {
-	return catalog.entries.map(convertEntry);
-}
-
 function convertEntry(entry: ApiCatalogEntry): CatalogEntry {
 	return {
 		ref: entry.ref,
 		label: entry.label,
 		summary: entry.summary,
 		kind: fromApiSymbolKind(entry.kind),
-		consumes: entry.consumes.map((port) => ({
-			name: port.name,
-			label: port.label,
-			carries: port.carries,
-			required: port.required
-		})),
-		produces: entry.produces.map((port) => ({
-			name: port.name,
-			label: port.label,
-			carries: port.carries,
-			required: port.required
-		})),
-		settings: entry.settings.map((field) => ({
-			name: field.name,
-			label: field.label,
-			kind: fromApiSettingKind(field.kind),
-			required: field.required,
-			help: field.help,
-			choices: field.choices
-		})),
+		consumes: entry.consumes.map(convertPort),
+		produces: entry.produces.map(convertPort),
+		settings: entry.settings.map(convertSettingField),
 		available: entry.available,
-		unavailableReason: entry.unavailableReason
+		unavailableReason: entry.unavailableReason,
+		version: entry.version,
+		tags: entry.tags
 	};
+}
+
+function convertPort(port: ApiPort): Port {
+	return {
+		name: port.name,
+		label: port.label,
+		carries: port.carries,
+		required: port.required,
+		multiple: port.multiple,
+		description: port.description
+	};
+}
+
+function convertSettingField(field: ApiCatalogEntry['settings'][number]): SettingField {
+	return {
+		name: field.name,
+		label: field.label,
+		kind: fromApiSettingKind(field.kind),
+		required: field.required,
+		help: field.help,
+		choices: field.choices,
+		defaultValue: fromApiValue(field.defaultValue),
+		sensitive: field.sensitive,
+		applyMode: fromApiApplyMode(field.applyMode)
+	};
+}
+
+/** Configuration defaults only ever declare text, a number, a bool, or a
+ *  list of strings (see `valle_core::components::validate_configuration_value`
+ *  on the signing side) — anything else, including absence, means "no
+ *  declared default," never a fabricated 0/false/[]. */
+function fromApiValue(value: ApiValue | undefined): SettingValue | null {
+	switch (value?.kind.case) {
+		case 'stringValue':
+			return value.kind.value;
+		case 'numberValue':
+			return value.kind.value;
+		case 'boolValue':
+			return value.kind.value;
+		case 'listValue':
+			return value.kind.value.values
+				.map((item) => (item.kind.case === 'stringValue' ? item.kind.value : null))
+				.filter((item): item is string => item !== null);
+		default:
+			return null;
+	}
+}
+
+function fromApiApplyMode(mode: ApiSettingApplyMode): SettingApplyMode {
+	switch (mode) {
+		case ApiSettingApplyMode.STARTUP:
+			return 'startup';
+		case ApiSettingApplyMode.DEPLOYMENT:
+			return 'deployment';
+		default:
+			return 'invocation';
+	}
 }
 
 function convertDocument(
@@ -460,8 +528,12 @@ function emptyPlan(diagnostics: Diagnostic[] = []): CompositionPlan {
 /** A dry run the client can do on its own: structural checks and the path
  *  shape. It never reports `deployable: true` — only the server can say
  *  that, and a builder that claims otherwise offline is lying. */
-function localPlan(composition: Composition, catalog: CatalogEntry[]): CompositionPlan {
-	const diagnostics = localDiagnostics(composition, catalog);
+function localPlan(
+	composition: Composition,
+	catalog: CatalogEntry[],
+	catalogReady: boolean
+): CompositionPlan {
+	const diagnostics = localDiagnostics(composition, catalog, catalogReady);
 	const outgoing = new Map<string, string[]>();
 	const incoming = new Map<string, string[]>();
 	for (const symbol of composition.symbols) {
