@@ -9,6 +9,7 @@ use crate::{
         Severity, Symbol as ProtoSymbol, anchor::Target,
     },
     services::compose::proto::Lowering,
+    vgate::ComponentMap,
 };
 
 pub fn document_key(space_id: &str, composition_id: &str) -> String {
@@ -25,12 +26,12 @@ pub fn now() -> prost_types::Timestamp {
     }
 }
 
-pub fn failed_plan(diagnostics: Vec<Diagnostic>) -> CompositionPlan {
+pub fn failed_plan(diagnostics: Vec<Diagnostic>, components: &ComponentMap) -> CompositionPlan {
     CompositionPlan {
         deployable: false,
         diagnostics,
         composition_digest: String::new(),
-        catalog_digest: catalog::digest(),
+        catalog_digest: catalog::digest_with_components(components),
         paths: vec![],
         units: vec![],
         summary: Some(PlanSummary::default()),
@@ -148,6 +149,7 @@ pub fn summarize(
     world: &WorldManifest,
     composition: &Composition,
     _lowering: &Lowering,
+    components: &ComponentMap,
 ) -> PlanSummary {
     let blueprint_count = derive_world_graph(manifest, world)
         .map(|graph| {
@@ -163,7 +165,7 @@ pub fn summarize(
         symbol_count: composition.symbols.len() as u32,
         blueprint_count,
         parallel_path_count: paths_of(composition).len() as u32,
-        unit_count: units_of(composition).len() as u32,
+        unit_count: units_of(composition, components).len() as u32,
     }
 }
 
@@ -239,15 +241,16 @@ fn walk<'a>(
 
 /// What would actually be started. Resident pieces are their own units
 /// because they outlive the work that flows through them.
-pub fn units_of(composition: &Composition) -> Vec<PlanUnit> {
+pub fn units_of(composition: &Composition, components: &ComponentMap) -> Vec<PlanUnit> {
     let mut pools: BTreeMap<&str, Vec<&ProtoSymbol>> = BTreeMap::new();
     let mut units = Vec::new();
 
     for symbol in &composition.symbols {
-        let Some(item) = catalog::find(&symbol.catalog_ref) else {
+        let Some(release) = catalog::find(&symbol.catalog_ref, components) else {
             continue;
         };
-        if item.resident {
+        let item = &release.descriptor.catalog;
+        if item.execution_mode == valle_core::components::ComponentExecutionMode::Resident {
             units.push(PlanUnit {
                 id: format!("unit_{}", symbol.id),
                 label: symbol.label.clone(),
@@ -256,7 +259,7 @@ pub fn units_of(composition: &Composition) -> Vec<PlanUnit> {
                 replicas: 1,
             });
         } else {
-            pools.entry(item.pool).or_default().push(symbol);
+            pools.entry(&item.default_pool).or_default().push(symbol);
         }
     }
 

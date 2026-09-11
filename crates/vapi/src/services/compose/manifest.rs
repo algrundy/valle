@@ -5,19 +5,28 @@ use crate::{
     proto::{Composition, CompositionPlan, Diagnostic, Severity},
     services::compose::{
         aux::{failed_plan, paths_of, summarize, units_of},
-        lower::lower,
+        lower::lower_with_components,
         validation::composition::validate_composition,
     },
+    vgate::ComponentMap,
 };
 
-pub fn resolve(composition: &Composition) -> CompositionPlan {
-    let mut diagnostics = validate_composition(composition);
+pub fn resolve_with_components(
+    composition: &Composition,
+    components: &ComponentMap,
+) -> CompositionPlan {
+    let mut diagnostics = validate_composition(composition, components);
 
-    let lowering = match lower(composition) {
+    let lowering = match lower_with_components(composition, components) {
         Ok(lowering) => lowering,
         Err(problem) => {
-            diagnostics.push(problem);
-            return failed_plan(diagnostics);
+            if !diagnostics
+                .iter()
+                .any(|existing| existing.code == problem.code && existing.anchor == problem.anchor)
+            {
+                diagnostics.push(problem);
+            }
+            return failed_plan(diagnostics, components);
         }
     };
 
@@ -34,7 +43,7 @@ pub fn resolve(composition: &Composition) -> CompositionPlan {
                 anchor: None,
                 remedy: format!("Internal detail: {error}"),
             });
-            return failed_plan(diagnostics);
+            return failed_plan(diagnostics, components);
         }
     };
 
@@ -50,10 +59,10 @@ pub fn resolve(composition: &Composition) -> CompositionPlan {
             anchor: None,
             remedy: "Internal detail: the lowered source declared no world.".into(),
         });
-        return failed_plan(diagnostics);
+        return failed_plan(diagnostics, components);
     };
 
-    let summary = summarize(&manifest, world, composition, &lowering);
+    let summary = summarize(&manifest, world, composition, &lowering, components);
     // Compile the actual runner plans too, not just the language manifest.
     // This planner is pure; these placeholders are never published or run.
     let planning = valled::proto::deploy::DeploymentConfig {
@@ -82,9 +91,14 @@ pub fn resolve(composition: &Composition) -> CompositionPlan {
         deployable,
         diagnostics,
         composition_digest: lowering.digest.clone(),
-        catalog_digest: catalog::digest(),
+        catalog_digest: catalog::digest_with_components(components),
         paths: paths_of(composition),
-        units: units_of(composition),
+        units: units_of(composition, components),
         summary: Some(summary),
     }
+}
+
+#[cfg(test)]
+pub fn resolve(composition: &Composition) -> CompositionPlan {
+    resolve_with_components(composition, &catalog::test_component_map())
 }

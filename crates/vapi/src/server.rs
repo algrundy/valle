@@ -36,7 +36,8 @@ impl ServerConfig {
 }
 
 pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> {
-    let mut composer = ComposerApi::new(state.clone());
+    let vgate = std::sync::Arc::new(crate::vgate::VgateClient::from_env()?);
+    let mut composer = ComposerApi::new(state.clone()).with_vgate(vgate);
     if let Ok(url) = std::env::var("VAPI_DATABASE_URL") {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(5)

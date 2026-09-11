@@ -92,6 +92,17 @@ fn descriptor() -> anyhow::Result<ComponentDescriptor> {
         required_capabilities: BTreeSet::new(),
         default_limits: None,
         wit_contract,
+        catalog: core::components::ComponentCatalog::minimal(
+            "catalog/csv-to-json",
+            "CSV to JSON",
+            "Converts CSV documents into JSON records.",
+            core::components::ComponentCatalogKind::Extractor,
+            core::components::ComponentExecutionMode::Job,
+            "extractor",
+            "documents",
+            &BTreeSet::from([ContractId::declared("document.csv")?]),
+            &BTreeSet::from([ContractId::declared("records.csv.json")?]),
+        ),
     })
 }
 
@@ -174,6 +185,9 @@ fn binding_kind_selects_the_runtime_lane() -> anyhow::Result<()> {
 
     let mut service_descriptor = descriptor()?;
     service_descriptor.emits.clear();
+    service_descriptor.catalog.outputs.clear();
+    service_descriptor.catalog.kind = core::components::ComponentCatalogKind::Service;
+    service_descriptor.catalog.execution_mode = core::components::ComponentExecutionMode::Resident;
     service_descriptor.validate()?;
     service.bindings[0].authorize_descriptor(&service_descriptor)?;
     Ok(())

@@ -32,16 +32,16 @@ use tokio::sync::RwLock;
 use tonic::{Request, Response, Status};
 
 use crate::services::compose::aux::{document_key, now, with_diagnostic};
-use crate::services::compose::manifest::resolve;
+use crate::services::compose::manifest::resolve_with_components;
 use crate::{
-    AppState,
-    catalog::{self, CatalogItem},
+    AppState, catalog,
     proto::{
         Catalog, CatalogEntry, CommitCompositionRequest, CommitIntent, CommitReceipt,
         CompositionDocument, CompositionPlan, GetCatalogRequest, LoadCompositionRequest,
         PlanCompositionRequest, SaveCompositionRequest, SaveCompositionResponse,
         composer_service_server::ComposerService,
     },
+    vgate::{ComponentMap, VgateClient},
 };
 
 /// Drafts remain in-memory. Deployment submissions and idempotency live in
@@ -57,6 +57,7 @@ pub struct ComposerApi {
     pub state: AppState,
     pub store: Arc<ComposerStore>,
     inbox: Option<Arc<dyn submissions::SubmissionInbox>>,
+    vgate: Option<Arc<VgateClient>>,
 }
 
 impl ComposerApi {
@@ -65,7 +66,30 @@ impl ComposerApi {
             state,
             store: Arc::new(ComposerStore::default()),
             inbox: None,
+            vgate: None,
         }
+    }
+
+    pub fn with_vgate(mut self, vgate: Arc<VgateClient>) -> Self {
+        self.vgate = Some(vgate);
+        self
+    }
+
+    async fn component_map(&self) -> Result<ComponentMap, Status> {
+        if let Some(vgate) = &self.vgate {
+            return vgate.get_component_map().await.map_err(|error| {
+                tracing::error!(error = ?error, "could not load VGate component map");
+                Status::unavailable("The component catalog is temporarily unavailable.")
+            });
+        }
+        #[cfg(test)]
+        {
+            return Ok(catalog::test_component_map());
+        }
+        #[cfg(not(test))]
+        Err(Status::failed_precondition(
+            "VGate is not configured for the component catalog.",
+        ))
     }
 
     pub fn with_inbox(mut self, inbox: Arc<dyn submissions::SubmissionInbox>) -> Self {
@@ -86,9 +110,10 @@ impl ComposerService for ComposerApi {
         &self,
         _request: Request<GetCatalogRequest>,
     ) -> Result<Response<Catalog>, Status> {
-        let entries: Vec<CatalogEntry> = catalog::ITEMS.iter().map(CatalogItem::to_proto).collect();
+        let components = self.component_map().await?;
+        let entries: Vec<CatalogEntry> = catalog::entries(&components);
         Ok(Response::new(Catalog {
-            catalog_digest: catalog::digest(),
+            catalog_digest: catalog::digest_with_components(&components),
             entries,
         }))
     }
@@ -164,7 +189,11 @@ impl ComposerService for ComposerApi {
             .into_inner()
             .composition
             .ok_or_else(|| Status::invalid_argument("a plan needs a composition"))?;
-        Ok(Response::new(resolve(&composition)))
+        let components = self.component_map().await?;
+        Ok(Response::new(resolve_with_components(
+            &composition,
+            &components,
+        )))
     }
 
     async fn commit_composition(
@@ -187,7 +216,8 @@ impl ComposerService for ComposerApi {
             ));
         }
 
-        let plan = resolve(&composition);
+        let components = self.component_map().await?;
+        let plan = resolve_with_components(&composition, &components);
 
         // The client commits the digest it previewed, or nothing. This is
         // what makes "Validate then Deploy" a guarantee rather than a habit.
@@ -214,7 +244,7 @@ impl ComposerService for ComposerApi {
             }));
         }
 
-        let lowered = lower::lower(&composition)
+        let lowered = lower::lower_with_components(&composition, &components)
             .map_err(|_| Status::internal("validated composition could not be lowered"))?;
         let source =
             valled::cli::submit::validate_source("Vux composition", lowered.source.as_bytes())

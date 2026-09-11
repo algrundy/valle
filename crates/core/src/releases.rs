@@ -6,7 +6,7 @@ use crate::{
 };
 
 pub const COMPONENT_DESCRIPTOR_PAYLOAD_KIND: &str = "component_descriptor";
-pub const COMPONENT_DESCRIPTOR_SCHEMA_VERSION: u32 = 2;
+pub const COMPONENT_DESCRIPTOR_SCHEMA_VERSION: u32 = 3;
 
 /// An immutable, signed Vact component release.
 ///
@@ -161,6 +161,17 @@ mod tests {
             required_capabilities: BTreeSet::new(),
             default_limits: None,
             wit_contract,
+            catalog: crate::components::ComponentCatalog::minimal(
+                "catalog/example",
+                "Example",
+                "Example component release.",
+                crate::components::ComponentCatalogKind::Extractor,
+                crate::components::ComponentExecutionMode::Job,
+                "extractor",
+                "documents",
+                &BTreeSet::from([ContractId::declared("valle.ecs.system-input.v1")?]),
+                &BTreeSet::from([ContractId::declared("valle.ecs.command-buffer.v1")?]),
+            ),
         };
 
         let release = ComponentRelease {

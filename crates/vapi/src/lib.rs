@@ -6,6 +6,7 @@ pub mod query_contract;
 pub mod server;
 pub mod services;
 pub mod state;
+pub mod vgate;
 pub mod worlds;
 
 pub mod proto {

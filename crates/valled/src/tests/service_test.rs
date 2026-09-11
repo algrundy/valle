@@ -1,8 +1,11 @@
 use std::collections::BTreeSet;
 use valle_core::{
-    components::{AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId},
+    components::{
+        AbiVersion, ComponentDescriptor, ComponentId, ComponentVersion, ContractId,
+        WIT_CONTRACT_MEDIA_TYPE,
+    },
     objects::{ContentDigest, ObjectRef, SignedObjectRef},
-    releases::ComponentRelease,
+    releases::{COMPONENT_DESCRIPTOR_SCHEMA_VERSION, ComponentRelease},
 };
 use valled::service::aux::validate_subject_segment;
 
@@ -28,7 +31,7 @@ fn release() -> ComponentRelease {
         version: "0.1.0".to_owned(),
         descriptor_ref: SignedObjectRef {
             payload_kind: "component_descriptor".into(),
-            schema_version: 1,
+            schema_version: COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
             object: object("descriptors/blake3/descriptor.json", "application/json"),
             signing_key_id: "development".into(),
             signature: vec![1],
@@ -37,11 +40,23 @@ fn release() -> ComponentRelease {
             component_id: ComponentId::declared("valle.csv-to-json").unwrap(),
             version: ComponentVersion::declared("0.1.0").unwrap(),
             abi: AbiVersion::declared("valle:vact-demo@0.1.0").unwrap(),
+            wit_contract: object("contracts/component.wit", WIT_CONTRACT_MEDIA_TYPE),
             artifact,
             accepts: BTreeSet::from([ContractId::declared("document.csv").unwrap()]),
             emits: BTreeSet::from([ContractId::declared("records.csv.json").unwrap()]),
             required_capabilities: BTreeSet::new(),
             default_limits: None,
+            catalog: valle_core::components::ComponentCatalog::minimal(
+                "catalog/csv-to-json",
+                "CSV to JSON",
+                "Converts CSV documents into JSON records.",
+                valle_core::components::ComponentCatalogKind::Extractor,
+                valle_core::components::ComponentExecutionMode::Job,
+                "extractor",
+                "documents",
+                &BTreeSet::from([ContractId::declared("document.csv").unwrap()]),
+                &BTreeSet::from([ContractId::declared("records.csv.json").unwrap()]),
+            ),
         },
     }
 }

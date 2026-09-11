@@ -288,6 +288,17 @@ fn descriptor(component_id: &str, version: &str) -> anyhow::Result<ComponentDesc
         emits: BTreeSet::from([ContractId::declared("financial-candidate")?]),
         required_capabilities: BTreeSet::new(),
         default_limits: None,
+        catalog: valle_core::components::ComponentCatalog::minimal(
+            "catalog/sec-filing-extractor",
+            "SEC filing extractor",
+            "Extracts structured records from SEC filings.",
+            valle_core::components::ComponentCatalogKind::Extractor,
+            valle_core::components::ComponentExecutionMode::Job,
+            "extractor",
+            "documents",
+            &BTreeSet::from([ContractId::declared("sec-filing")?]),
+            &BTreeSet::from([ContractId::declared("financial-candidate")?]),
+        ),
     })
 }
 

@@ -7,6 +7,7 @@ use crate::{
         aux::{comma, settings_block, slug, symbol_anchor},
         proto::Lowering,
     },
+    vgate::ComponentMap,
 };
 
 /// Turns a drawing into Valang.
@@ -15,7 +16,10 @@ use crate::{
 /// sides name the same blueprint, derived from the *producer* so two symbols
 /// emitting "records" never collide. That rule is the whole translation —
 /// everything else is naming and configuration.
-pub fn lower(composition: &Composition) -> Result<Lowering, Diagnostic> {
+pub fn lower_with_components(
+    composition: &Composition,
+    components: &ComponentMap,
+) -> Result<Lowering, Diagnostic> {
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     let mut used: BTreeSet<String> = BTreeSet::new();
     let mut symbols: Vec<_> = composition.symbols.iter().collect();
@@ -43,8 +47,11 @@ pub fn lower(composition: &Composition) -> Result<Lowering, Diagnostic> {
                 .symbols
                 .iter()
                 .find(|symbol| symbol.id == link.from_symbol_id)
-                .and_then(|symbol| catalog::find(&symbol.catalog_ref))
-                .and_then(|item| (item.produces.len() == 1).then(|| item.produces[0].name))
+                .and_then(|symbol| catalog::find(&symbol.catalog_ref, components))
+                .and_then(|release| {
+                    let outputs = &release.descriptor.catalog.outputs;
+                    (outputs.len() == 1).then(|| outputs[0].name.as_str())
+                })
                 .unwrap_or("out")
         } else {
             &link.from_port
@@ -62,34 +69,40 @@ pub fn lower(composition: &Composition) -> Result<Lowering, Diagnostic> {
 
     let mut source = String::new();
     for symbol in &symbols {
-        let item = catalog::find(&symbol.catalog_ref).ok_or_else(|| Diagnostic {
-            code: "unfilled_symbol".into(),
-            message: format!("“{}” has no source chosen.", symbol.label),
+        let release = catalog::find(&symbol.catalog_ref, components).ok_or_else(|| Diagnostic {
+            code: "catalog_item_unavailable".into(),
+            message: format!("“{}” is not currently available.", symbol.label),
             severity: Severity::Error as i32,
             anchor: Some(symbol_anchor(&symbol.id)),
-            remedy: "Pick what this symbol runs in the inspector.".into(),
+            remedy: "Publish and activate this component in VGate before deploying it.".into(),
         })?;
+        let item = &release.descriptor.catalog;
+        let component = catalog::component_reference(release);
         let name = &names[&symbol.id];
 
         source.push_str(&format!("system {name} {{\n"));
         source.push_str("    version: 1.0.0\n");
-        source.push_str(&format!("    uses: {}\n", item.component));
+        source.push_str(&format!("    uses: {component}\n"));
         source.push_str(&format!(
             "    lane: {}\n",
-            if item.resident { "service" } else { "system" }
+            if item.execution_mode == valle_core::components::ComponentExecutionMode::Resident {
+                "service"
+            } else {
+                "system"
+            }
         ));
         source.push_str(&format!("    role: {}\n", item.role));
 
         let mut read_list = reads.get(&symbol.id).cloned().unwrap_or_default();
         // A source is invoked explicitly; deployment itself does not enqueue
         // work. Its request object gives the scheduler a real input contract.
-        if item.consumes.is_empty() {
+        if item.inputs.is_empty() {
             read_list.insert(format!("{name}-request"));
         }
         let mut write_list = writes.get(&symbol.id).cloned().unwrap_or_default();
         // Unconnected outputs remain part of the component's contract.
-        for port in item.produces {
-            write_list.insert(format!("{name}-{}", slug(port.name, "port")));
+        for port in &item.outputs {
+            write_list.insert(format!("{name}-{}", slug(&port.name, "port")));
         }
 
         if !read_list.is_empty() {
@@ -102,7 +115,7 @@ pub fn lower(composition: &Composition) -> Result<Lowering, Diagnostic> {
         if !write_list.is_empty() {
             source.push_str(&format!("    writes: [{}]\n", comma(&write_list)));
         }
-        source.push_str(&format!("    run-on: {}\n", item.pool));
+        source.push_str(&format!("    run-on: {}\n", item.default_pool));
 
         let settings = settings_block(symbol);
         if !settings.is_empty() {
@@ -144,4 +157,9 @@ pub fn lower(composition: &Composition) -> Result<Lowering, Diagnostic> {
         digest,
         system_of: names,
     })
+}
+
+#[cfg(test)]
+pub fn lower(composition: &Composition) -> Result<Lowering, Diagnostic> {
+    lower_with_components(composition, &catalog::test_component_map())
 }

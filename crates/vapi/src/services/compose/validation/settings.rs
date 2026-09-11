@@ -1,6 +1,8 @@
 use anyhow::{Context, bail, ensure};
 
-use crate::{catalog, proto::SettingKind};
+use valle_core::components::ConfigurationKind;
+
+use crate::catalog;
 
 pub fn validate_setting_value(
     field: &catalog::SettingField,
@@ -23,7 +25,7 @@ pub fn validate_setting_value(
         .with_context(|| format!("setting `{}` has no protobuf value kind", field.name))?;
 
     match (field.kind, kind) {
-        (SettingKind::Text, Kind::StringValue(text)) => {
+        (ConfigurationKind::Text, Kind::StringValue(text)) => {
             ensure!(
                 !field.required || !text.trim().is_empty(),
                 "required text setting `{}` is blank",
@@ -31,7 +33,7 @@ pub fn validate_setting_value(
             );
         }
 
-        (SettingKind::Choice, Kind::StringValue(choice)) => {
+        (ConfigurationKind::Choice, Kind::StringValue(choice)) => {
             let choice = choice.trim();
 
             ensure!(
@@ -42,14 +44,14 @@ pub fn validate_setting_value(
 
             if !choice.is_empty() && !field.choices.is_empty() {
                 ensure!(
-                    field.choices.contains(&choice),
+                    field.choices.iter().any(|candidate| candidate == choice),
                     "setting `{}` contains unsupported choice `{choice}`",
                     field.name
                 );
             }
         }
 
-        (SettingKind::Number, Kind::NumberValue(number)) => {
+        (ConfigurationKind::Number, Kind::NumberValue(number)) => {
             ensure!(
                 number.is_finite(),
                 "setting `{}` must contain a finite number",
@@ -57,11 +59,11 @@ pub fn validate_setting_value(
             );
         }
 
-        (SettingKind::Toggle, Kind::BoolValue(_)) => {
+        (ConfigurationKind::Toggle, Kind::BoolValue(_)) => {
             // Both true and false are meaningful values.
         }
 
-        (SettingKind::TextList, Kind::ListValue(list)) => {
+        (ConfigurationKind::TextList, Kind::ListValue(list)) => {
             ensure!(
                 !field.required || !list.values.is_empty(),
                 "required list setting `{}` is empty",
@@ -94,13 +96,6 @@ pub fn validate_setting_value(
             }
         }
 
-        (SettingKind::Unspecified, _) => {
-            bail!(
-                "catalog setting `{}` has no declared setting kind",
-                field.name
-            );
-        }
-
         (_, Kind::NullValue(_)) => {
             bail!("setting `{}` is null", field.name);
         }
@@ -120,13 +115,17 @@ mod tests {
     use super::validate_setting_value;
     use crate::catalog::{self, SettingField};
 
-    fn field(catalog_ref: &str, name: &str) -> &'static SettingField {
-        catalog::find(catalog_ref)
+    fn field(catalog_ref: &str, name: &str) -> SettingField {
+        let components = catalog::test_component_map();
+        catalog::find(catalog_ref, &components)
             .expect("catalog entry exists")
-            .settings
+            .descriptor
+            .catalog
+            .configuration
             .iter()
             .find(|field| field.name == name)
             .expect("setting exists")
+            .clone()
     }
 
     fn value(kind: Kind) -> Value {
@@ -143,11 +142,11 @@ mod tests {
         }))
     }
 
-    fn concept() -> &'static SettingField {
+    fn concept() -> SettingField {
         field("catalog/fact-compiler", "concept")
     }
 
-    fn forms() -> &'static SettingField {
+    fn forms() -> SettingField {
         field("catalog/sec-edgar-target", "forms")
     }
 
@@ -156,7 +155,7 @@ mod tests {
         let value = Value { kind: None };
 
         let error =
-            validate_setting_value(concept(), Some(&value)).expect_err("missing kind must fail");
+            validate_setting_value(&concept(), Some(&value)).expect_err("missing kind must fail");
 
         assert!(
             error.to_string().contains("no protobuf value kind"),
@@ -168,7 +167,7 @@ mod tests {
     fn protobuf_null_is_invalid() {
         let value = value(Kind::NullValue(0));
 
-        let error = validate_setting_value(concept(), Some(&value)).expect_err("null must fail");
+        let error = validate_setting_value(&concept(), Some(&value)).expect_err("null must fail");
 
         assert!(error.to_string().contains("null"), "{error:#}");
     }
@@ -177,53 +176,53 @@ mod tests {
     fn empty_required_string_is_invalid() {
         let value = text("");
 
-        assert!(validate_setting_value(concept(), Some(&value)).is_err());
+        assert!(validate_setting_value(&concept(), Some(&value)).is_err());
     }
 
     #[test]
     fn whitespace_required_string_is_invalid() {
         let value = text("   \n\t");
 
-        assert!(validate_setting_value(concept(), Some(&value)).is_err());
+        assert!(validate_setting_value(&concept(), Some(&value)).is_err());
     }
 
     #[test]
     fn useful_string_is_valid() {
         let value = text("RevenueFromContractWithCustomer");
 
-        validate_setting_value(concept(), Some(&value)).expect("useful text should pass");
+        validate_setting_value(&concept(), Some(&value)).expect("useful text should pass");
     }
 
     #[test]
     fn empty_required_list_is_invalid() {
         let value = text_list(&[]);
 
-        assert!(validate_setting_value(forms(), Some(&value)).is_err());
+        assert!(validate_setting_value(&forms(), Some(&value)).is_err());
     }
 
     #[test]
     fn list_of_blank_strings_is_invalid() {
         let value = text_list(&["", "   "]);
 
-        assert!(validate_setting_value(forms(), Some(&value)).is_err());
+        assert!(validate_setting_value(&forms(), Some(&value)).is_err());
     }
 
     #[test]
     fn list_containing_ten_k_is_valid() {
         let value = text_list(&["10-K"]);
 
-        validate_setting_value(forms(), Some(&value)).expect("forms containing 10-K should pass");
+        validate_setting_value(&forms(), Some(&value)).expect("forms containing 10-K should pass");
     }
 
     #[test]
     fn missing_required_setting_is_invalid() {
-        assert!(validate_setting_value(forms(), None).is_err());
+        assert!(validate_setting_value(&forms(), None).is_err());
     }
 
     #[test]
     fn wrong_protobuf_type_is_invalid() {
         let value = value(Kind::NumberValue(10.0));
 
-        assert!(validate_setting_value(forms(), Some(&value)).is_err());
+        assert!(validate_setting_value(&forms(), Some(&value)).is_err());
     }
 }

@@ -172,6 +172,17 @@ mod tests {
                 required_capabilities: capabilities,
                 default_limits: None,
                 wit_contract,
+                catalog: valle_core::components::ComponentCatalog::minimal(
+                    "catalog/csv-to-json",
+                    "CSV to JSON",
+                    "Converts CSV documents into JSON records.",
+                    valle_core::components::ComponentCatalogKind::Extractor,
+                    valle_core::components::ComponentExecutionMode::Job,
+                    "extractor",
+                    "documents",
+                    &BTreeSet::from([ContractId::declared("document.csv")?]),
+                    &BTreeSet::from([ContractId::declared("records.csv.json")?]),
+                ),
             },
         })
     }

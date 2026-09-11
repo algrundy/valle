@@ -12,9 +12,13 @@ use crate::{
             settings::validate_setting_value,
         },
     },
+    vgate::ComponentMap,
 };
 
-pub fn validate_composition(composition: &Composition) -> Vec<Diagnostic> {
+pub fn validate_composition(
+    composition: &Composition,
+    components: &ComponentMap,
+) -> Vec<Diagnostic> {
     use crate::proto::SymbolKind;
 
     let mut diagnostics = Vec::new();
@@ -104,7 +108,7 @@ pub fn validate_composition(composition: &Composition) -> Vec<Diagnostic> {
             Ok(kind) => Some(kind),
         };
 
-        let Some(item) = catalog::find(&symbol.catalog_ref) else {
+        if symbol.catalog_ref.trim().is_empty() {
             diagnostics.push(error_diagnostic(
                 "unfilled_symbol",
                 format!("“{}” has no source chosen.", symbol.label),
@@ -112,27 +116,31 @@ pub fn validate_composition(composition: &Composition) -> Vec<Diagnostic> {
                 Some(symbol_anchor(&symbol.id)),
             ));
             continue;
+        }
+
+        let Some(release) = catalog::find(&symbol.catalog_ref, components) else {
+            diagnostics.push(error_diagnostic(
+                "catalog_item_unavailable",
+                format!("“{}” is not currently available.", symbol.label),
+                "Publish and activate this component in VGate before deploying it.",
+                Some(symbol_anchor(&symbol.id)),
+            ));
+            continue;
         };
+        let item = &release.descriptor.catalog;
 
         if let Some(declared_kind) = declared_kind
-            && declared_kind != item.kind
+            && declared_kind != catalog::declared_symbol_kind(release)
         {
             diagnostics.push(error_diagnostic(
                 "symbol_kind_mismatch",
                 format!(
                     "“{}” is marked as {:?}, but its catalog entry is {:?}.",
-                    symbol.label, declared_kind, item.kind
+                    symbol.label,
+                    declared_kind,
+                    catalog::declared_symbol_kind(release)
                 ),
                 "Remove the symbol and add it again from the catalog.",
-                Some(symbol_anchor(&symbol.id)),
-            ));
-        }
-
-        if !item.available {
-            diagnostics.push(error_diagnostic(
-                "catalog_item_unavailable",
-                format!("“{}” is not currently available.", symbol.label),
-                item.unavailable_reason,
                 Some(symbol_anchor(&symbol.id)),
             ));
         }
@@ -141,9 +149,9 @@ pub fn validate_composition(composition: &Composition) -> Vec<Diagnostic> {
         if let Some(settings) = &symbol.settings {
             for supplied_name in settings.fields.keys() {
                 if !item
-                    .settings
+                    .configuration
                     .iter()
-                    .any(|field| field.name == supplied_name)
+                    .any(|field| &field.name == supplied_name)
                 {
                     diagnostics.push(error_diagnostic(
                         "unknown_setting",
@@ -159,11 +167,11 @@ pub fn validate_composition(composition: &Composition) -> Vec<Diagnostic> {
         }
 
         // Validate required settings and every optional setting supplied.
-        for field in item.settings {
+        for field in &item.configuration {
             let value = symbol
                 .settings
                 .as_ref()
-                .and_then(|settings| settings.fields.get(field.name));
+                .and_then(|settings| settings.fields.get(&field.name));
 
             if let Err(error) = validate_setting_value(field, value) {
                 let missing_or_blank = value.map(is_blank).unwrap_or(true);
@@ -188,11 +196,11 @@ pub fn validate_composition(composition: &Composition) -> Vec<Diagnostic> {
                         )
                     },
                     if missing_or_blank {
-                        field.help.to_owned()
+                        field.description.to_owned()
                     } else {
-                        format!("{} ({error})", field.help)
+                        format!("{} ({error})", field.description)
                     },
-                    Some(setting_anchor(symbol, field.name)),
+                    Some(setting_anchor(symbol, &field.name)),
                 ));
             }
         }
@@ -253,14 +261,16 @@ pub fn validate_composition(composition: &Composition) -> Vec<Diagnostic> {
             continue;
         }
 
-        let Some(source_item) = catalog::find(&source.catalog_ref) else {
+        let Some(source_release) = catalog::find(&source.catalog_ref, components) else {
             continue;
         };
-        let Some(destination_item) = catalog::find(&destination.catalog_ref) else {
+        let Some(destination_release) = catalog::find(&destination.catalog_ref, components) else {
             continue;
         };
+        let source_item = &source_release.descriptor.catalog;
+        let destination_item = &destination_release.descriptor.catalog;
 
-        let source_port = match resolve_port(source_item.produces, &link.from_port, "source") {
+        let source_port = match resolve_port(&source_item.outputs, &link.from_port, "source") {
             Ok(port) => port,
             Err(error) => {
                 diagnostics.push(error_diagnostic(
@@ -274,7 +284,7 @@ pub fn validate_composition(composition: &Composition) -> Vec<Diagnostic> {
         };
 
         let destination_port =
-            match resolve_port(destination_item.consumes, &link.to_port, "destination") {
+            match resolve_port(&destination_item.inputs, &link.to_port, "destination") {
                 Ok(port) => port,
                 Err(error) => {
                     diagnostics.push(error_diagnostic(
@@ -287,11 +297,28 @@ pub fn validate_composition(composition: &Composition) -> Vec<Diagnostic> {
                 }
             };
 
+        if source_port.contract != destination_port.contract {
+            diagnostics.push(error_diagnostic(
+                "incompatible_connection",
+                format!(
+                    "{} cannot feed {}.",
+                    source_port.label, destination_port.label
+                ),
+                format!(
+                    "Connect an output carrying `{}` to this `{}` input.",
+                    destination_port.contract.as_str(),
+                    destination_port.label
+                ),
+                Some(link_anchor(&link.id)),
+            ));
+            continue;
+        }
+
         let connection = (
             source.id.clone(),
-            source_port.name.into(),
+            source_port.name.clone(),
             destination.id.clone(),
-            destination_port.name.into(),
+            destination_port.name.clone(),
         );
 
         if !connections.insert(connection) {
@@ -307,7 +334,7 @@ pub fn validate_composition(composition: &Composition) -> Vec<Diagnostic> {
             continue;
         }
 
-        fed_inputs.insert((destination.id.clone(), destination_port.name.into()));
+        fed_inputs.insert((destination.id.clone(), destination_port.name.clone()));
     }
 
     // ---------------------------------------------------------------
@@ -315,11 +342,12 @@ pub fn validate_composition(composition: &Composition) -> Vec<Diagnostic> {
     // ---------------------------------------------------------------
 
     for symbol in composition.symbols.iter() {
-        let Some(item) = catalog::find(&symbol.catalog_ref) else {
+        let Some(release) = catalog::find(&symbol.catalog_ref, components) else {
             continue;
         };
+        let item = &release.descriptor.catalog;
 
-        for port in item.consumes.iter().filter(|port| port.required) {
+        for port in item.inputs.iter().filter(|port| port.required) {
             let fed = fed_inputs.contains(&(symbol.id.clone(), port.name.to_owned()));
 
             if !fed {
@@ -330,7 +358,10 @@ pub fn validate_composition(composition: &Composition) -> Vec<Diagnostic> {
                         symbol.label,
                         port.label.to_ascii_lowercase()
                     ),
-                    format!("Connect something that produces {}.", port.carries),
+                    format!(
+                        "Connect something that produces `{}`.",
+                        port.contract.as_str()
+                    ),
                     Some(symbol_anchor(&symbol.id)),
                 ));
             }

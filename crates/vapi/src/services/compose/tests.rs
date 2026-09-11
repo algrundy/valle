@@ -3,7 +3,11 @@ use std::collections::BTreeMap;
 use prost_types::{ListValue, Struct, Value, value::Kind};
 use tonic::Request;
 
-use super::{ComposerApi, lower::lower, manifest::resolve};
+use super::{
+    ComposerApi,
+    lower::{lower, lower_with_components},
+    manifest::{resolve, resolve_with_components},
+};
 use crate::{
     AppState,
     proto::{
@@ -102,6 +106,21 @@ fn a_complete_composition_is_deployable() {
 }
 
 #[test]
+fn missing_vgate_releases_make_an_otherwise_valid_plan_undeployable() {
+    let composition = complete_composition();
+    let plan = resolve_with_components(&composition, &Default::default());
+
+    assert!(!plan.deployable);
+    assert_eq!(
+        plan.diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "catalog_item_unavailable")
+            .count(),
+        composition.symbols.len()
+    );
+}
+
+#[test]
 fn missing_forms_prevents_deployment() {
     let mut composition = complete_composition();
     composition.symbols[0].settings = None;
@@ -134,6 +153,24 @@ fn lowering_the_same_composition_is_deterministic() {
 
     assert_eq!(first.source, second.source);
     assert_eq!(first.digest, second.digest);
+}
+
+#[test]
+fn lowering_uses_the_current_version_from_component_release() {
+    let composition = complete_composition();
+    let mut components = crate::catalog::test_component_map();
+    let release = components.get_mut("virgil:sec-edgar-target").unwrap();
+    release.version = "2.7.9".into();
+    release.descriptor.version =
+        valle_core::components::ComponentVersion::declared("2.7.9").unwrap();
+
+    let lowering = lower_with_components(&composition, &components).unwrap();
+
+    assert!(
+        lowering
+            .source
+            .contains("uses: virgil:sec-edgar-target@2.7.9")
+    );
 }
 
 #[test]
