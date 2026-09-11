@@ -145,7 +145,7 @@ mod tests {
     fn release(capabilities: BTreeSet<HostCapability>) -> anyhow::Result<ComponentRelease> {
         let wit_contract = ObjectRef::immutable(
             "primary",
-            "virgil-components",
+            "valle-components",
             "contracts/blake3/ab/abcdef1234567890.wit",
             ContentDigest::blake3("a".repeat(64))?,
             2048,
