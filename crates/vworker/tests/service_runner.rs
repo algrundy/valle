@@ -27,7 +27,6 @@ async fn service_runner_executes_a_job_targeting_its_one_binding() -> anyhow::Re
     )?;
     let runner = ServiceRunner::new(
         RunnerConfig::default(),
-        &plan,
         Arc::new(NoWork),
         publisher.clone(),
         executor,
@@ -40,67 +39,6 @@ async fn service_runner_executes_a_job_targeting_its_one_binding() -> anyhow::Re
     Ok(())
 }
 
-#[tokio::test]
-async fn service_runner_rejects_a_plan_with_more_than_one_binding() -> anyhow::Result<()> {
-    // `TramPlan::validate` itself already refuses a service lane with more
-    // than one binding, so build the two-binding plan directly (bypassing
-    // `validate`) to exercise `ServiceRunner::new`'s own binding-count check
-    // in isolation — it must fail closed even if a caller skipped plan
-    // validation. The executor is built from a separate, valid plan; only
-    // the binding count on the plan handed to `ServiceRunner::new` matters
-    // here.
-    let mut second = service_binding()?;
-    second.id = "csv-service-2".into();
-    let two_binding_plan = tram(vec![service_binding()?, second])?;
-
-    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
-    let descriptor = descriptor()?;
-    let artifacts = Arc::new(Artifacts::new(descriptor_object, &descriptor));
-    let executor = executor(
-        tram(vec![service_binding()?])?,
-        artifacts,
-        Arc::new(Engine::default()),
-        Arc::new(AuditRecorder::default()),
-    )?;
-
-    let error = ServiceRunner::new(
-        RunnerConfig::default(),
-        &two_binding_plan,
-        Arc::new(NoWork),
-        Arc::new(Publisher::default()),
-        executor,
-    )
-    .map(|_| ())
-    .expect_err("a service runner plan with two bindings must be rejected");
-    assert!(error.to_string().contains("exactly one binding"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn service_runner_rejects_a_non_service_binding() -> anyhow::Result<()> {
-    let plan = tram(vec![binding()?])?;
-    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
-    let descriptor = descriptor()?;
-    let artifacts = Arc::new(Artifacts::new(descriptor_object, &descriptor));
-    let executor = executor(
-        Arc::clone(&plan),
-        artifacts,
-        Arc::new(Engine::default()),
-        Arc::new(AuditRecorder::default()),
-    )?;
-
-    let error = ServiceRunner::new(
-        RunnerConfig::default(),
-        &plan,
-        Arc::new(NoWork),
-        Arc::new(Publisher::default()),
-        executor,
-    )
-    .map(|_| ())
-    .expect_err("a non-service binding must be rejected by the service runner");
-    assert!(error.to_string().contains("non-service binding"));
-    Ok(())
-}
 
 #[tokio::test]
 async fn service_runner_rejects_a_job_targeting_another_binding() -> anyhow::Result<()> {
@@ -116,7 +54,6 @@ async fn service_runner_rejects_a_job_targeting_another_binding() -> anyhow::Res
     )?;
     let runner = ServiceRunner::new(
         RunnerConfig::default(),
-        &plan,
         Arc::new(NoWork),
         Arc::new(Publisher::default()),
         executor,

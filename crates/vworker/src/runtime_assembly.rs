@@ -59,7 +59,6 @@ pub async fn assemble_service(
     let assembly = assemble_common(bootstrap, source, RuntimeLane::Service).await?;
     let runner = ServiceRunner::new(
         assembly.config,
-        &assembly.plan,
         assembly.source,
         assembly.publisher,
         assembly.executor,

@@ -2,10 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use valle_core::{
-    components::ComponentType,
-    jobs::Job,
-    plans::SystemRunnerPlan,
-    transport::{ResultPublisher, WorkSource},
+    components::ComponentType, jobs::Job, plans::{RuntimeLane, SystemRunnerPlan, TramPlan}, transport::{ResultPublisher, WorkSource},
 };
 
 use crate::{
@@ -26,6 +23,7 @@ use crate::{
 /// once, handle repeated work) lands once the plan pins the service's
 /// release — see the module-level notes on `ComponentExecutor`.
 pub struct ServiceRunner {
+    tram: Arc<TramPlan>,
     config: RunnerConfig,
     source: Arc<dyn WorkSource>,
     publisher: Arc<dyn ResultPublisher>,
@@ -38,25 +36,31 @@ pub struct ServiceRunner {
 impl ServiceRunner {
     pub fn new(
         config: RunnerConfig,
-        plan: &SystemRunnerPlan,
         source: Arc<dyn WorkSource>,
         publisher: Arc<dyn ResultPublisher>,
         executor: Arc<ComponentExecutor>,
     ) -> anyhow::Result<Self> {
         config.validate()?;
+
+        let tram = Arc::clone(executor.plan());
         anyhow::ensure!(
-            plan.bindings.len() == 1,
-            "service runner requires exactly one binding"
+            tram.runtime_lane()? == RuntimeLane::Service,
+            "service runner received a non-service tram plan"
         );
-        let binding = plan
+
+        let binding = tram
             .bindings
             .first()
-            .ok_or_else(|| anyhow::anyhow!("service plan contains no binding"))?;
+            .ok_or_else(|| anyhow::anyhow!("service tram contains no binding"))?
+            .clone();
+
+        
         anyhow::ensure!(
             binding.component_type == ComponentType::Service,
             "service runner received a non-service binding"
         );
         Ok(Self {
+            tram,
             config,
             source,
             publisher,

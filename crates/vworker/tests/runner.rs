@@ -66,7 +66,6 @@ async fn runner_service_variant_dispatches_to_the_service_runner() -> anyhow::Re
     )?;
     let runner = ServiceRunner::new(
         RunnerConfig::default(),
-        &plan,
         Arc::new(NoWork),
         Arc::new(Publisher::default()),
         executor,
@@ -189,7 +188,6 @@ async fn service_runner_preserves_the_same_retry_behavior() -> anyhow::Result<()
             dead_letter_after_attempt: 3,
             ..RunnerConfig::default()
         },
-        &plan,
         Arc::clone(&work) as Arc<dyn valle_core::transport::WorkSource>,
         Arc::new(FailingPublisher),
         executor,
@@ -244,7 +242,6 @@ async fn both_lanes_fail_a_job_whose_descriptor_fails_signature_verification() -
     )?;
     let service_runner = ServiceRunner::new(
         RunnerConfig::default(),
-        &plan,
         Arc::new(NoWork),
         Arc::new(Publisher::default()),
         service_executor,
@@ -295,7 +292,6 @@ async fn both_lanes_enforce_the_same_capability_and_limit_authority() -> anyhow:
     )?;
     let service_runner = ServiceRunner::new(
         RunnerConfig::default(),
-        &plan,
         Arc::new(NoWork),
         Arc::new(Publisher::default()),
         service_executor,
