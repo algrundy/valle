@@ -16,10 +16,10 @@ For this current composer work, finish these in order:
 7. Run the whole workspace test suite and ensure this work didn’t change unrelated behavior.
 <!-- 1. Complete undeploy/reconcile beyond PostgreSQL. -->
 <!-- 1. Add the service lane to vworker. -->
-3. Stabilize the Vux composition contract.
-4. Have Vux resolve and lower a composition into canonical Valang.
+<!-- 3. Stabilize the Vux composition contract. -->
+<!-- 4. Have Vux resolve and lower a composition into canonical Valang.
 5. Persist that Valang as an immutable, versioned world.
-6. Send the compiled deployment plan to Valled.
+6. Send the compiled deployment plan to Valled. -->
 7. Have Valled deploy and reconcile its workers/services.
 8. Demonstrate one real ingestion flow:
    - SEC filing source

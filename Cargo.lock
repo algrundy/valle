@@ -4731,6 +4731,20 @@ dependencies = [
 [[package]]
 name = "vwriter"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "clap",
+ "core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid 1.23.4",
+]
 
 [[package]]
 name = "walkdir"
