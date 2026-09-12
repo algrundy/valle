@@ -2,7 +2,6 @@
 models/*
 !models/.gitkeep
 
-crates/gumbot/py/.venv/
 **node_modules
 **go.sum
 
