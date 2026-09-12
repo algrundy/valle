@@ -199,6 +199,7 @@ mod tests {
                 component_type: ComponentType::Worker,
                 component_id: ComponentId::declared("valle.csv-to-json")?,
                 version: Some(ComponentVersion::declared("0.1.0")?),
+                configuration: std::collections::BTreeMap::new(),
                 accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
                 emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
                 capabilities: BTreeSet::new(),

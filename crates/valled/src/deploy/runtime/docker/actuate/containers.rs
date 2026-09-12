@@ -7,7 +7,7 @@ use crate::{
 
 use super::DockerActuator;
 use crate::deploy::runtime::docker::{
-    env::{EnvironmentFile, WorkerEnvironment},
+    env::{EnvironmentFile, WorkerEnvironment, service_identity_mount},
     proto::{
         LABEL_DEPLOYMENT, LABEL_MANAGED_BY, LABEL_PLAN_DIGEST, LABEL_REPLICA, LABEL_RUNNER,
         LABEL_WORLD, MANAGED_BY,
@@ -76,8 +76,9 @@ impl DockerActuator {
     ) -> anyhow::Result<RunnerInstance> {
         let instance_name = container_name(deployment.deployment_id, &runner.plan.tram_id, replica);
         let environment =
-            WorkerEnvironment::new(&self.config, deployment, runner, &instance_name, replica);
+            WorkerEnvironment::new(&self.config, deployment, runner, &instance_name, replica)?;
         let environment_file = EnvironmentFile::write(&instance_name, &environment)?;
+        let service_identity_mount = service_identity_mount(&self.config, runner)?;
         let labels = [
             format!("{LABEL_MANAGED_BY}={MANAGED_BY}"),
             format!("{LABEL_DEPLOYMENT}={}", deployment.deployment_id),
@@ -98,6 +99,9 @@ impl DockerActuator {
             "--env-file".into(),
             environment_file.path.display().to_string(),
         ];
+        if let Some(mount) = service_identity_mount {
+            arguments.extend(["--mount".into(), mount]);
+        }
         for label in labels {
             arguments.extend(["--label".into(), label]);
         }

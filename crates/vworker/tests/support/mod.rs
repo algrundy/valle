@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
     sync::{
         Arc,
@@ -159,6 +159,7 @@ pub struct Compiled;
 pub struct Engine {
     pub compiled: AtomicU64,
     pub executed: AtomicU64,
+    pub configurations: Mutex<Vec<BTreeMap<String, String>>>,
 }
 
 #[async_trait]
@@ -177,12 +178,14 @@ impl VactRuntime for Engine {
         &self,
         _component: Arc<CompiledVactComponent>,
         _binding_id: &str,
+        configuration: &BTreeMap<String, String>,
         _inputs: &[ComponentInput],
         _descriptor: &ComponentDescriptor,
         _limits: &InvocationLimits,
         _execution: &ExecutionContext,
     ) -> Result<Vec<ComponentOutput>, ComponentFailure> {
         self.executed.fetch_add(1, Ordering::Relaxed);
+        self.configurations.lock().await.push(configuration.clone());
         Ok(vec![ComponentOutput {
             contract: ContractId::declared("records.csv.json").expect("valid contract"),
             bytes: Bytes::from_static(br#"[{"cik":"123","name":"Acme"}]"#),
@@ -273,6 +276,7 @@ pub fn worker_binding(id: &str) -> anyhow::Result<ComponentBinding> {
         component_type: ComponentType::Worker,
         component_id: ComponentId::declared("valle.csv-to-json")?,
         version: Some(ComponentVersion::declared("0.1.0")?),
+        configuration: BTreeMap::new(),
         accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
         emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
         capabilities: BTreeSet::new(),
@@ -291,6 +295,7 @@ pub fn service_binding() -> anyhow::Result<ComponentBinding> {
         component_type: ComponentType::Service,
         component_id: ComponentId::declared("valle.csv-to-json")?,
         version: Some(ComponentVersion::declared("0.1.0")?),
+        configuration: BTreeMap::new(),
         accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
         emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
         capabilities: BTreeSet::new(),

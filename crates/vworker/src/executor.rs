@@ -168,6 +168,7 @@ impl ComponentExecutor {
             .execute(
                 compiled,
                 &job.binding_id,
+                &binding.configuration,
                 &inputs,
                 &authorized.descriptor,
                 &authorized.limits,

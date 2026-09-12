@@ -83,6 +83,7 @@ impl VactRuntime for WasmtimeVactEngine {
         &self,
         component: Arc<CompiledVactComponent>,
         binding_id: &str,
+        configuration: &BTreeMap<String, String>,
         inputs: &[ComponentInput],
         descriptor: &ComponentDescriptor,
         limits: &InvocationLimits,
@@ -118,7 +119,13 @@ impl VactRuntime for WasmtimeVactEngine {
         let invocation = abi_guest::Invocation {
             binding_id: binding_id.to_owned(),
             inputs: invocation_inputs,
-            configuration: Vec::new(),
+            configuration: configuration
+                .iter()
+                .map(|(key, value)| abi_guest::ConfigEntry {
+                    key: key.clone(),
+                    value: value.clone(),
+                })
+                .collect(),
         };
         let mut store = Store::new(&self.engine, host);
         store.limiter(|state| &mut state.store_limits);

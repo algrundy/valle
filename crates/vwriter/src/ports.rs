@@ -317,7 +317,8 @@ pub trait WriterStateStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<BatchReservation, WriterError>;
 
-    /// Atomically claims the next due write using PostgreSQL SKIP LOCKED or an
+    /// Atomically claims the next due write using PostgreSQL 
+    ///  or an
     /// equivalent implementation. Replicas must never depend on local queues.
     async fn claim_batch(
         &self,

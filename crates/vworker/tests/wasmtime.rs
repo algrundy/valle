@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use valle_core::{
     artifacts::VerifiedArtifact,
@@ -78,6 +82,7 @@ async fn executes_the_real_csv_component_through_the_vact_host() -> anyhow::Resu
         .execute(
             Arc::clone(&compiled),
             "csv-to-json",
+            &BTreeMap::from([("output-format".into(), "json".into())]),
             &[ComponentInput {
                 contract: ContractId::declared("document.csv")?,
                 artifact: input_artifact,

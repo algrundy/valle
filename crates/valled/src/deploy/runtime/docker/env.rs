@@ -16,7 +16,7 @@ impl WorkerEnvironment {
         runner: &DeployedRunner,
         instance_name: &str,
         replica: u32,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
         let mut values = BTreeMap::from([
             (
                 "VWORKER_PLAN_STORE".into(),
@@ -70,27 +70,103 @@ impl WorkerEnvironment {
             ("NATS_URL".into(), config.container_nats_url.clone()),
         ]);
 
-        insert_capability(
-            &mut values,
-            runner,
-            HostCapability::ReadClickhouse,
-            "VWORKER_CLICKHOUSE_URL",
-            config.clickhouse_url.as_deref(),
-        );
-        insert_capability(
-            &mut values,
-            runner,
-            HostCapability::ReadPostgres,
-            "VWORKER_POSTGRES_URL",
-            config.postgres_url.as_deref(),
-        );
-        Self(values)
+        if let Some(service) = &runner.service {
+            service.validate_for(
+                deployment.deployment_id,
+                &deployment.world_id,
+                &runner.plan.tram_id,
+            )?;
+            values.insert("VWORKER_RUNTIME_LANE".into(), "service".into());
+            values.insert("VWORKER_SERVICE_ID".into(), service.service_id.clone());
+            if !service.sealed_resources.is_empty() {
+                values.insert(
+                    "VWORKER_SEALED_RESOURCES_JSON".into(),
+                    serde_json::to_string(&service.sealed_resources)?,
+                );
+                values.insert(
+                    "VWORKER_SERVICE_IDENTITY_FILE".into(),
+                    config.container_service_identity_file.clone(),
+                );
+            }
+        } else {
+            // Resident database services receive sealed resource bundles;
+            // legacy host clients remain available only to pooled system
+            // runners during the migration.
+            insert_capability(
+                &mut values,
+                runner,
+                HostCapability::ReadClickhouse,
+                "VWORKER_CLICKHOUSE_URL",
+                config.clickhouse_url.as_deref(),
+            );
+            insert_capability(
+                &mut values,
+                runner,
+                HostCapability::ReadPostgres,
+                "VWORKER_POSTGRES_URL",
+                config.postgres_url.as_deref(),
+            );
+        }
+        Ok(Self(values))
     }
 
     #[cfg(test)]
     pub(crate) fn from_values(values: BTreeMap<String, String>) -> Self {
         Self(values)
     }
+
+    #[cfg(test)]
+    pub(crate) fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
+    }
+}
+
+pub(crate) fn service_identity_mount(
+    config: &DockerRuntimeConfig,
+    runner: &DeployedRunner,
+) -> anyhow::Result<Option<String>> {
+    let Some(service) = &runner.service else {
+        return Ok(None);
+    };
+    if service.sealed_resources.is_empty() {
+        return Ok(None);
+    }
+    let source = config.service_identity_file.as_ref().ok_or_else(|| {
+        anyhow::anyhow!(
+            "service `{}` has sealed resources but VALLED_SERVICE_IDENTITY_FILE is not configured",
+            service.service_id
+        )
+    })?;
+    anyhow::ensure!(
+        source.is_absolute() && source.is_file(),
+        "service identity file `{}` is not an existing absolute file",
+        source.display()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(source)?.permissions().mode();
+        anyhow::ensure!(
+            mode & 0o077 == 0,
+            "service identity file `{}` must not be accessible by group or other users",
+            source.display()
+        );
+    }
+    let source = source.to_string_lossy();
+    let target = &config.container_service_identity_file;
+    anyhow::ensure!(
+        target.starts_with('/')
+            && !source
+                .chars()
+                .any(|character| matches!(character, ',' | '\n' | '\r'))
+            && !target
+                .chars()
+                .any(|character| matches!(character, ',' | '\n' | '\r')),
+        "service identity mount contains an unsafe path"
+    );
+    Ok(Some(format!(
+        "type=bind,source={source},target={target},readonly"
+    )))
 }
 
 fn insert_capability(

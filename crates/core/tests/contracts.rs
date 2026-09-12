@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use core::{
     audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
@@ -31,6 +31,7 @@ fn binding(id: &str) -> anyhow::Result<ComponentBinding> {
         component_type: ComponentType::Worker,
         component_id: ComponentId::declared("valle.csv-to-json")?,
         version: Some(ComponentVersion::declared("0.1.0")?),
+        configuration: BTreeMap::new(),
         accepts: BTreeSet::from([ContractId::declared("document.csv")?]),
         emits: BTreeSet::from([ContractId::declared("records.csv.json")?]),
         capabilities: BTreeSet::new(),
@@ -159,6 +160,45 @@ fn object_reference_rejects_path_traversal() -> anyhow::Result<()> {
 #[test]
 fn csv_demo_plan_is_typed_and_validated() -> anyhow::Result<()> {
     csv_demo_plan()?.validate()
+}
+
+#[test]
+fn binding_configuration_is_bounded_and_rejects_unsafe_values() -> anyhow::Result<()> {
+    let mut plan = csv_demo_plan()?;
+    plan.bindings[0]
+        .configuration
+        .insert("delimiter".into(), "|".into());
+    plan.validate()?;
+
+    plan.bindings[0]
+        .configuration
+        .insert("unsafe".into(), "before\0after".into());
+    let error = plan
+        .validate()
+        .expect_err("configuration containing NUL must fail closed");
+    assert!(error.to_string().contains("NUL byte"));
+
+    plan.bindings[0]
+        .configuration
+        .insert("unsafe".into(), "x".repeat(64 * 1024 + 1));
+    let error = plan
+        .validate()
+        .expect_err("oversized configuration must fail closed");
+    assert!(error.to_string().contains("too large"));
+    Ok(())
+}
+
+#[test]
+fn plans_without_configuration_deserialize_as_an_empty_map() -> anyhow::Result<()> {
+    let mut document = serde_json::to_value(csv_demo_plan()?)?;
+    document["bindings"][0]
+        .as_object_mut()
+        .expect("binding is an object")
+        .remove("configuration");
+
+    let plan: TramPlan = serde_json::from_value(document)?;
+    assert!(plan.bindings[0].configuration.is_empty());
+    plan.validate()
 }
 
 #[test]

@@ -6,6 +6,7 @@ license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
 anyhow = "1"
+age = { version = "0.12", default-features = false }
 base64 = "0.22"
 blake3 = "1"
 async-nats = "0.50"
@@ -22,6 +23,7 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["serde", "v7"] }
+zeroize = "1"
 valle_core = { package = "core", path = "../core" }
 valang = { path = "../valang" }
 async-trait = "0.1.92"

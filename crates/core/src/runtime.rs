@@ -1,4 +1,4 @@
-use std::{any::Any, sync::Arc};
+use std::{any::Any, collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -56,6 +56,7 @@ pub trait VactRuntime: Send + Sync {
         &self,
         component: Arc<CompiledVactComponent>,
         binding_id: &str,
+        configuration: &BTreeMap<String, String>,
         inputs: &[ComponentInput],
         descriptor: &ComponentDescriptor,
         limits: &InvocationLimits,

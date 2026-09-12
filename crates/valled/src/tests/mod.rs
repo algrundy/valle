@@ -2,6 +2,7 @@
 //! current (schema v5) grammar and library APIs are wired in here.
 
 mod daemon_test;
+mod k3s_test;
 mod reconcile_test;
 mod runtime_events_test;
 mod staged_activation_test;

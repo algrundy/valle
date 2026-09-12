@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use crate::proto::aux::{boolean, optional, required};
 
@@ -19,6 +19,10 @@ pub struct DockerRuntimeConfig {
     pub descriptor_keys_json: String,
     pub clickhouse_url: Option<String>,
     pub postgres_url: Option<String>,
+    /// Host-side age identity mounted only into service containers that have
+    /// sealed resources. Never copied into an environment variable.
+    pub service_identity_file: Option<PathBuf>,
+    pub container_service_identity_file: String,
     pub health_timeout: Duration,
     pub health_poll: Duration,
     pub stream_max_age: Duration,
@@ -48,6 +52,12 @@ impl DockerRuntimeConfig {
             descriptor_keys_json: required("VWORKER_DESCRIPTOR_KEYS_JSON")?,
             clickhouse_url: std::env::var("VWORKER_CLICKHOUSE_URL").ok(),
             postgres_url: std::env::var("VWORKER_POSTGRES_URL").ok(),
+            service_identity_file: std::env::var_os("VALLED_SERVICE_IDENTITY_FILE")
+                .map(PathBuf::from),
+            container_service_identity_file: optional(
+                "VALLE_CONTAINER_SERVICE_IDENTITY_FILE",
+                "/run/secrets/valle/service-identity.age",
+            ),
             health_timeout: Duration::from_secs(
                 optional("VALLE_DOCKER_HEALTH_TIMEOUT_SECONDS", "90").parse()?,
             ),
@@ -77,6 +87,8 @@ impl DockerRuntimeConfig {
             descriptor_keys_json: String::new(),
             clickhouse_url: None,
             postgres_url: None,
+            service_identity_file: None,
+            container_service_identity_file: "/run/secrets/valle/service-identity.age".into(),
             health_timeout: Duration::from_secs(
                 optional("VALLE_DOCKER_HEALTH_TIMEOUT_SECONDS", "90")
                     .parse()

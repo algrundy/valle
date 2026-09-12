@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use uuid::Uuid;
 use valang::{BlueprintRef, ConfigValue, RuntimeLane, Scope, SystemManifest, WorldManifest};
@@ -16,7 +16,7 @@ use valle_core::{
 
 use crate::{
     deploy::names::{runner_consumer_name, runner_input_subject, runner_output_subject},
-    proto::deploy::DeployedRunner,
+    proto::{deploy::DeployedRunner, security::VworkerServiceConfig},
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -28,6 +28,16 @@ pub fn deployed_runner(
     maximum_replicas: u32,
 ) -> anyhow::Result<DeployedRunner> {
     plan.validate()?;
+    let service = match plan.runtime_lane()? {
+        valle_core::plans::RuntimeLane::System => None,
+        valle_core::plans::RuntimeLane::Service => Some(VworkerServiceConfig::empty(
+            plan.bindings
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("service runner has no binding"))?
+                .id
+                .clone(),
+        )),
+    };
     let bytes = serde_json::to_vec(&plan)?;
     let digest = ContentDigest::blake3(blake3::hash(&bytes).to_hex().to_string())?;
     let key = format!(
@@ -50,6 +60,7 @@ pub fn deployed_runner(
         desired_replicas: minimum_replicas,
         plan,
         object,
+        service,
     })
 }
 
@@ -68,7 +79,7 @@ pub fn runner(
     };
 
     let plan = TramPlan {
-        schema_version: 5,
+        schema_version: 6,
         // Compatibility names on the runner wire contract.
         system_id: world.id.clone(),
         tram_id: runner_id.clone(),
@@ -134,6 +145,7 @@ pub fn binding(system: &SystemManifest) -> anyhow::Result<ComponentBinding> {
             .as_deref()
             .map(ComponentVersion::declared)
             .transpose()?,
+        configuration: runtime_configuration(&system.with)?,
         // Legacy worker contracts mirror system read/write access. The exact
         // composition query is preserved separately in `systems`. Contract
         // and component-type ids are always the bare blueprint/fact name —
@@ -150,6 +162,27 @@ pub fn binding(system: &SystemManifest) -> anyhow::Result<ComponentBinding> {
             maximum_output_bytes: 16 * MIB,
         },
     })
+}
+
+/// Converts Valang's typed `with` map into the Vact component-v1 wire shape.
+/// Scalars remain ergonomic strings while lists and objects use compact JSON.
+/// The result is pinned into the runner plan, so a work envelope cannot
+/// mutate configuration at invocation time.
+pub fn runtime_configuration(
+    configuration: &BTreeMap<String, ConfigValue>,
+) -> anyhow::Result<BTreeMap<String, String>> {
+    configuration
+        .iter()
+        .map(|(key, value)| {
+            let value = match value {
+                ConfigValue::Text(value) => value.clone(),
+                ConfigValue::Int(value) => value.to_string(),
+                ConfigValue::Bool(value) => value.to_string(),
+                ConfigValue::List(_) | ConfigValue::Object(_) => serde_json::to_string(value)?,
+            };
+            Ok((key.clone(), value))
+        })
+        .collect()
 }
 
 pub fn system_execution_plan(system: &SystemManifest) -> anyhow::Result<SystemExecutionPlan> {

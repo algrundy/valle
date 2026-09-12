@@ -78,7 +78,7 @@ pub fn compile(
             })
             .collect::<Result<_, _>>()?;
         deployments.push(DeploymentPlan {
-            schema_version: 3,
+            schema_version: 4,
             deployment_id,
             // Compatibility field: in v3 this carries the world id.
             world_id: world.id.clone(),

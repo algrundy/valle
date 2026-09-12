@@ -93,6 +93,10 @@ system fact-store {
  lane: service
  reads: [facts]
  run-on: facts
+ with: {
+     connection-profile: facts-primary
+     batch-size: 5000
+ }
 }
 world demo {
  version: 1.0.0
@@ -109,12 +113,68 @@ world demo {
         .find(|runner| runner.plan.tram_id == "fact-store")
         .expect("service owns a runner named for its installation");
     assert_eq!(service.plan.runtime_lane()?, RuntimeLane::Service);
+    assert_eq!(
+        service
+            .service
+            .as_ref()
+            .map(|config| config.service_id.as_str()),
+        Some("fact-store")
+    );
     assert!(service.plan.systems.is_empty());
     assert_eq!(
         service.plan.bindings[0].component_type,
         valle_core::components::ComponentType::Service
     );
+    assert_eq!(
+        service.plan.bindings[0]
+            .configuration
+            .get("connection-profile")
+            .map(String::as_str),
+        Some("facts-primary")
+    );
+    assert_eq!(
+        service.plan.bindings[0]
+            .configuration
+            .get("batch-size")
+            .map(String::as_str),
+        Some("5000")
+    );
     assert!(service.plan.bindings[0].emits.is_empty());
+    Ok(())
+}
+
+#[test]
+fn typed_system_configuration_is_pinned_to_the_binding() -> anyhow::Result<()> {
+    let binding = only_binding(
+        r#"
+system extract {
+ version: 1.0.0
+ uses: valle:extractor@1.0.0
+ match: { all: [document] }
+ reads: [document]
+ writes: [records]
+ with: {
+     strict: true
+     delimiter: "|"
+     columns: [cik, name]
+     aliases: { company: name }
+ }
+}
+world demo { version: 1.0.0
+ systems: [extract@1.0.0] }
+"#,
+    )?;
+
+    assert_eq!(binding.configuration.get("strict").unwrap(), "true");
+    assert_eq!(binding.configuration.get("delimiter").unwrap(), "|");
+    assert_eq!(
+        binding.configuration.get("columns").unwrap(),
+        r#"["cik","name"]"#
+    );
+    assert_eq!(
+        binding.configuration.get("aliases").unwrap(),
+        r#"{"company":"name"}"#
+    );
     Ok(())
 }
 

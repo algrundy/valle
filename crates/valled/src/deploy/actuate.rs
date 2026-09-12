@@ -5,12 +5,13 @@ use object_store::{
 };
 use valang::ValangManifest;
 
-use crate::deploy::planner;
+use crate::deploy::{planner, security::ServiceSecurity};
 use crate::proto::deploy::{DeploymentConfig, DeploymentPlan};
 
 pub struct Deployer {
     config: DeploymentConfig,
     plans: Arc<dyn ObjectStore>,
+    service_security: Option<Arc<ServiceSecurity>>,
 }
 
 impl Deployer {
@@ -28,7 +29,19 @@ impl Deployer {
     }
 
     pub fn with_store(config: DeploymentConfig, plans: Arc<dyn ObjectStore>) -> Self {
-        Self { config, plans }
+        Self {
+            config,
+            plans,
+            service_security: None,
+        }
+    }
+
+    /// Installs the Valled-only resource sealing pipeline. If configured,
+    /// secret lookup or encryption failure aborts before any plan is
+    /// published or staged.
+    pub fn with_service_security(mut self, security: Arc<ServiceSecurity>) -> Self {
+        self.service_security = Some(security);
+        self
     }
 
     pub async fn deploy(
@@ -36,7 +49,10 @@ impl Deployer {
         manifest_digest: &str,
         manifest: &ValangManifest,
     ) -> anyhow::Result<Vec<DeploymentPlan>> {
-        let deployments = planner::compile(manifest_digest, manifest, &self.config)?;
+        let mut deployments = planner::compile(manifest_digest, manifest, &self.config)?;
+        if let Some(security) = &self.service_security {
+            security.configure(&mut deployments).await?;
+        }
 
         for deployment in &deployments {
             for runner in &deployment.runners {

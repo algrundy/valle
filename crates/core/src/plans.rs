@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -178,6 +178,13 @@ pub struct ComponentBinding {
     pub component_id: ComponentId,
     pub version: Option<ComponentVersion>,
 
+    /// Immutable, deployment-pinned configuration passed to every
+    /// invocation of this binding. Jobs cannot add to or override this map.
+    /// Values are strings because that is the Vact component-v1 wire shape;
+    /// structured Valang values are encoded as compact JSON by Valled.
+    #[serde(default)]
+    pub configuration: BTreeMap<String, String>,
+
     pub accepts: BTreeSet<ContractId>,
     pub emits: BTreeSet<ContractId>,
 
@@ -187,7 +194,37 @@ pub struct ComponentBinding {
 
 impl ComponentBinding {
     fn validate(&self) -> anyhow::Result<()> {
+        const MAXIMUM_CONFIGURATION_ENTRIES: usize = 128;
+        const MAXIMUM_CONFIGURATION_KEY_BYTES: usize = 128;
+        const MAXIMUM_CONFIGURATION_VALUE_BYTES: usize = 64 * 1024;
+        const MAXIMUM_CONFIGURATION_BYTES: usize = 256 * 1024;
+
         validate_token("component binding id", &self.id)?;
+        anyhow::ensure!(
+            self.configuration.len() <= MAXIMUM_CONFIGURATION_ENTRIES,
+            "component binding configuration has too many entries"
+        );
+        let mut configuration_bytes = 0usize;
+        for (key, value) in &self.configuration {
+            validate_token("component configuration key", key)?;
+            anyhow::ensure!(
+                key.len() <= MAXIMUM_CONFIGURATION_KEY_BYTES,
+                "component configuration key `{key}` is too long"
+            );
+            anyhow::ensure!(
+                value.len() <= MAXIMUM_CONFIGURATION_VALUE_BYTES,
+                "component configuration value for `{key}` is too large"
+            );
+            anyhow::ensure!(
+                !value.contains('\0'),
+                "component configuration value for `{key}` contains a NUL byte"
+            );
+            configuration_bytes = configuration_bytes.saturating_add(key.len() + value.len());
+        }
+        anyhow::ensure!(
+            configuration_bytes <= MAXIMUM_CONFIGURATION_BYTES,
+            "component binding configuration is too large"
+        );
         anyhow::ensure!(
             !self.accepts.is_empty(),
             "component binding accepts no contracts"

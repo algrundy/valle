@@ -3,6 +3,7 @@ use uuid::Uuid;
 use valle_core::{objects::ObjectRef, plans::SystemRunnerPlan};
 
 use crate::proto::aux::{boolean, optional, required};
+use crate::proto::security::VworkerServiceConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeploymentPlan {
@@ -21,6 +22,11 @@ pub struct DeployedRunner {
     pub minimum_replicas: u32,
     pub maximum_replicas: u32,
     pub desired_replicas: u32,
+    /// Present only for a resident service lane. Kept outside the immutable
+    /// component plan because it contains deployment-specific ciphertext and
+    /// can rotate independently from the signed component release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<VworkerServiceConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

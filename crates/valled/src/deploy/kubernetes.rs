@@ -17,12 +17,12 @@ pub struct KubernetesConfig {
 }
 
 /// Renders one Kubernetes deployment per independently scalable system runner.
-pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> Value {
+pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow::Result<Value> {
     let deployment_id = deployment.deployment_id.to_string();
     let items = deployment
         .runners
         .iter()
-        .map(|runner| {
+        .map(|runner| -> anyhow::Result<Value> {
             let name = resource_name(&format!(
                 "valle-{}-{}",
                 deployment.world_id, runner.plan.tram_id
@@ -64,29 +64,72 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> Value {
                     "descriptor-keys-json",
                 ),
             ];
-            if runner.plan.bindings.iter().any(|binding| {
-                binding
-                    .capabilities
-                    .contains(&valle_core::components::HostCapability::ReadClickhouse)
-            }) {
-                environment.push(secret_env(
-                    "VWORKER_CLICKHOUSE_URL",
-                    &config.runtime_secret,
-                    "clickhouse-url",
-                ));
+            let mut volume_mounts = vec![
+                json!({"name": "cache", "mountPath": "/var/cache/valle"}),
+                json!({"name": "runtime", "mountPath": "/var/run/valle"}),
+            ];
+            let mut volumes = vec![
+                json!({"name": "cache", "emptyDir": {"sizeLimit": "512Mi"}}),
+                json!({"name": "runtime", "emptyDir": {"sizeLimit": "1Mi"}}),
+            ];
+            if let Some(service) = &runner.service {
+                service.validate_for(
+                    deployment.deployment_id,
+                    &deployment.world_id,
+                    &runner.plan.tram_id,
+                )?;
+                environment.push(env("VWORKER_RUNTIME_LANE", "service"));
+                environment.push(env("VWORKER_SERVICE_ID", &service.service_id));
+                if !service.sealed_resources.is_empty() {
+                    environment.push(env(
+                        "VWORKER_SEALED_RESOURCES_JSON",
+                        &serde_json::to_string(&service.sealed_resources)?,
+                    ));
+                    environment.push(env(
+                        "VWORKER_SERVICE_IDENTITY_FILE",
+                        "/run/secrets/valle/service-identity.age",
+                    ));
+                    volume_mounts.push(json!({
+                        "name": "service-identity",
+                        "mountPath": "/run/secrets/valle",
+                        "readOnly": true
+                    }));
+                    volumes.push(json!({
+                        "name": "service-identity",
+                        "secret": {
+                            "secretName": config.runtime_secret,
+                            "items": [{
+                                "key": "service-identity",
+                                "path": "service-identity.age"
+                            }]
+                        }
+                    }));
+                }
+            } else {
+                if runner.plan.bindings.iter().any(|binding| {
+                    binding
+                        .capabilities
+                        .contains(&valle_core::components::HostCapability::ReadClickhouse)
+                }) {
+                    environment.push(secret_env(
+                        "VWORKER_CLICKHOUSE_URL",
+                        &config.runtime_secret,
+                        "clickhouse-url",
+                    ));
+                }
+                if runner.plan.bindings.iter().any(|binding| {
+                    binding
+                        .capabilities
+                        .contains(&valle_core::components::HostCapability::ReadPostgres)
+                }) {
+                    environment.push(secret_env(
+                        "VWORKER_POSTGRES_URL",
+                        &config.runtime_secret,
+                        "postgres-url",
+                    ));
+                }
             }
-            if runner.plan.bindings.iter().any(|binding| {
-                binding
-                    .capabilities
-                    .contains(&valle_core::components::HostCapability::ReadPostgres)
-            }) {
-                environment.push(secret_env(
-                    "VWORKER_POSTGRES_URL",
-                    &config.runtime_secret,
-                    "postgres-url",
-                ));
-            }
-            json!({
+            Ok(json!({
                 "apiVersion": "apps/v1",
                 "kind": "Deployment",
                 "metadata": {
@@ -121,10 +164,7 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> Value {
                                     "readOnlyRootFilesystem": true,
                                     "capabilities": {"drop": ["ALL"]}
                                 },
-                                "volumeMounts": [
-                                    {"name": "cache", "mountPath": "/var/cache/valle"},
-                                    {"name": "runtime", "mountPath": "/var/run/valle"}
-                                ],
+                                "volumeMounts": volume_mounts,
                                 "startupProbe": {
                                     "exec": {"command": ["vworker", "health"]},
                                     "failureThreshold": 30,
@@ -144,17 +184,14 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> Value {
                                     "limits": {"cpu": "1", "memory": "512Mi"}
                                 }
                             }],
-                            "volumes": [
-                                {"name": "cache", "emptyDir": {"sizeLimit": "512Mi"}},
-                                {"name": "runtime", "emptyDir": {"sizeLimit": "1Mi"}}
-                            ]
+                            "volumes": volumes
                         }
                     }
                 }
-            })
+            }))
         })
-        .collect::<Vec<_>>();
-    json!({"apiVersion":"v1","kind":"List","items":items})
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(json!({"apiVersion":"v1","kind":"List","items":items}))
 }
 
 fn env(name: &str, value: &str) -> Value {

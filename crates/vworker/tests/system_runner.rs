@@ -5,7 +5,10 @@
 
 mod support;
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use support::{
     Artifacts, AuditRecorder, BINDING_ID, Engine, NoWork, Publisher, binding, capability_ungranted,
@@ -62,6 +65,37 @@ async fn executes_one_job_and_publishes_typed_output() -> anyhow::Result<()> {
         audit
             .any(|kind| matches!(kind, AuditEventKind::ResultPublished { .. }))
             .await
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn passes_only_the_configuration_pinned_to_the_binding() -> anyhow::Result<()> {
+    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
+    let descriptor = descriptor()?;
+    let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &descriptor));
+    let engine = Arc::new(Engine::default());
+    let mut configured_binding = binding()?;
+    configured_binding.configuration = BTreeMap::from([
+        ("delimiter".into(), "|".into()),
+        ("strict".into(), "true".into()),
+    ]);
+    let runner = system_runner(
+        tram(vec![configured_binding])?,
+        artifacts,
+        Arc::clone(&engine),
+        Arc::new(Publisher::default()),
+        Arc::new(AuditRecorder::default()),
+    )?;
+
+    runner.process(&job(BINDING_ID, descriptor_object)?).await?;
+
+    assert_eq!(
+        engine.configurations.lock().await.as_slice(),
+        &[BTreeMap::from([
+            ("delimiter".into(), "|".into()),
+            ("strict".into(), "true".into()),
+        ])]
     );
     Ok(())
 }
