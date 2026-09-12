@@ -29,10 +29,12 @@ system extract-system {
  reads: [extract]
  writes: [candidate]
  run-on: extract
- with: {
-     minimum_replicas: 2
-     maximum_replicas: 4
+ runtime: {
      concurrency: 2
+     replicas: {
+         baseline: 3
+         elasticity: { down: 1, up: 1 }
+     }
  }
 }
 system compile-facts {
@@ -78,8 +80,9 @@ async fn deployer_publishes_one_plan_per_runner() -> anyhow::Result<()> {
         .iter()
         .find(|tram| tram.plan.tram_id == "extract")
         .unwrap();
-    assert_eq!(extract.minimum_replicas, 2);
-    assert_eq!(extract.maximum_replicas, 4);
+    assert_eq!(extract.replicas.baseline, 3);
+    assert_eq!(extract.replicas.minimum()?, 2);
+    assert_eq!(extract.replicas.maximum()?, 4);
     assert_eq!(extract.plan.worker.maximum_concurrency, 2);
     for runner in &deployment.runners {
         let bytes = store

@@ -30,6 +30,11 @@ pub struct ExpectedInstance {
     pub world_id: String,
     pub runner_id: String,
     pub replica: u32,
+    /// The live replica target this instance is expected against — read
+    /// fresh from PostgreSQL's `desired_replicas`, never from the immutable
+    /// deployment plan's original baseline. A repair must validate against
+    /// this, not against a stale "initial desired" value.
+    pub target_replicas: u32,
     pub plan_digest: Option<String>,
 }
 

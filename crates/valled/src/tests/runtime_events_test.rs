@@ -49,8 +49,8 @@ async fn fixture_deployment(pool: &sqlx::PgPool, world_id: &str, runners: &[(&st
     for (runner_id, desired_replicas) in runners {
         sqlx::query(
             "INSERT INTO deployment_workers \
-             (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, maximum_replicas, desired_replicas, plan_digest, status) \
-             VALUES ($1, $2, $3, 'runner', 0, 4, $4, $5, 'starting')",
+             (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, baseline_replicas, maximum_replicas, desired_replicas, plan_digest, status) \
+             VALUES ($1, $2, $3, 'runner', 0, $4, 4, $4, $5, 'starting')",
         )
         .bind(deployment_id)
         .bind(&digest)
@@ -555,8 +555,8 @@ async fn runner_with_zero_desired_replicas_is_trivially_healthy() {
     // satisfied rather than waiting on it forever.
     sqlx::query(
         "INSERT INTO deployment_workers \
-         (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, maximum_replicas, desired_replicas, plan_digest, status) \
-         SELECT deployment_id, manifest_digest, 'sibling', 'runner', 0, 4, 1, plan_digest, 'starting' \
+         (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, baseline_replicas, maximum_replicas, desired_replicas, plan_digest, status) \
+         SELECT deployment_id, manifest_digest, 'sibling', 'runner', 0, 1, 4, 1, plan_digest, 'starting' \
          FROM deployment_workers WHERE deployment_id = $1 AND worker_id = 'extract'",
     )
     .bind(deployment_id)

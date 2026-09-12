@@ -33,10 +33,12 @@ system extract-system {
     reads: [extract]
     writes: [candidate]
     run-on: extract
-    with: {
-        minimum_replicas: 2
-        maximum_replicas: 6
+    runtime: {
         concurrency: 2
+        replicas: {
+            baseline: 2
+            elasticity: { down: 0, up: 4 }
+        }
     }
 }
 world demo {

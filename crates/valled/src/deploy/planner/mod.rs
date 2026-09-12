@@ -2,9 +2,9 @@ mod aux;
 
 use uuid::Uuid;
 use valang::ValangManifest;
-use valle_core::plans::{RuntimeLane, TramPlan};
+use valle_core::plans::{ReplicaPolicy, RuntimeLane, TramPlan};
 
-use crate::deploy::planner::aux::{configured_number, deployed_runner, runner};
+use crate::deploy::planner::aux::{deployed_runner, runner};
 use crate::proto::deploy::{ContainerSpec, DeploymentConfig, DeploymentPlan};
 
 /// Lowers every authored world into independently scalable pooled-system and
@@ -24,7 +24,7 @@ pub fn compile(
 
     for world in &manifest.worlds {
         let deployment_id = Uuid::now_v7();
-        let mut runners = Vec::<(TramPlan, u32, u32)>::new();
+        let mut runners = Vec::<(TramPlan, ReplicaPolicy)>::new();
         for declared in &world.systems {
             let system = manifest
                 .systems
@@ -37,32 +37,26 @@ pub fn compile(
                 system.id
             );
             let candidate = runner(world, system, deployment_id)?;
-            let minimum_replicas = configured_number(system, "minimum_replicas", 1)?;
-            let maximum_replicas = configured_number(system, "maximum_replicas", minimum_replicas)?;
-            anyhow::ensure!(
-                maximum_replicas >= minimum_replicas,
-                "{} maximum replicas is below its minimum",
-                system.id
-            );
+            system.runtime.validate(system.runtime_lane)?;
+            let replicas = system.runtime.replicas.clone();
             if system.runtime_lane == RuntimeLane::System
-                && let Some((existing, existing_minimum, existing_maximum)) = runners
+                && let Some((existing, existing_replicas)) = runners
                     .iter_mut()
-                    .find(|(runner, _, _)| runner.tram_id == system.run_on)
+                    .find(|(runner, _)| runner.tram_id == system.run_on)
             {
                 anyhow::ensure!(
                     existing.transport == candidate.transport
                         && existing.security == candidate.security
                         && existing.audit == candidate.audit
                         && existing.worker == candidate.worker
-                        && *existing_minimum == minimum_replicas
-                        && *existing_maximum == maximum_replicas,
+                        && *existing_replicas == replicas,
                     "systems grouped into runner `{}` have incompatible runtime policy",
                     system.run_on
                 );
                 existing.bindings.extend(candidate.bindings);
                 existing.systems.extend(candidate.systems);
             } else {
-                runners.push((candidate, minimum_replicas, maximum_replicas));
+                runners.push((candidate, replicas));
             }
         }
         anyhow::ensure!(
@@ -73,12 +67,10 @@ pub fn compile(
 
         let runners = runners
             .into_iter()
-            .map(|(plan, minimum, maximum)| {
-                deployed_runner(plan, &config.plan_bucket, minimum, maximum)
-            })
+            .map(|(plan, replicas)| deployed_runner(plan, &config.plan_bucket, replicas))
             .collect::<Result<_, _>>()?;
         deployments.push(DeploymentPlan {
-            schema_version: 4,
+            schema_version: 5,
             deployment_id,
             // Compatibility field: in v3 this carries the world id.
             world_id: world.id.clone(),

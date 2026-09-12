@@ -45,7 +45,7 @@ impl RuntimeActuator for DockerActuator {
         for (runner_index, runner) in deployment.runners.iter().enumerate() {
             let mut instances = Vec::new();
             let mut failure = None;
-            for replica in 0..runner.desired_replicas {
+            for replica in 0..runner.replicas.baseline {
                 match self.start_replica(deployment, runner, replica).await {
                     Ok(instance) => instances.push(instance),
                     Err(error) => {
@@ -141,11 +141,27 @@ impl RuntimeActuator for DockerActuator {
                 )
             })?;
         anyhow::ensure!(
-            expected.replica < runner.desired_replicas,
-            "replica {} is outside runner `{}` desired range 0..{}",
+            expected.replica < expected.target_replicas,
+            "replica {} is outside runner `{}` live target range 0..{}",
             expected.replica,
             expected.runner_id,
-            runner.desired_replicas
+            expected.target_replicas
+        );
+        let maximum = runner.replicas.maximum()?;
+        let minimum = runner.replicas.minimum()?;
+        anyhow::ensure!(
+            expected.target_replicas <= maximum,
+            "target replicas {} for runner `{}` exceeds policy maximum {}",
+            expected.target_replicas,
+            expected.runner_id,
+            maximum
+        );
+        anyhow::ensure!(
+            expected.target_replicas >= minimum,
+            "target replicas {} for runner `{}` is below policy minimum {}",
+            expected.target_replicas,
+            expected.runner_id,
+            minimum
         );
         if let Some(digest) = &expected.plan_digest {
             anyhow::ensure!(
@@ -249,5 +265,34 @@ impl RuntimeActuator for DockerActuator {
 
     fn instance_name(&self, deployment_id: Uuid, runner_id: &str, replica: u32) -> String {
         container_name(deployment_id, runner_id, replica)
+    }
+
+    async fn list_replicas(&self, deployment_id: Uuid, runner_id: &str) -> anyhow::Result<Vec<u32>> {
+        self.replica_indices(deployment_id, runner_id).await
+    }
+
+    async fn signal_stop(
+        &self,
+        deployment_id: Uuid,
+        runner_id: &str,
+        replica: u32,
+    ) -> anyhow::Result<()> {
+        let name = self.instance_name(deployment_id, runner_id, replica);
+        self.signal_stop_named(&name).await
+    }
+
+    async fn remove_instance(
+        &self,
+        deployment_id: Uuid,
+        runner_id: &str,
+        replica: u32,
+        force: bool,
+    ) -> anyhow::Result<()> {
+        let name = self.instance_name(deployment_id, runner_id, replica);
+        self.remove_named(&name, force).await
+    }
+
+    fn shutdown_grace(&self) -> std::time::Duration {
+        self.config.shutdown_grace
     }
 }

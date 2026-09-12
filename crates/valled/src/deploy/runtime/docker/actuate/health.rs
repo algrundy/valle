@@ -24,6 +24,7 @@ impl DockerActuator {
                     world_id: deployment.world_id.clone(),
                     runner_id: runner.plan.tram_id.clone(),
                     replica: instance.replica,
+                    target_replicas: runner.replicas.baseline,
                     plan_digest: Some(runner.object.digest().hex().to_owned()),
                 };
                 match self.probe_expected_instance(&expected).await {

@@ -29,6 +29,7 @@ fn expected_instance() -> ExpectedInstance {
         world_id: "demo".into(),
         runner_id: "extract".into(),
         replica: 0,
+        target_replicas: 1,
         plan_digest: Some("abc123".into()),
     }
 }

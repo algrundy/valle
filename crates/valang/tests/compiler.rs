@@ -19,7 +19,7 @@ fn system_plane_example_compiles_deterministically() {
     let first = compile(SYSTEM_PLANE, options).unwrap();
     let second = compile(SYSTEM_PLANE, options).unwrap();
     assert_eq!(first, second);
-    assert_eq!(first.schema_version, 5);
+    assert_eq!(first.schema_version, 6);
     assert_eq!(first.author_plane, AuthorPlane::System);
     assert!(first.components.is_empty());
     assert_eq!(first.systems.len(), 4);
@@ -232,7 +232,7 @@ fn client_plane_example_compiles_deterministically() {
     let first = compile(CLIENT_PLANE, options).unwrap();
     let second = compile(CLIENT_PLANE, options).unwrap();
     assert_eq!(first, second);
-    assert_eq!(first.schema_version, 5);
+    assert_eq!(first.schema_version, 6);
     assert_eq!(first.author_plane, AuthorPlane::Client);
     assert_eq!(first.queries.len(), 1);
     assert_eq!(first.searches.len(), 1);

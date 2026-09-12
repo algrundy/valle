@@ -139,11 +139,16 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
                     "annotations": {
                         "valle.dev/manifest-digest": deployment.manifest_digest,
                         "valle.dev/plan-digest": runner.object.digest().hex(),
-                        "valle.dev/maximum-replicas": runner.maximum_replicas.to_string(),
+                        "valle.dev/baseline-replicas": runner.replicas.baseline.to_string(),
+                        "valle.dev/minimum-replicas": runner.replicas.minimum()?.to_string(),
+                        "valle.dev/maximum-replicas": runner.replicas.maximum()?.to_string(),
                     }
                 },
                 "spec": {
-                    "replicas": runner.desired_replicas,
+                    // A future Kubernetes actuator patches this from PostgreSQL's
+                    // live `desired_replicas`; the immutable plan only renders the
+                    // candidate's starting (baseline) capacity.
+                    "replicas": runner.replicas.baseline,
                     "selector": {"matchLabels": labels},
                     "template": {
                         "metadata": {"labels": labels},

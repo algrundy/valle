@@ -307,6 +307,129 @@ impl WorkerPlan {
     }
 }
 
+/// User-authored runtime policy for a system: worker concurrency plus the
+/// permitted replica range, kept separate from `WorkerPlan` (the wire value
+/// consumed by `TramPlan`/vact) because this is the authoring-time contract
+/// a planner validates and derives `WorkerPlan.maximum_concurrency` from,
+/// not something a worker invocation ever sees directly.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimePolicy {
+    pub concurrency: u32,
+    pub replicas: ReplicaPolicy,
+}
+
+impl Default for RuntimePolicy {
+    fn default() -> Self {
+        Self {
+            concurrency: 1,
+            replicas: ReplicaPolicy::default(),
+        }
+    }
+}
+
+impl RuntimePolicy {
+    pub fn validate(&self, lane: RuntimeLane) -> anyhow::Result<()> {
+        anyhow::ensure!(self.concurrency > 0, "runtime concurrency must be positive");
+        self.replicas.validate(lane)
+    }
+}
+
+/// A baseline replica count plus how far it may elastically move, and
+/// whether reaching zero is explicitly permitted. `baseline` is the normal
+/// expected capacity, the candidate deployment's starting capacity, the
+/// fallback when no workload history exists, and the center of the
+/// user-authorized scaling band — never a statistical mean.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaPolicy {
+    pub baseline: u32,
+    pub elasticity: ReplicaElasticity,
+    pub zero: ScaleToZeroPolicy,
+}
+
+impl Default for ReplicaPolicy {
+    fn default() -> Self {
+        Self {
+            baseline: 1,
+            elasticity: ReplicaElasticity::default(),
+            zero: ScaleToZeroPolicy::default(),
+        }
+    }
+}
+
+impl ReplicaPolicy {
+    /// `baseline - elasticity.down`, rejected (not clamped) if `down`
+    /// exceeds `baseline`.
+    pub fn minimum(&self) -> anyhow::Result<u32> {
+        self.baseline.checked_sub(self.elasticity.down).ok_or_else(|| {
+            anyhow::anyhow!(
+                "downward elasticity {} exceeds baseline {}",
+                self.elasticity.down,
+                self.baseline
+            )
+        })
+    }
+
+    /// `baseline + elasticity.up`, rejected (not clamped) on overflow.
+    pub fn maximum(&self) -> anyhow::Result<u32> {
+        self.baseline.checked_add(self.elasticity.up).ok_or_else(|| {
+            anyhow::anyhow!(
+                "baseline {} plus upward elasticity {} overflows",
+                self.baseline,
+                self.elasticity.up
+            )
+        })
+    }
+
+    /// Whether `desired` falls within the derived `[minimum, maximum]` band.
+    pub fn contains(&self, desired: u32) -> anyhow::Result<bool> {
+        Ok(desired >= self.minimum()? && desired <= self.maximum()?)
+    }
+
+    /// `lane` is accepted for future lane-specific rules; today every rule
+    /// here applies uniformly and a lane's distinct default (service lanes
+    /// defaulting to scale-to-zero disallowed) is applied at construction
+    /// time instead, not re-checked here.
+    pub fn validate(&self, _lane: RuntimeLane) -> anyhow::Result<()> {
+        anyhow::ensure!(self.baseline >= 1, "replica baseline must be at least one");
+        self.minimum()?;
+        self.maximum()?;
+
+        let reaches_zero = self.elasticity.down == self.baseline;
+        anyhow::ensure!(
+            self.zero.allowed == reaches_zero,
+            "zero.allowed must be {reaches_zero} because downward elasticity {} is{} equal to baseline {}",
+            self.elasticity.down,
+            if reaches_zero { "" } else { " not" },
+            self.baseline
+        );
+
+        if self.zero.allowed {
+            anyhow::ensure!(
+                matches!(self.zero.after_idle_ms, Some(ms) if ms > 0),
+                "zero.after-idle must be present and positive when zero is allowed"
+            );
+        } else {
+            anyhow::ensure!(
+                self.zero.after_idle_ms.is_none(),
+                "zero.after-idle must be absent when zero is not allowed"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaElasticity {
+    pub down: u32,
+    pub up: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScaleToZeroPolicy {
+    pub allowed: bool,
+    pub after_idle_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecurityPlan {
     pub scope: ScopePolicy,

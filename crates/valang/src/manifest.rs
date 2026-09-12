@@ -4,10 +4,12 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-pub use valle_core::plans::RuntimeLane;
+pub use valle_core::plans::{
+    ReplicaElasticity, ReplicaPolicy, RuntimeLane, RuntimePolicy, ScaleToZeroPolicy,
+};
 pub use valle_core::world::ComponentStorage;
 
-pub const MANIFEST_SCHEMA_VERSION: u32 = 5;
+pub const MANIFEST_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValangManifest {
@@ -123,8 +125,14 @@ pub struct SystemManifest {
     pub run_on: String,
     /// Mapping between component ports and world blueprints/facts.
     pub bind: BTreeMap<String, BlueprintRef>,
-    /// Ordinary component configuration.
+    /// Ordinary component configuration. Deployment/scaling policy does not
+    /// belong here — see `runtime`.
     pub with: BTreeMap<String, ConfigValue>,
+    /// Valled's deployment policy: worker concurrency and the permitted
+    /// replica range. Source keyword: `runtime`. Defaults to a fixed
+    /// one-replica runtime when omitted.
+    #[serde(default)]
+    pub runtime: RuntimePolicy,
     /// User-authored fact compilation rules. Interpreted by the
     /// platform-provided fact compiler, not by this compiler — accepted
     /// and preserved verbatim, not validated for meaning.
@@ -308,7 +316,7 @@ pub(crate) fn known_fields(kind: &str) -> BTreeSet<&'static str> {
         "component" => ["version", "schema", "storage"].into_iter().collect(),
         "system" => [
             "version", "uses", "lane", "role", "on", "match", "reads", "writes", "run-on", "bind",
-            "with", "rules",
+            "with", "rules", "runtime",
         ]
         .into_iter()
         .collect(),

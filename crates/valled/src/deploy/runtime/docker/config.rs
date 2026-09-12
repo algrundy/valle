@@ -26,6 +26,9 @@ pub struct DockerRuntimeConfig {
     pub health_timeout: Duration,
     pub health_poll: Duration,
     pub stream_max_age: Duration,
+    /// How long ordinary scale-down waits for a retiring replica to stop on
+    /// its own (SIGTERM, drain in-flight work) before forcing removal.
+    pub shutdown_grace: Duration,
 }
 
 impl DockerRuntimeConfig {
@@ -67,6 +70,9 @@ impl DockerRuntimeConfig {
             stream_max_age: Duration::from_secs(
                 optional("VALLE_STREAM_MAX_AGE_SECONDS", "86400").parse()?,
             ),
+            shutdown_grace: Duration::from_secs(
+                optional("VALLE_DOCKER_SHUTDOWN_GRACE_SECONDS", "30").parse()?,
+            ),
         })
     }
 
@@ -100,6 +106,11 @@ impl DockerRuntimeConfig {
                     .unwrap_or(1000),
             ),
             stream_max_age: Duration::from_secs(86400),
+            shutdown_grace: Duration::from_secs(
+                optional("VALLE_DOCKER_SHUTDOWN_GRACE_SECONDS", "30")
+                    .parse()
+                    .unwrap_or(30),
+            ),
         }
     }
 }

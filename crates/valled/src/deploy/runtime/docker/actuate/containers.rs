@@ -124,15 +124,85 @@ impl DockerActuator {
 
     pub(crate) async fn remove(&self, names: &[String]) -> anyhow::Result<()> {
         for name in names {
-            let output = self.docker(&["rm", "--force", name]).await?;
-            if !output.success && !output.stderr.contains("No such container") {
-                anyhow::bail!(
-                    "could not remove managed container `{name}`: {}",
-                    output.stderr
-                );
-            }
+            self.remove_named(name, true).await?;
         }
         Ok(())
+    }
+
+    /// Removes one named container. `force` skips waiting for the process
+    /// to have exited on its own; ordinary graceful scale-down only forces
+    /// removal once its shutdown deadline has expired.
+    pub(crate) async fn remove_named(&self, name: &str, force: bool) -> anyhow::Result<()> {
+        let output = if force {
+            self.docker(&["rm", "--force", name]).await?
+        } else {
+            self.docker(&["rm", name]).await?
+        };
+        if !output.success && !output.stderr.contains("No such container") {
+            anyhow::bail!(
+                "could not remove managed container `{name}`: {}",
+                output.stderr
+            );
+        }
+        Ok(())
+    }
+
+    /// Sends SIGTERM to one named container without removing it. Tolerates
+    /// the container already being gone or already stopped.
+    pub(crate) async fn signal_stop_named(&self, name: &str) -> anyhow::Result<()> {
+        let output = self
+            .docker(&["kill", "--signal", "SIGTERM", name])
+            .await?;
+        if !output.success
+            && !output.stderr.contains("No such container")
+            && !output.stderr.contains("is not running")
+        {
+            anyhow::bail!("could not signal container `{name}`: {}", output.stderr);
+        }
+        Ok(())
+    }
+
+    /// Replica indices of a runner's currently existing (running or not)
+    /// managed containers, read back from the label attached at start time
+    /// rather than parsed out of the container name.
+    pub(crate) async fn replica_indices(
+        &self,
+        deployment_id: Uuid,
+        runner_id: &str,
+    ) -> anyhow::Result<Vec<u32>> {
+        let managed = format!("label={LABEL_MANAGED_BY}={MANAGED_BY}");
+        let deployment = format!("label={LABEL_DEPLOYMENT}={deployment_id}");
+        let runner = format!("label={LABEL_RUNNER}={runner_id}");
+        let output = self
+            .docker(&[
+                "ps",
+                "--all",
+                "--format",
+                &format!("{{{{.Label \"{LABEL_REPLICA}\"}}}}"),
+                "--filter",
+                &managed,
+                "--filter",
+                &deployment,
+                "--filter",
+                &runner,
+            ])
+            .await?;
+        anyhow::ensure!(
+            output.success,
+            "could not inventory replicas of `{runner_id}`: {}",
+            output.stderr
+        );
+        output
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                line.parse::<u32>().map_err(|error| {
+                    anyhow::anyhow!("unreadable replica label `{line}` on `{runner_id}`: {error}")
+                })
+            })
+            .collect()
     }
 
     async fn selected_containers(

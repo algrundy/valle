@@ -54,8 +54,8 @@ async fn fixture_deployment(pool: &sqlx::PgPool, world_id: &str) -> Uuid {
     .unwrap();
     sqlx::query(
         "INSERT INTO deployment_workers \
-         (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, maximum_replicas, desired_replicas, plan_digest, status) \
-         VALUES ($1, $2, 'extract', 'runner', 0, 4, 1, $3, 'starting')",
+         (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, baseline_replicas, maximum_replicas, desired_replicas, plan_digest, status) \
+         VALUES ($1, $2, 'extract', 'runner', 0, 1, 4, 1, $3, 'starting')",
     )
     .bind(deployment_id)
     .bind(&digest)

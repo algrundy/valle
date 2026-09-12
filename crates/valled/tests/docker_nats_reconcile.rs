@@ -115,6 +115,7 @@ world {world_name} {{
         world_id: deployment.world_id.clone(),
         runner_id: runner.plan.tram_id.clone(),
         replica: 0,
+        target_replicas: runner.replicas.baseline,
         plan_digest: Some(runner.object.digest().hex().to_owned()),
     };
     let probe = actuator.probe_instance(&expected).await?;

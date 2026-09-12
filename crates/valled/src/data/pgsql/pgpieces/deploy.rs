@@ -13,6 +13,7 @@ struct DeploymentRunnerRow<'a> {
     id: &'a str,
     kind: &'a str,
     minimum_replicas: i32,
+    baseline_replicas: i32,
     maximum_replicas: i32,
     desired_replicas: i32,
     input_subject: Option<&'a str>,
@@ -67,9 +68,10 @@ pub async fn insert_candidate_deployment(
             DeploymentRunnerRow {
                 id: &runner.plan.tram_id,
                 kind: "system_runner",
-                minimum_replicas: runner.minimum_replicas as i32,
-                maximum_replicas: runner.maximum_replicas as i32,
-                desired_replicas: runner.desired_replicas as i32,
+                minimum_replicas: runner.replicas.minimum()? as i32,
+                baseline_replicas: runner.replicas.baseline as i32,
+                maximum_replicas: runner.replicas.maximum()? as i32,
+                desired_replicas: runner.replicas.baseline as i32,
                 input_subject: Some(input_subject),
                 output_subject: Some(output_subject),
                 plan_bucket: Some(runner.object.bucket()),
@@ -95,6 +97,7 @@ async fn insert_runner(
         .bind(runner.id)
         .bind(runner.kind)
         .bind(runner.minimum_replicas)
+        .bind(runner.baseline_replicas)
         .bind(runner.maximum_replicas)
         .bind(runner.desired_replicas)
         .bind(runner.input_subject)

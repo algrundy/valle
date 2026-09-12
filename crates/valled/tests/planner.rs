@@ -179,6 +179,45 @@ world demo { version: 1.0.0
 }
 
 #[test]
+fn runtime_policy_never_reaches_component_configuration() -> anyhow::Result<()> {
+    let binding = only_binding(
+        r#"
+system extract {
+ version: 1.0.0
+ uses: valle:extractor@1.0.0
+ match: { all: [document] }
+ reads: [document]
+ writes: [records]
+ with: {
+     delimiter: "|"
+ }
+ runtime: {
+     concurrency: 5
+     replicas: {
+         baseline: 3
+         elasticity: { down: 1, up: 1 }
+     }
+ }
+}
+world demo { version: 1.0.0
+ systems: [extract@1.0.0] }
+"#,
+    )?;
+
+    // Component `with` values still reach the Wasm invocation payload...
+    assert_eq!(binding.configuration.get("delimiter").unwrap(), "|");
+    // ...but deployment/scaling policy is Valled's concern, never the
+    // component's — none of these keys (nor a generic `runtime`/`replicas`
+    // key) may appear in the invocation configuration.
+    assert!(binding.configuration.get("concurrency").is_none());
+    assert!(binding.configuration.get("baseline").is_none());
+    assert!(binding.configuration.get("replicas").is_none());
+    assert!(binding.configuration.get("runtime").is_none());
+    assert_eq!(binding.configuration.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn creates_one_deployment_for_each_world() -> anyhow::Result<()> {
     let source = r#"
 system run-shared {
@@ -512,4 +551,107 @@ fn each_deployment_owns_a_distinct_durable_consumer() -> anyhow::Result<()> {
         "consumer should carry its deployment identity"
     );
     Ok(())
+}
+
+#[test]
+fn planner_sets_the_deployment_baseline_from_runtime_policy() -> anyhow::Result<()> {
+    let source = r#"
+system extract {
+ version: 1.0.0
+ uses: valle:extract@1.0.0
+ match: { all: [raw] }
+ reads: [raw]
+ writes: [candidate]
+ run-on: documents
+ runtime: {
+     concurrency: 3
+     replicas: {
+         baseline: 4
+         elasticity: { down: 1, up: 2 }
+     }
+ }
+}
+world demo {
+ version: 1.0.0
+ systems: [extract@1.0.0]
+}
+"#;
+    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle))?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+    let runner = &deployments[0].runners[0];
+    assert_eq!(runner.replicas.baseline, 4);
+    assert_eq!(runner.replicas.minimum()?, 3);
+    assert_eq!(runner.replicas.maximum()?, 6);
+    assert_eq!(runner.plan.worker.maximum_concurrency, 3);
+    Ok(())
+}
+
+#[test]
+fn pooled_systems_with_conflicting_runtime_policy_are_rejected() {
+    let source = r#"
+system first {
+ version: 1.0.0
+ uses: valle:first@1.0.0
+ match: { all: [raw] }
+ reads: [raw]
+ writes: [normalized]
+ run-on: documents
+ runtime: {
+     replicas: { baseline: 2 }
+ }
+}
+system second {
+ version: 1.0.0
+ uses: valle:second@1.0.0
+ match: { all: [normalized] }
+ reads: [normalized]
+ writes: [candidate]
+ run-on: documents
+ runtime: {
+     replicas: { baseline: 4 }
+ }
+}
+world demo {
+ version: 1.0.0
+ systems: [first@1.0.0, second@1.0.0]
+}
+"#;
+    let manifest =
+        valang::compile(source, CompileOptions::system(LanguageProfile::Valle)).unwrap();
+    let error = planner::compile("digest", &manifest, &config())
+        .expect_err("systems pooled onto one runner must agree on runtime policy");
+    assert!(error.to_string().contains("incompatible runtime policy"));
+}
+
+#[test]
+fn pooled_systems_with_conflicting_concurrency_are_rejected() {
+    let source = r#"
+system first {
+ version: 1.0.0
+ uses: valle:first@1.0.0
+ match: { all: [raw] }
+ reads: [raw]
+ writes: [normalized]
+ run-on: documents
+ runtime: { concurrency: 2 }
+}
+system second {
+ version: 1.0.0
+ uses: valle:second@1.0.0
+ match: { all: [normalized] }
+ reads: [normalized]
+ writes: [candidate]
+ run-on: documents
+ runtime: { concurrency: 8 }
+}
+world demo {
+ version: 1.0.0
+ systems: [first@1.0.0, second@1.0.0]
+}
+"#;
+    let manifest =
+        valang::compile(source, CompileOptions::system(LanguageProfile::Valle)).unwrap();
+    let error = planner::compile("digest", &manifest, &config())
+        .expect_err("systems pooled onto one runner must agree on worker concurrency");
+    assert!(error.to_string().contains("incompatible runtime policy"));
 }

@@ -115,6 +115,7 @@ async fn plan_only_actuator_reconcile_and_undeploy() {
             world_id: "my-world".into(),
             runner_id: "my-runner".into(),
             replica: 0,
+            target_replicas: 1,
             plan_digest: None,
         })
         .await
@@ -220,6 +221,116 @@ fn reconcile_report_serializes_cleanly() {
     );
 }
 
+#[test]
+fn deployment_plan_round_trips_at_the_bumped_schema_version() -> anyhow::Result<()> {
+    let source = r#"
+system worker {
+  version: 1.0.0
+  uses: valle:worker@1.0.0
+  match: { all: [raw] }
+  reads: [raw]
+  writes: [processed]
+  run-on: worker
+  runtime: {
+      concurrency: 2
+      replicas: {
+          baseline: 3
+          elasticity: { down: 1, up: 2 }
+      }
+  }
+}
+world demo {
+  version: 1.0.0
+  systems: [worker@1.0.0]
+}
+"#;
+    let manifest = valang::compile(
+        source,
+        valang::CompileOptions::system(valang::LanguageProfile::Valle),
+    )?;
+    let deployments = crate::deploy::planner::compile(
+        "digest",
+        &manifest,
+        &crate::proto::deploy::DeploymentConfig {
+            worker_image: "registry.local/vworker:dev".into(),
+            plan_bucket: "valle-plans".into(),
+            minio_endpoint: "http://unused".into(),
+            minio_region: "us-east-1".into(),
+            minio_access_key: "development".into(),
+            minio_secret_key: "development".into(),
+            minio_allow_http: true,
+        },
+    )?;
+    let deployment = &deployments[0];
+    assert_eq!(deployment.schema_version, 5);
+    assert_eq!(deployment.runners[0].plan.schema_version, 7);
+
+    let encoded = serde_json::to_string(deployment)?;
+    let restored: DeploymentPlan = serde_json::from_str(&encoded)?;
+    assert_eq!(&restored, deployment);
+    Ok(())
+}
+
+#[test]
+fn schema_four_deployment_plan_replica_bounds_are_migrated_on_read() -> anyhow::Result<()> {
+    let source = r#"
+system worker {
+  version: 1.0.0
+  uses: valle:worker@1.0.0
+  match: { all: [raw] }
+  reads: [raw]
+  writes: [processed]
+  run-on: worker
+}
+world demo {
+  version: 1.0.0
+  systems: [worker@1.0.0]
+}
+"#;
+    let manifest = valang::compile(
+        source,
+        valang::CompileOptions::system(valang::LanguageProfile::Valle),
+    )?;
+    let deployment = crate::deploy::planner::compile(
+        "digest",
+        &manifest,
+        &crate::proto::deploy::DeploymentConfig {
+            worker_image: "registry.local/vworker:dev".into(),
+            plan_bucket: "valle-plans".into(),
+            minio_endpoint: "http://unused".into(),
+            minio_region: "us-east-1".into(),
+            minio_access_key: "development".into(),
+            minio_secret_key: "development".into(),
+            minio_allow_http: true,
+        },
+    )?
+    .remove(0);
+
+    let mut encoded = serde_json::to_value(deployment)?;
+    encoded["schema_version"] = serde_json::json!(4);
+    let runner = encoded["runners"][0]
+        .as_object_mut()
+        .expect("serialized runner is an object");
+    runner.remove("replicas");
+    runner.insert("minimum_replicas".into(), serde_json::json!(1));
+    runner.insert("maximum_replicas".into(), serde_json::json!(5));
+    runner.insert("desired_replicas".into(), serde_json::json!(3));
+
+    let restored: DeploymentPlan = serde_json::from_value(encoded)?;
+    let replicas = &restored.runners[0].replicas;
+    assert_eq!(replicas.baseline, 3);
+    assert_eq!(replicas.minimum()?, 1);
+    assert_eq!(replicas.maximum()?, 5);
+
+    let serialized_again = serde_json::to_value(restored)?;
+    let runner = &serialized_again["runners"][0];
+    assert!(runner.get("replicas").is_some());
+    assert!(runner.get("minimum_replicas").is_none());
+    assert!(runner.get("maximum_replicas").is_none());
+    assert!(runner.get("desired_replicas").is_none());
+    Ok(())
+}
+
 // ---------------------------------------------------------------------
 // Database-backed reconciliation & undeploy tests
 // ---------------------------------------------------------------------
@@ -262,7 +373,7 @@ impl RuntimeActuator for MockActuator {
                 } else {
                     crate::deploy::runtime::RunnerHealth::failed("mock apply failed")
                 },
-                instances: (0..r.desired_replicas)
+                instances: (0..r.replicas.baseline)
                     .map(|replica| crate::deploy::runtime::RunnerInstance {
                         replica,
                         instance_id: format!("mock-id-{}-{replica}", r.plan.tram_id),
@@ -292,7 +403,7 @@ impl RuntimeActuator for MockActuator {
             .runners
             .iter()
             .flat_map(|r| {
-                (0..r.desired_replicas).map(|replica| {
+                (0..r.replicas.baseline).map(|replica| {
                     self.instance_name(deployment.deployment_id, &r.plan.tram_id, replica)
                 })
             })
@@ -435,8 +546,8 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
     .unwrap();
 
     sqlx::query(
-        "INSERT INTO deployment_workers (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, maximum_replicas, desired_replicas, status) \
-         VALUES ($1, $2, $3, 'runner', 1, 1, 1, 'healthy')",
+        "INSERT INTO deployment_workers (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, baseline_replicas, maximum_replicas, desired_replicas, status) \
+         VALUES ($1, $2, $3, 'runner', 1, 1, 1, 1, 'healthy')",
     )
     .bind(deployment_id)
     .bind(&digest)
@@ -623,8 +734,9 @@ world {world_id} {{
     let mut deployment = crate::deploy::planner::compile(&digest, &manifest, &config)
         .unwrap()
         .remove(0);
-    deployment.runners[0].desired_replicas = 2;
-    deployment.runners[0].maximum_replicas = 2;
+    // Baseline stays 1; widen upward elasticity so the live desired target
+    // (2, recorded only in PostgreSQL below) falls inside the policy band.
+    deployment.runners[0].replicas.elasticity.up = 1;
     let deployment_id = deployment.deployment_id;
     let runner = &deployment.runners[0];
 
@@ -644,8 +756,8 @@ world {world_id} {{
     sqlx::query(
         "INSERT INTO deployment_workers \
          (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, \
-          maximum_replicas, desired_replicas, plan_digest, status) \
-         VALUES ($1, $2, $3, 'runner', 1, 2, 2, $4, 'healthy')",
+          baseline_replicas, maximum_replicas, desired_replicas, plan_digest, status) \
+         VALUES ($1, $2, $3, 'runner', 1, 1, 2, 2, $4, 'healthy')",
     )
     .bind(deployment_id)
     .bind(&digest)
@@ -718,8 +830,8 @@ async fn undeploy_phased_lifecycle_and_failure_retry() {
     .unwrap();
 
     sqlx::query(
-        "INSERT INTO deployment_workers (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, maximum_replicas, desired_replicas, status) \
-         VALUES ($1, $2, 'w1', 'runner', 1, 1, 1, 'healthy')",
+        "INSERT INTO deployment_workers (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, baseline_replicas, maximum_replicas, desired_replicas, status) \
+         VALUES ($1, $2, 'w1', 'runner', 1, 1, 1, 1, 'healthy')",
     )
     .bind(deployment_id)
     .bind(&digest)

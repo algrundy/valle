@@ -44,9 +44,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'default', 'running', 'candidate', 'planned'
 pub const INSERT_DEPLOYMENT_WORKER: &str = r#"
 INSERT INTO deployment_workers
     (deployment_id, manifest_digest, worker_id, worker_kind,
-     minimum_replicas, maximum_replicas, desired_replicas,
+     minimum_replicas, baseline_replicas, maximum_replicas, desired_replicas,
      input_subject, output_subject, plan_bucket, plan_key, plan_digest, status)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 "#;
 
 pub const INSERT_JOB: &str =

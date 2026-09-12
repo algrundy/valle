@@ -8,8 +8,8 @@ use valle_core::{
     jobs::InvocationLimits,
     objects::{ContentDigest, ObjectRef},
     plans::{
-        ComponentBinding, InputTransport, OutputTransport, ScopePolicy, SecurityPlan,
-        SystemExecutionPlan, TramPlan, TransportPlan, WorkerPlan,
+        ComponentBinding, InputTransport, OutputTransport, ReplicaPolicy, ScopePolicy,
+        SecurityPlan, SystemExecutionPlan, TramPlan, TransportPlan, WorkerPlan,
     },
     world::{ComponentQuery, ComponentTypeId, SystemAccess},
 };
@@ -24,8 +24,7 @@ const MIB: u64 = 1024 * 1024;
 pub fn deployed_runner(
     plan: TramPlan,
     bucket: &str,
-    minimum_replicas: u32,
-    maximum_replicas: u32,
+    replicas: ReplicaPolicy,
 ) -> anyhow::Result<DeployedRunner> {
     plan.validate()?;
     let service = match plan.runtime_lane()? {
@@ -55,9 +54,7 @@ pub fn deployed_runner(
         "application/json",
     )?;
     Ok(DeployedRunner {
-        minimum_replicas,
-        maximum_replicas,
-        desired_replicas: minimum_replicas,
+        replicas,
         plan,
         object,
         service,
@@ -79,7 +76,7 @@ pub fn runner(
     };
 
     let plan = TramPlan {
-        schema_version: 6,
+        schema_version: 7,
         // Compatibility names on the runner wire contract.
         system_id: world.id.clone(),
         tram_id: runner_id.clone(),
@@ -108,7 +105,7 @@ pub fn runner(
         worker: WorkerPlan {
             artifact_cache_bytes: 256 * MIB,
             compiled_cache_bytes: 256 * MIB,
-            maximum_concurrency: configured_number(system, "concurrency", 1)?,
+            maximum_concurrency: system.runtime.concurrency,
         },
     };
     plan.validate()?;
@@ -259,30 +256,6 @@ pub fn audit(world: &str, runner: &str, system: &SystemManifest) -> anyhow::Resu
         sink: AuditSinkPlan::Snoop { subject },
         failure_policy,
     })
-}
-
-/// Reads a numeric deployment knob out of a system's `with` configuration,
-/// e.g. `with: { concurrency: 4 }`. Schema v4 types field values at parse
-/// time, so a bare integer literal arrives as `ConfigValue::Int` directly;
-/// text (bare or quoted) is still accepted and parsed, for configuration
-/// authored as a string.
-pub fn configured_number(
-    system: &SystemManifest,
-    field: &str,
-    default: u32,
-) -> anyhow::Result<u32> {
-    let Some(value) = system.with.get(field) else {
-        return Ok(default);
-    };
-    let parsed = match value {
-        ConfigValue::Int(number) => u32::try_from(*number).map_err(|_| {
-            anyhow::anyhow!("{} has a `{field}` outside the supported range", system.id)
-        })?,
-        ConfigValue::Text(text) => text.trim().trim_matches('"').parse::<u32>()?,
-        _ => anyhow::bail!("{} has a `{field}` that is not a number", system.id),
-    };
-    anyhow::ensure!(parsed > 0, "{} has a non-positive `{field}`", system.id);
-    Ok(parsed)
 }
 
 pub fn configured_text<'a>(system: &'a SystemManifest, field: &str) -> Option<&'a str> {

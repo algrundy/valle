@@ -578,3 +578,87 @@ async fn draining_deployment_stays_alive_while_messages_are_pending() {
     // The still-active second revision was never touched by draining.
     assert_eq!(activation_state(&repository, second.deployment_id).await, "active");
 }
+
+fn elastic_world_source(world_id: &str) -> String {
+    format!(
+        r#"
+system worker {{
+  version: 1.0.0
+  uses: valle:worker@1.0.0
+  match: {{ all: [raw] }}
+  reads: [raw]
+  writes: [processed]
+  run-on: worker
+  runtime: {{
+      replicas: {{
+          baseline: 3
+          elasticity: {{ down: 1, up: 2 }}
+      }}
+  }}
+}}
+world {world_id} {{
+  version: 1.0.0
+  systems: [worker@1.0.0]
+}}
+"#
+    )
+}
+
+#[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
+async fn staging_derives_and_stores_correct_replica_bounds() {
+    let repository = crate::cli::connect(&connect_url()).await.unwrap();
+    let world_id = format!("test-bounds-{}", Uuid::now_v7());
+
+    let (_submission, _digest, _manifest, deployments) =
+        compile_and_stage(&repository, &elastic_world_source(&world_id))
+            .await
+            .unwrap();
+    let deployment_id = deployments[0].deployment_id;
+
+    let (minimum, baseline, maximum, desired): (i32, i32, i32, i32) = sqlx::query_as(
+        "SELECT minimum_replicas, baseline_replicas, maximum_replicas, desired_replicas \
+         FROM deployment_workers WHERE deployment_id = $1",
+    )
+    .bind(deployment_id)
+    .fetch_one(repository.pool())
+    .await
+    .unwrap();
+
+    assert_eq!(minimum, 2, "baseline 3 - down 1");
+    assert_eq!(baseline, 3);
+    assert_eq!(maximum, 5, "baseline 3 + up 2");
+    // A candidate always starts at the baseline, never the minimum.
+    assert_eq!(desired, 3);
+}
+
+#[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
+async fn desired_replicas_outside_the_band_is_rejected() {
+    let repository = crate::cli::connect(&connect_url()).await.unwrap();
+    let world_id = format!("test-band-reject-{}", Uuid::now_v7());
+
+    let (_submission, _digest, _manifest, deployments) =
+        compile_and_stage(&repository, &elastic_world_source(&world_id))
+            .await
+            .unwrap();
+    let deployment_id = deployments[0].deployment_id;
+
+    // Band is [2, 5] (baseline 3, down 1, up 2) — 6 is above the maximum
+    // and must be rejected by the `deployment_workers_desired_within_bounds`
+    // constraint, not silently accepted.
+    let result = sqlx::query(
+        "UPDATE deployment_workers SET desired_replicas = 6 WHERE deployment_id = $1",
+    )
+    .bind(deployment_id)
+    .execute(repository.pool())
+    .await;
+
+    let error = result.expect_err("desired replicas above the policy maximum must be rejected");
+    assert!(
+        error
+            .to_string()
+            .contains("deployment_workers_desired_within_bounds"),
+        "unexpected error: {error}"
+    );
+}

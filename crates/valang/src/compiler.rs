@@ -215,6 +215,8 @@ fn lower_picture(
         .map(|(key, value)| (key, to_config(&value)))
         .collect();
 
+    let runtime = lower_runtime(declaration, runtime_lane, source)?;
+
     let encoded = serde_json::to_vec(&(
         &declaration.name,
         &version,
@@ -229,6 +231,7 @@ fn lower_picture(
         &bind,
         &with,
         &rules,
+        &runtime,
     ))
     .unwrap();
     Ok(SystemManifest {
@@ -245,9 +248,274 @@ fn lower_picture(
         bind,
         with,
         rules,
+        runtime,
         digest: digest(&encoded),
         source_location: declaration.location,
     })
+}
+
+/// Lowers the `runtime` block (`concurrency`, `replicas: { baseline,
+/// elasticity: { down, up }, zero: { allowed, after-idle } }`) into a typed
+/// `RuntimePolicy`, validated immediately so invalid ranges fail at compile
+/// time rather than surfacing later at planning or actuation time.
+fn lower_runtime(
+    declaration: &ParsedDeclaration,
+    runtime_lane: RuntimeLane,
+    source: &str,
+) -> Result<RuntimePolicy, CompileError> {
+    let Some(runtime_value) = opt(declaration, "runtime") else {
+        let policy = RuntimePolicy::default();
+        policy.validate(runtime_lane).map_err(|error| {
+            CompileError::new(error.to_string(), source, declaration.location.offset)
+        })?;
+        return Ok(policy);
+    };
+    let runtime_obj = runtime_value.as_object().ok_or_else(|| {
+        CompileError::new(
+            format!(
+                "`runtime` must be an object, found {}",
+                runtime_value.kind_name()
+            ),
+            source,
+            declaration.location.offset,
+        )
+    })?;
+    reject_unknown_object_fields(
+        runtime_obj,
+        &["concurrency", "replicas"],
+        "runtime",
+        declaration,
+        source,
+    )?;
+
+    let concurrency = opt_object_u32(runtime_obj, "concurrency", declaration, source)?.unwrap_or(1);
+
+    let replicas_obj = opt_nested_object(
+        runtime_obj,
+        "replicas",
+        "runtime.replicas",
+        declaration,
+        source,
+    )?;
+    if let Some(replicas_obj) = replicas_obj {
+        reject_unknown_object_fields(
+            replicas_obj,
+            &["baseline", "elasticity", "zero"],
+            "runtime.replicas",
+            declaration,
+            source,
+        )?;
+    }
+    let baseline = replicas_obj
+        .and_then(|object| opt_object_u32(object, "baseline", declaration, source).transpose())
+        .transpose()?
+        .unwrap_or(1);
+
+    let elasticity_obj = replicas_obj
+        .map(|object| {
+            opt_nested_object(
+                object,
+                "elasticity",
+                "runtime.replicas.elasticity",
+                declaration,
+                source,
+            )
+        })
+        .transpose()?
+        .flatten();
+    if let Some(elasticity_obj) = elasticity_obj {
+        reject_unknown_object_fields(
+            elasticity_obj,
+            &["down", "up"],
+            "runtime.replicas.elasticity",
+            declaration,
+            source,
+        )?;
+    }
+    let down = elasticity_obj
+        .and_then(|object| opt_object_u32(object, "down", declaration, source).transpose())
+        .transpose()?
+        .unwrap_or(0);
+    let up = elasticity_obj
+        .and_then(|object| opt_object_u32(object, "up", declaration, source).transpose())
+        .transpose()?
+        .unwrap_or(0);
+
+    let zero_obj = replicas_obj
+        .map(|object| {
+            opt_nested_object(object, "zero", "runtime.replicas.zero", declaration, source)
+        })
+        .transpose()?
+        .flatten();
+    if let Some(zero_obj) = zero_obj {
+        reject_unknown_object_fields(
+            zero_obj,
+            &["allowed", "after-idle"],
+            "runtime.replicas.zero",
+            declaration,
+            source,
+        )?;
+    }
+    let allowed = zero_obj
+        .and_then(|object| opt_object_bool(object, "allowed", declaration, source).transpose())
+        .transpose()?
+        .unwrap_or(false);
+    let after_idle_ms = zero_obj
+        .and_then(|object| {
+            opt_object_duration_ms(object, "after-idle", declaration, source).transpose()
+        })
+        .transpose()?;
+
+    let policy = RuntimePolicy {
+        concurrency,
+        replicas: ReplicaPolicy {
+            baseline,
+            elasticity: ReplicaElasticity { down, up },
+            zero: ScaleToZeroPolicy {
+                allowed,
+                after_idle_ms,
+            },
+        },
+    };
+    policy.validate(runtime_lane).map_err(|error| {
+        CompileError::new(error.to_string(), source, declaration.location.offset)
+    })?;
+    Ok(policy)
+}
+
+fn opt_nested_object<'a>(
+    object: &'a BTreeMap<String, Value>,
+    key: &str,
+    path: &str,
+    declaration: &ParsedDeclaration,
+    source: &str,
+) -> Result<Option<&'a BTreeMap<String, Value>>, CompileError> {
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    value.as_object().map(Some).ok_or_else(|| {
+        CompileError::new(
+            format!("`{path}` must be an object, found {}", value.kind_name()),
+            source,
+            declaration.location.offset,
+        )
+    })
+}
+
+fn reject_unknown_object_fields(
+    object: &BTreeMap<String, Value>,
+    allowed: &[&str],
+    path: &str,
+    declaration: &ParsedDeclaration,
+    source: &str,
+) -> Result<(), CompileError> {
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return err(declaration, source, format!("unknown field `{path}.{key}`"));
+    }
+    Ok(())
+}
+
+/// Reads a `u32` field out of a nested object (`runtime`, `runtime.replicas`,
+/// `runtime.replicas.elasticity`, ...). Missing is `Ok(None)`; present but
+/// not a non-negative integer is an error.
+fn opt_object_u32(
+    object: &BTreeMap<String, Value>,
+    key: &str,
+    declaration: &ParsedDeclaration,
+    source: &str,
+) -> Result<Option<u32>, CompileError> {
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    let number = value.as_int().ok_or_else(|| {
+        CompileError::new(
+            format!("`{key}` must be a number, found {}", value.kind_name()),
+            source,
+            declaration.location.offset,
+        )
+    })?;
+    u32::try_from(number).map(Some).map_err(|_| {
+        CompileError::new(
+            format!("`{key}` must be a non-negative integer"),
+            source,
+            declaration.location.offset,
+        )
+    })
+}
+
+/// Reads a `bool` field out of a nested object. Missing is `Ok(None)`;
+/// present but not a boolean is an error.
+fn opt_object_bool(
+    object: &BTreeMap<String, Value>,
+    key: &str,
+    declaration: &ParsedDeclaration,
+    source: &str,
+) -> Result<Option<bool>, CompileError> {
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    value.as_bool().map(Some).ok_or_else(|| {
+        CompileError::new(
+            format!("`{key}` must be a boolean, found {}", value.kind_name()),
+            source,
+            declaration.location.offset,
+        )
+    })
+}
+
+/// Reads a duration literal (`10m`, `30s`, `500ms`, `1h`) out of a nested
+/// object, returning milliseconds. Missing is `Ok(None)`; present but not a
+/// recognized duration is an error.
+fn opt_object_duration_ms(
+    object: &BTreeMap<String, Value>,
+    key: &str,
+    declaration: &ParsedDeclaration,
+    source: &str,
+) -> Result<Option<u64>, CompileError> {
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    let text = value.as_text().ok_or_else(|| {
+        CompileError::new(
+            format!(
+                "`{key}` must be a duration like `10m`, found {}",
+                value.kind_name()
+            ),
+            source,
+            declaration.location.offset,
+        )
+    })?;
+    parse_duration_ms(text)
+        .map(Some)
+        .map_err(|error| CompileError::new(error, source, declaration.location.offset))
+}
+
+/// Parses a bare duration literal: a non-negative integer immediately
+/// followed by a unit suffix (`ms`, `s`, `m`, `h`). No existing Valang value
+/// kind carries durations, so this is the one place that vocabulary lives.
+fn parse_duration_ms(text: &str) -> Result<u64, String> {
+    let text = text.trim();
+    let split_at = text
+        .find(|c: char| !c.is_ascii_digit())
+        .ok_or_else(|| format!("duration `{text}` is missing a unit (ms/s/m/h)"))?;
+    let (number, unit) = text.split_at(split_at);
+    let number: u64 = number
+        .parse()
+        .map_err(|_| format!("invalid duration `{text}`"))?;
+    let multiplier: u64 = match unit {
+        "ms" => 1,
+        "s" => 1_000,
+        "m" => 60_000,
+        "h" => 3_600_000,
+        other => {
+            return Err(format!(
+                "unsupported duration unit `{other}` in `{text}`; use ms/s/m/h"
+            ));
+        }
+    };
+    number
+        .checked_mul(multiplier)
+        .ok_or_else(|| format!("duration `{text}` overflows"))
 }
 
 // ---------------------------------------------------------------------

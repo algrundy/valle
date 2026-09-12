@@ -1,4 +1,7 @@
 use std::collections::HashSet;
+use std::time::Duration;
+
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::proto::{
@@ -11,7 +14,7 @@ use crate::{
             insert::INSERT_RUNTIME_INSTANCE,
             select::{
                 SELECT_ACTIVE_DEPLOYMENTS, SELECT_DEPLOYMENT_WORKERS_FOR_RECONCILE,
-                SELECT_RUNNING_DEPLOYMENT_IDS,
+                SELECT_REPLICA_OBSERVATION_STATUS, SELECT_RUNNING_DEPLOYMENT_IDS,
             },
             update::{
                 DELETE_RUNTIME_INSTANCE_REPLICA, SET_DEPLOYMENT_RUNTIME_STATUS,
@@ -22,6 +25,10 @@ use crate::{
     deploy::runtime::{ExpectedInstance, InstanceProbe, RuntimeActuator},
     proto::error::ControlPlaneError,
 };
+
+/// How often the retirement wait loop re-checks whether a signalled replica
+/// has reached the Vworker `Stopped` status.
+const RETIRE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 impl PostgresRepository {
     /// Reconciles live container states against recorded PostgreSQL state.
@@ -70,6 +77,13 @@ impl PostgresRepository {
                 .fetch_all(&self.pool)
                 .await?;
 
+            // Ordinary scale-down: gracefully retire replicas above the
+            // live desired count (SIGTERM, wait for the Vworker `Stopped`
+            // observation or a deadline, then remove) before the drift
+            // sweep below, which force-removes only genuine orphans.
+            self.retire_excess_replicas(actuator, deployment.id, &workers)
+                .await?;
+
             let expected_names = workers
                 .iter()
                 .flat_map(|worker| {
@@ -105,6 +119,7 @@ impl PostgresRepository {
                         world_id: deployment.system_id.clone(),
                         runner_id: worker.worker_id.clone(),
                         replica,
+                        target_replicas: desired,
                         plan_digest: worker.plan_digest.clone(),
                     };
                     let instance_name = actuator.instance_name(
@@ -351,5 +366,82 @@ impl PostgresRepository {
             orphaned_instances_removed,
             deployments: reconciled_deployments,
         })
+    }
+
+    /// Gracefully retires replicas above each worker's live desired count:
+    /// highest-numbered first, SIGTERM, wait for the replica's runtime
+    /// observation to reach `stopped`/`failed` or for `shutdown_grace` to
+    /// elapse, then remove (forcing only past the deadline). Actuators that
+    /// do not support surgical replica listing/signalling (the default
+    /// trait methods bail) are skipped — nothing to retire without that
+    /// support, and `prune_unexpected` remains as the drift-cleanup
+    /// fallback for those actuators.
+    async fn retire_excess_replicas(
+        &self,
+        actuator: &dyn RuntimeActuator,
+        deployment_id: Uuid,
+        workers: &[WorkerRow],
+    ) -> Result<(), ControlPlaneError> {
+        for worker in workers {
+            let desired = worker.desired_replicas.max(0) as u32;
+            let existing = match actuator.list_replicas(deployment_id, &worker.worker_id).await {
+                Ok(replicas) => replicas,
+                Err(error) => {
+                    tracing::debug!(
+                        %error,
+                        runner_id = %worker.worker_id,
+                        "actuator does not support replica listing; skipping graceful retirement"
+                    );
+                    continue;
+                }
+            };
+            let mut to_retire = existing
+                .into_iter()
+                .filter(|replica| *replica >= desired)
+                .collect::<Vec<_>>();
+            to_retire.sort_unstable_by(|a, b| b.cmp(a));
+
+            for replica in to_retire {
+                actuator
+                    .signal_stop(deployment_id, &worker.worker_id, replica)
+                    .await
+                    .map_err(|error| {
+                        ControlPlaneError::Internal(anyhow::anyhow!(
+                            "failed to signal stop for deployment {deployment_id} runner `{}` replica {replica}: {error}",
+                            worker.worker_id
+                        ))
+                    })?;
+
+                let deadline = Instant::now() + actuator.shutdown_grace();
+                let mut confirmed_stopped = false;
+                loop {
+                    let status = sqlx::query_scalar::<_, String>(SELECT_REPLICA_OBSERVATION_STATUS)
+                        .bind(deployment_id)
+                        .bind(&worker.worker_id)
+                        .bind(replica as i32)
+                        .fetch_optional(&self.pool)
+                        .await?;
+                    if matches!(status.as_deref(), Some("stopped") | Some("failed")) {
+                        confirmed_stopped = true;
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                    tokio::time::sleep(RETIRE_POLL_INTERVAL).await;
+                }
+
+                actuator
+                    .remove_instance(deployment_id, &worker.worker_id, replica, !confirmed_stopped)
+                    .await
+                    .map_err(|error| {
+                        ControlPlaneError::Internal(anyhow::anyhow!(
+                            "failed to remove deployment {deployment_id} runner `{}` replica {replica}: {error}",
+                            worker.worker_id
+                        ))
+                    })?;
+            }
+        }
+        Ok(())
     }
 }
