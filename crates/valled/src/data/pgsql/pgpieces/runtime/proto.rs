@@ -28,7 +28,6 @@ pub enum RuntimeEventOutcome {
     Rejected(String),
 }
 
-
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ActiveRuntimeObservation {
     pub deployment_id: Uuid,
@@ -37,7 +36,6 @@ pub struct ActiveRuntimeObservation {
     pub last_sequence: i64,
     pub last_seen_at: DateTime<Utc>,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UndeployRequest {

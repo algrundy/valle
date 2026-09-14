@@ -267,7 +267,11 @@ impl RuntimeActuator for DockerActuator {
         container_name(deployment_id, runner_id, replica)
     }
 
-    async fn list_replicas(&self, deployment_id: Uuid, runner_id: &str) -> anyhow::Result<Vec<u32>> {
+    async fn list_replicas(
+        &self,
+        deployment_id: Uuid,
+        runner_id: &str,
+    ) -> anyhow::Result<Vec<u32>> {
         self.replica_indices(deployment_id, runner_id).await
     }
 

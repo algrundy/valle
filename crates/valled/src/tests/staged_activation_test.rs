@@ -74,7 +74,12 @@ world {second} {{ version: 1.0.0
 async fn compile_and_stage(
     repository: &PostgresRepository,
     source: &str,
-) -> anyhow::Result<(ValangSubmission, String, ValangManifest, Vec<DeploymentPlan>)> {
+) -> anyhow::Result<(
+    ValangSubmission,
+    String,
+    ValangManifest,
+    Vec<DeploymentPlan>,
+)> {
     let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle))?;
     let digest = repository.component_manifest(source, &manifest).await?;
     let deployments = planner::compile(&digest, &manifest, &deployment_config())?;
@@ -144,7 +149,10 @@ async fn activation_state(repository: &PostgresRepository, deployment_id: Uuid) 
         .unwrap()
 }
 
-async fn desired_and_status(repository: &PostgresRepository, deployment_id: Uuid) -> (String, String) {
+async fn desired_and_status(
+    repository: &PostgresRepository,
+    deployment_id: Uuid,
+) -> (String, String) {
     sqlx::query_as("SELECT desired_state, status FROM system_deployments WHERE id = $1")
         .bind(deployment_id)
         .fetch_one(repository.pool())
@@ -261,12 +269,17 @@ async fn active_and_candidate_may_coexist() {
     // promote it so a second submission can stage a genuine candidate
     // alongside an active revision.
     let actuator = TestActuator::healthy();
-    mark_healthy(&repository, &actuator, candidate).await.unwrap();
+    mark_healthy(&repository, &actuator, candidate)
+        .await
+        .unwrap();
     repository
         .promote_manifest_deployments(_submission.id, &_digest, &deployments)
         .await
         .unwrap();
-    assert_eq!(activation_state(&repository, candidate.deployment_id).await, "active");
+    assert_eq!(
+        activation_state(&repository, candidate.deployment_id).await,
+        "active"
+    );
 
     let (submission2, digest2, _manifest2, deployments2) =
         compile_and_stage(&repository, &one_world_source(&world_id))
@@ -278,7 +291,10 @@ async fn active_and_candidate_may_coexist() {
         "candidate"
     );
     // The first revision is still active while the second stages.
-    assert_eq!(activation_state(&repository, candidate.deployment_id).await, "active");
+    assert_eq!(
+        activation_state(&repository, candidate.deployment_id).await,
+        "active"
+    );
 
     let _ = (submission2, digest2);
 }
@@ -317,13 +333,12 @@ async fn staging_does_not_touch_active_system_plans() {
             .await
             .unwrap();
 
-    let plan_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM active_ecs_system_plans WHERE world_id = $1",
-    )
-    .bind(&world_id)
-    .fetch_one(repository.pool())
-    .await
-    .unwrap();
+    let plan_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM active_ecs_system_plans WHERE world_id = $1")
+            .bind(&world_id)
+            .fetch_one(repository.pool())
+            .await
+            .unwrap();
     assert_eq!(plan_count, 0, "staging must not activate system plans");
 
     let _ = deployments;
@@ -347,15 +362,17 @@ async fn healthy_candidate_promotion_switches_plans_atomically_and_drains_the_ol
         .promote_manifest_deployments(submission1.id, &digest1, &deployments1)
         .await
         .unwrap();
-    assert_eq!(activation_state(&repository, first.deployment_id).await, "active");
+    assert_eq!(
+        activation_state(&repository, first.deployment_id).await,
+        "active"
+    );
 
-    let plan_owner: Uuid = sqlx::query_scalar(
-        "SELECT deployment_id FROM active_ecs_system_plans WHERE world_id = $1",
-    )
-    .bind(&world_id)
-    .fetch_one(repository.pool())
-    .await
-    .unwrap();
+    let plan_owner: Uuid =
+        sqlx::query_scalar("SELECT deployment_id FROM active_ecs_system_plans WHERE world_id = $1")
+            .bind(&world_id)
+            .fetch_one(repository.pool())
+            .await
+            .unwrap();
     assert_eq!(plan_owner, first.deployment_id);
 
     // Second revision: stage, mark healthy, promote. The first must drain.
@@ -370,32 +387,36 @@ async fn healthy_candidate_promotion_switches_plans_atomically_and_drains_the_ol
         .await
         .unwrap();
 
-    assert_eq!(activation_state(&repository, second.deployment_id).await, "active");
-    assert_eq!(activation_state(&repository, first.deployment_id).await, "draining");
+    assert_eq!(
+        activation_state(&repository, second.deployment_id).await,
+        "active"
+    );
+    assert_eq!(
+        activation_state(&repository, first.deployment_id).await,
+        "draining"
+    );
     // A draining revision keeps serving: desired_state stays running.
     let (desired_state, _status) = desired_and_status(&repository, first.deployment_id).await;
     assert_eq!(desired_state, "running");
 
-    let plan_owner: Uuid = sqlx::query_scalar(
-        "SELECT deployment_id FROM active_ecs_system_plans WHERE world_id = $1",
-    )
-    .bind(&world_id)
-    .fetch_one(repository.pool())
-    .await
-    .unwrap();
+    let plan_owner: Uuid =
+        sqlx::query_scalar("SELECT deployment_id FROM active_ecs_system_plans WHERE world_id = $1")
+            .bind(&world_id)
+            .fetch_one(repository.pool())
+            .await
+            .unwrap();
     assert_eq!(
         plan_owner, second.deployment_id,
         "active_ecs_system_plans must point at the newly promoted revision"
     );
 
     // Only one row can carry a given world's routing authority.
-    let plan_rows: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM active_ecs_system_plans WHERE world_id = $1",
-    )
-    .bind(&world_id)
-    .fetch_one(repository.pool())
-    .await
-    .unwrap();
+    let plan_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM active_ecs_system_plans WHERE world_id = $1")
+            .bind(&world_id)
+            .fetch_one(repository.pool())
+            .await
+            .unwrap();
     assert_eq!(plan_rows, 1);
 }
 
@@ -440,7 +461,10 @@ async fn candidate_failure_leaves_the_active_revision_untouched() {
         .unwrap();
 
     // The active revision never moved.
-    assert_eq!(activation_state(&repository, active.deployment_id).await, "active");
+    assert_eq!(
+        activation_state(&repository, active.deployment_id).await,
+        "active"
+    );
     let (desired_state, status) = desired_and_status(&repository, active.deployment_id).await;
     assert_eq!(desired_state, "running");
     assert_eq!(status, "healthy");
@@ -509,8 +533,14 @@ async fn multi_world_promotion_is_all_or_nothing() {
     );
 
     // Neither candidate was promoted: the transaction rolled back.
-    assert_eq!(activation_state(&repository, a.deployment_id).await, "candidate");
-    assert_eq!(activation_state(&repository, b.deployment_id).await, "candidate");
+    assert_eq!(
+        activation_state(&repository, a.deployment_id).await,
+        "candidate"
+    );
+    assert_eq!(
+        activation_state(&repository, b.deployment_id).await,
+        "candidate"
+    );
 }
 
 #[tokio::test]
@@ -526,7 +556,9 @@ async fn draining_deployment_stays_alive_while_messages_are_pending() {
             .await
             .unwrap();
     let first = &deployments1[0];
-    mark_healthy(&repository, actuator.as_ref(), first).await.unwrap();
+    mark_healthy(&repository, actuator.as_ref(), first)
+        .await
+        .unwrap();
     repository
         .promote_manifest_deployments(submission1.id, &digest1, &deployments1)
         .await
@@ -544,7 +576,10 @@ async fn draining_deployment_stays_alive_while_messages_are_pending() {
         .promote_manifest_deployments(submission2.id, &digest2, &deployments2)
         .await
         .unwrap();
-    assert_eq!(activation_state(&repository, first.deployment_id).await, "draining");
+    assert_eq!(
+        activation_state(&repository, first.deployment_id).await,
+        "draining"
+    );
 
     // Messages still pending: draining must not advance.
     actuator.drained.store(false, Ordering::SeqCst);
@@ -553,7 +588,10 @@ async fn draining_deployment_stays_alive_while_messages_are_pending() {
         .await
         .unwrap();
     assert!(reports.is_empty(), "nothing should finish draining yet");
-    assert_eq!(activation_state(&repository, first.deployment_id).await, "draining");
+    assert_eq!(
+        activation_state(&repository, first.deployment_id).await,
+        "draining"
+    );
     let (desired_state, _status) = desired_and_status(&repository, first.deployment_id).await;
     assert_eq!(desired_state, "running", "draining revision keeps serving");
 
@@ -564,7 +602,10 @@ async fn draining_deployment_stays_alive_while_messages_are_pending() {
         .await
         .unwrap();
     assert_eq!(reports.len(), 1);
-    assert_eq!(activation_state(&repository, first.deployment_id).await, "inactive");
+    assert_eq!(
+        activation_state(&repository, first.deployment_id).await,
+        "inactive"
+    );
     let (desired_state, status) = desired_and_status(&repository, first.deployment_id).await;
     assert_eq!(desired_state, "stopped");
     assert_eq!(status, "stopped");
@@ -576,7 +617,10 @@ async fn draining_deployment_stays_alive_while_messages_are_pending() {
             .contains(&first.deployment_id)
     );
     // The still-active second revision was never touched by draining.
-    assert_eq!(activation_state(&repository, second.deployment_id).await, "active");
+    assert_eq!(
+        activation_state(&repository, second.deployment_id).await,
+        "active"
+    );
 }
 
 fn elastic_world_source(world_id: &str) -> String {
@@ -647,12 +691,11 @@ async fn desired_replicas_outside_the_band_is_rejected() {
     // Band is [2, 5] (baseline 3, down 1, up 2) — 6 is above the maximum
     // and must be rejected by the `deployment_workers_desired_within_bounds`
     // constraint, not silently accepted.
-    let result = sqlx::query(
-        "UPDATE deployment_workers SET desired_replicas = 6 WHERE deployment_id = $1",
-    )
-    .bind(deployment_id)
-    .execute(repository.pool())
-    .await;
+    let result =
+        sqlx::query("UPDATE deployment_workers SET desired_replicas = 6 WHERE deployment_id = $1")
+            .bind(deployment_id)
+            .execute(repository.pool())
+            .await;
 
     let error = result.expect_err("desired replicas above the policy maximum must be rejected");
     assert!(

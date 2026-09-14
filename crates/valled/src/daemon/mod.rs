@@ -271,7 +271,11 @@ impl VDaemon {
                         match self.actuate_and_verify(&deployments).await {
                             Ok(()) => {
                                 self.repository
-                                    .promote_manifest_deployments(submission.id, &digest, &deployments)
+                                    .promote_manifest_deployments(
+                                        submission.id,
+                                        &digest,
+                                        &deployments,
+                                    )
                                     .await?;
                             }
                             Err(reason) => {

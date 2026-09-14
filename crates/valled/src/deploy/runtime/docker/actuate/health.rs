@@ -56,8 +56,11 @@ impl DockerActuator {
         &self,
         expected: &ExpectedInstance,
     ) -> anyhow::Result<InstanceProbe> {
-        let instance_name =
-            container_name(expected.deployment_id, &expected.runner_id, expected.replica);
+        let instance_name = container_name(
+            expected.deployment_id,
+            &expected.runner_id,
+            expected.replica,
+        );
         let output = match self.docker(&["inspect", &instance_name]).await {
             Ok(output) if output.success => output,
             Ok(output) => {

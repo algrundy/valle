@@ -384,7 +384,10 @@ impl PostgresRepository {
     ) -> Result<(), ControlPlaneError> {
         for worker in workers {
             let desired = worker.desired_replicas.max(0) as u32;
-            let existing = match actuator.list_replicas(deployment_id, &worker.worker_id).await {
+            let existing = match actuator
+                .list_replicas(deployment_id, &worker.worker_id)
+                .await
+            {
                 Ok(replicas) => replicas,
                 Err(error) => {
                     tracing::debug!(

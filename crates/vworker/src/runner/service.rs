@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use valle_core::{
-    components::ComponentType, jobs::Job, plans::{RuntimeLane, SystemRunnerPlan, TramPlan}, transport::{ResultPublisher, WorkSource},
+    components::ComponentType,
+    jobs::Job,
+    plans::{RuntimeLane, SystemRunnerPlan, TramPlan},
+    transport::{ResultPublisher, WorkSource},
 };
 
 use crate::{
@@ -54,7 +57,6 @@ impl ServiceRunner {
             .ok_or_else(|| anyhow::anyhow!("service tram contains no binding"))?
             .clone();
 
-        
         anyhow::ensure!(
             binding.component_type == ComponentType::Service,
             "service runner received a non-service binding"

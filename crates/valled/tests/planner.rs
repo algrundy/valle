@@ -616,8 +616,7 @@ world demo {
  systems: [first@1.0.0, second@1.0.0]
 }
 "#;
-    let manifest =
-        valang::compile(source, CompileOptions::system(LanguageProfile::Valle)).unwrap();
+    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle)).unwrap();
     let error = planner::compile("digest", &manifest, &config())
         .expect_err("systems pooled onto one runner must agree on runtime policy");
     assert!(error.to_string().contains("incompatible runtime policy"));
@@ -649,8 +648,7 @@ world demo {
  systems: [first@1.0.0, second@1.0.0]
 }
 "#;
-    let manifest =
-        valang::compile(source, CompileOptions::system(LanguageProfile::Valle)).unwrap();
+    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle)).unwrap();
     let error = planner::compile("digest", &manifest, &config())
         .expect_err("systems pooled onto one runner must agree on worker concurrency");
     assert!(error.to_string().contains("incompatible runtime policy"));

@@ -10,7 +10,7 @@ use crate::{
     proto::aux::{boolean, optional, required},
 };
 
-use super::{AcceptanceArgs};
+use super::AcceptanceArgs;
 
 pub async fn await_runners_healthy(
     repository: &crate::data::pgsql::postgres::PostgresRepository,

@@ -172,14 +172,14 @@ impl PostgresRepository {
     ) -> Result<bool, ControlPlaneError> {
         let mut transaction = self.pool.begin().await?;
         let result = sqlx::query(SET_RUNTIME_OBSERVATION_STALE_IF_CURRENT)
-        .bind(deployment_id)
-        .bind(runner_id)
-        .bind(instance_id)
-        .bind(expected_sequence)
-        .bind(expected_last_seen_at)
-        .bind("runtime heartbeat deadline expired")
-        .execute(&mut *transaction)
-        .await?;
+            .bind(deployment_id)
+            .bind(runner_id)
+            .bind(instance_id)
+            .bind(expected_sequence)
+            .bind(expected_last_seen_at)
+            .bind("runtime heartbeat deadline expired")
+            .execute(&mut *transaction)
+            .await?;
         if result.rows_affected() == 0 {
             transaction.rollback().await?;
             return Ok(false);
@@ -203,11 +203,10 @@ impl PostgresRepository {
     pub async fn active_runtime_observations(
         &self,
     ) -> Result<Vec<ActiveRuntimeObservation>, ControlPlaneError> {
-        let rows = sqlx::query_as::<_, ActiveRuntimeObservation>(
-            SELECT_ACTIVE_RUNTIME_OBSERVATIONS,
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let rows =
+            sqlx::query_as::<_, ActiveRuntimeObservation>(SELECT_ACTIVE_RUNTIME_OBSERVATIONS)
+                .fetch_all(&self.pool)
+                .await?;
         Ok(rows)
     }
 }

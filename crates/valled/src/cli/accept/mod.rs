@@ -9,7 +9,6 @@ use crate::{
         aux::{await_result, await_runners_healthy, matching_dead_letter, verify_outputs},
         proto::{AcceptanceReport, Check, JobIdentity},
     },
-
     service::ControlPlane,
 };
 

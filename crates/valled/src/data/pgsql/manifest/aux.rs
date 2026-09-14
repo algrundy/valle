@@ -6,7 +6,9 @@ use uuid::Uuid;
 use valang::ValangManifest;
 
 use crate::{
-    data::pgsql::queries::update::{ACTIVATE_MANIFEST, COMPLETE_SUBMISSION, MARK_SUBMISSION_DEPLOYING},
+    data::pgsql::queries::update::{
+        ACTIVATE_MANIFEST, COMPLETE_SUBMISSION, MARK_SUBMISSION_DEPLOYING,
+    },
     proto::{deploy::DeploymentPlan, error::ControlPlaneError},
 };
 

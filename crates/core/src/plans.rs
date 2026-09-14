@@ -360,24 +360,28 @@ impl ReplicaPolicy {
     /// `baseline - elasticity.down`, rejected (not clamped) if `down`
     /// exceeds `baseline`.
     pub fn minimum(&self) -> anyhow::Result<u32> {
-        self.baseline.checked_sub(self.elasticity.down).ok_or_else(|| {
-            anyhow::anyhow!(
-                "downward elasticity {} exceeds baseline {}",
-                self.elasticity.down,
-                self.baseline
-            )
-        })
+        self.baseline
+            .checked_sub(self.elasticity.down)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "downward elasticity {} exceeds baseline {}",
+                    self.elasticity.down,
+                    self.baseline
+                )
+            })
     }
 
     /// `baseline + elasticity.up`, rejected (not clamped) on overflow.
     pub fn maximum(&self) -> anyhow::Result<u32> {
-        self.baseline.checked_add(self.elasticity.up).ok_or_else(|| {
-            anyhow::anyhow!(
-                "baseline {} plus upward elasticity {} overflows",
-                self.baseline,
-                self.elasticity.up
-            )
-        })
+        self.baseline
+            .checked_add(self.elasticity.up)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "baseline {} plus upward elasticity {} overflows",
+                    self.baseline,
+                    self.elasticity.up
+                )
+            })
     }
 
     /// Whether `desired` falls within the derived `[minimum, maximum]` band.

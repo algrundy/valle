@@ -1,10 +1,9 @@
 //! Job-specific end-to-end acceptance for the local Docker runtime.
 
-use std::{time::Duration};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use valle_core::transport::{ResultEnvelope, WorkEnvelope};
-
 
 pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
 

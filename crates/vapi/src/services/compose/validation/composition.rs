@@ -510,21 +510,35 @@ mod tests {
     #[test]
     fn dangling_source_is_rejected() {
         let diagnostics = validate(
-            vec![symbol("b", "catalog/filing-extractor", SymbolKind::Extractor)],
+            vec![symbol(
+                "b",
+                "catalog/filing-extractor",
+                SymbolKind::Extractor,
+            )],
             vec![link("l1", "missing", "documents", "b", "documents")],
         );
 
-        assert!(codes(&diagnostics).contains(&"dangling_link"), "{diagnostics:#?}");
+        assert!(
+            codes(&diagnostics).contains(&"dangling_link"),
+            "{diagnostics:#?}"
+        );
     }
 
     #[test]
     fn self_link_is_rejected() {
         let diagnostics = validate(
-            vec![symbol("a", "catalog/filing-extractor", SymbolKind::Extractor)],
+            vec![symbol(
+                "a",
+                "catalog/filing-extractor",
+                SymbolKind::Extractor,
+            )],
             vec![link("l1", "a", "records", "a", "documents")],
         );
 
-        assert!(codes(&diagnostics).contains(&"self_link"), "{diagnostics:#?}");
+        assert!(
+            codes(&diagnostics).contains(&"self_link"),
+            "{diagnostics:#?}"
+        );
     }
 
     #[test]
@@ -548,7 +562,11 @@ mod tests {
     fn two_distinct_port_pairs_between_the_same_symbols_are_both_accepted() {
         let diagnostics = validate(
             vec![
-                symbol("extractor", "catalog/filing-extractor", SymbolKind::Extractor),
+                symbol(
+                    "extractor",
+                    "catalog/filing-extractor",
+                    SymbolKind::Extractor,
+                ),
                 symbol("review", "catalog/filing-review", SymbolKind::Indexer),
             ],
             vec![

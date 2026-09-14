@@ -313,7 +313,7 @@ impl ComponentCatalog {
         }
     }
 
-    fn validate(
+    pub(crate) fn validate(
         &self,
         accepts: &BTreeSet<ContractId>,
         emits: &BTreeSet<ContractId>,

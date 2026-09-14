@@ -150,9 +150,7 @@ impl DockerActuator {
     /// Sends SIGTERM to one named container without removing it. Tolerates
     /// the container already being gone or already stopped.
     pub(crate) async fn signal_stop_named(&self, name: &str) -> anyhow::Result<()> {
-        let output = self
-            .docker(&["kill", "--signal", "SIGTERM", name])
-            .await?;
+        let output = self.docker(&["kill", "--signal", "SIGTERM", name]).await?;
         if !output.success
             && !output.stderr.contains("No such container")
             && !output.stderr.contains("is not running")

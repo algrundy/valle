@@ -243,7 +243,14 @@ pub fn test_component_map() -> ComponentMap {
     fn sensitive_setting(name: &str, label: &str, description: &str) -> ConfigurationField {
         ConfigurationField {
             sensitive: true,
-            ..setting(name, label, ConfigurationKind::Text, false, description, &[])
+            ..setting(
+                name,
+                label,
+                ConfigurationKind::Text,
+                false,
+                description,
+                &[],
+            )
         }
     }
 

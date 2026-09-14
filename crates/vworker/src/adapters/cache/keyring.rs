@@ -1,20 +1,10 @@
-use std::{
-    collections::HashMap,
-
-    sync::{
-
-        atomic::{AtomicU64},
-    },
-};
-
+use std::{collections::HashMap, sync::atomic::AtomicU64};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 
-
 use valle_core::{
-
-    objects::{ SignedObjectRef},
+    objects::SignedObjectRef,
     releases::{
         COMPONENT_DESCRIPTOR_PAYLOAD_KIND, COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
         descriptor_signature_payload,
@@ -22,8 +12,6 @@ use valle_core::{
 };
 
 use crate::adapters::cache::aux::validate_key_id;
-
-
 
 #[derive(Clone, Default)]
 pub struct DescriptorKeyring {
