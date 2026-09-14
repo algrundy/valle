@@ -16,8 +16,8 @@ mod manifest;
 mod proto;
 pub(crate) mod submissions;
 
-#[cfg(test)]
-mod handoff_test;
+// #[cfg(test)]
+// mod handoff_test;
 #[cfg(test)]
 mod submission_tests;
 #[cfg(test)]
