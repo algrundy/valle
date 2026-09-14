@@ -1,11 +1,12 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use tokio::sync::Mutex;
 use vact_host_bindings::{exports::valle::vact::guest as abi_guest, valle::vact::host as abi_host};
 use valle_core::{
     components::{ComponentDescriptor, ContractId, HostCapability},
@@ -28,10 +29,26 @@ const MAXIMUM_LOG_FIELDS: usize = 64;
 const MAXIMUM_LOG_FIELD_KEY_BYTES: usize = 128;
 const MAXIMUM_LOG_FIELD_VALUE_BYTES: usize = 2 * 1024;
 const MAXIMUM_PROGRESS_UNIT_BYTES: usize = 128;
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct WasmtimeVactEngine {
     engine: wasmtime::Engine,
     data: Arc<DataClients>,
+    identity: ComponentIdentity,
+    residents: Mutex<HashMap<String, Vec<ResidentComponent>>>,
+}
+
+#[derive(Clone)]
+struct ComponentIdentity {
+    deployment_id: String,
+    runner_id: String,
+    replica: u32,
+}
+
+struct ResidentComponent {
+    store: Store<HostState>,
+    bindings: vact_host_bindings::Component,
+    resource: abi_guest::Component,
 }
 
 impl WasmtimeVactEngine {
@@ -42,11 +59,31 @@ impl WasmtimeVactEngine {
         Ok(Self {
             engine: wasmtime::Engine::new(&config)?,
             data: Arc::new(DataClients::default()),
+            identity: ComponentIdentity {
+                deployment_id: "development".to_owned(),
+                runner_id: "standalone".to_owned(),
+                replica: 0,
+            },
+            residents: Mutex::new(HashMap::new()),
         })
     }
 
     pub fn with_data_clients(mut self, data: Arc<DataClients>) -> Self {
         self.data = data;
+        self
+    }
+
+    pub fn with_component_identity(
+        mut self,
+        deployment_id: impl Into<String>,
+        runner_id: impl Into<String>,
+        replica: u32,
+    ) -> Self {
+        self.identity = ComponentIdentity {
+            deployment_id: deployment_id.into(),
+            runner_id: runner_id.into(),
+            replica,
+        };
         self
     }
 
@@ -82,6 +119,7 @@ impl VactRuntime for WasmtimeVactEngine {
     async fn execute(
         &self,
         component: Arc<CompiledVactComponent>,
+        job_id: &str,
         binding_id: &str,
         configuration: &BTreeMap<String, String>,
         inputs: &[ComponentInput],
@@ -104,6 +142,165 @@ impl VactRuntime for WasmtimeVactEngine {
         // Evaluate the absolute deadline after input preparation so time spent
         // reading an input can never extend a caller-supplied deadline.
         let timeout = effective_timeout(limits, execution)?;
+        let invocation = abi_guest::Invocation {
+            job_id: job_id.to_owned(),
+            execution_id: execution.execution_id.clone(),
+            trace_id: execution.trace_id.clone(),
+            inputs: invocation_inputs,
+        };
+        let context = abi_guest::ComponentContext {
+            deployment_id: self.identity.deployment_id.clone(),
+            runner_id: self.identity.runner_id.clone(),
+            binding_id: binding_id.to_owned(),
+            replica: self.identity.replica,
+        };
+        let configuration = configuration
+            .iter()
+            .map(|(key, value)| abi_guest::ConfigEntry {
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect::<Vec<_>>();
+        let resident_key = resident_key(binding_id, configuration.as_slice(), descriptor, limits);
+        let resident = self
+            .residents
+            .lock()
+            .await
+            .get_mut(&resident_key)
+            .and_then(Vec::pop);
+
+        let invocation_result = tokio::time::timeout(timeout, async {
+            let mut resident = match resident {
+                Some(mut resident) => {
+                    resident.store.data_mut().begin_invocation(
+                        host_inputs,
+                        descriptor.emits.clone(),
+                        descriptor.required_capabilities.clone(),
+                        limits.maximum_output_bytes,
+                        execution,
+                    );
+                    configure_store(&mut resident.store, limits)?;
+                    resident
+                }
+                None => {
+                    self.start_resident(
+                        component,
+                        host_inputs,
+                        descriptor,
+                        limits,
+                        execution,
+                        memory_limit,
+                        &context,
+                        &configuration,
+                    )
+                    .await?
+                }
+            };
+
+            let guest = resident.bindings.valle_vact_guest();
+            let healthy = guest
+                .component()
+                .call_health(&mut resident.store, resident.resource)
+                .await
+                .map_err(runtime_failure)?;
+            if !healthy {
+                let _ = guest
+                    .component()
+                    .call_shutdown(&mut resident.store, resident.resource)
+                    .await;
+                let _ = resident
+                    .resource
+                    .resource_drop_async(&mut resident.store)
+                    .await;
+                return Err(failure(
+                    "component_unhealthy",
+                    "resident component reported unhealthy",
+                ));
+            }
+
+            let outcome = guest
+                .component()
+                .call_process(&mut resident.store, resident.resource, &invocation)
+                .await
+                .map_err(runtime_failure)?
+                .map_err(|guest| ComponentFailure {
+                    code: guest.code,
+                    message: guest.message,
+                    retryable: guest.retryable,
+                })?;
+            let outputs = resident.store.data_mut().finish_outputs()?;
+            validate_outcome(&outcome, &outputs)?;
+            Ok((outputs, resident))
+        })
+        .await
+        .map_err(|_| {
+            failure(
+                "invocation_timeout",
+                format!("component exceeded its {} ms deadline", timeout.as_millis()),
+            )
+        })?;
+        let (outputs, resident) = invocation_result?;
+        self.residents
+            .lock()
+            .await
+            .entry(resident_key)
+            .or_default()
+            .push(resident);
+        Ok(outputs)
+    }
+
+    async fn shutdown(&self) -> Result<(), ComponentFailure> {
+        let residents = std::mem::take(&mut *self.residents.lock().await);
+        let mut first_failure = None;
+        for mut resident in residents.into_values().flatten() {
+            let shutdown = tokio::time::timeout(SHUTDOWN_TIMEOUT, async {
+                resident
+                    .bindings
+                    .valle_vact_guest()
+                    .component()
+                    .call_shutdown(&mut resident.store, resident.resource)
+                    .await
+                    .map_err(runtime_failure)?
+                    .map_err(|guest| ComponentFailure {
+                        code: guest.code,
+                        message: guest.message,
+                        retryable: guest.retryable,
+                    })?;
+                resident
+                    .resource
+                    .resource_drop_async(&mut resident.store)
+                    .await
+                    .map_err(runtime_failure)
+            })
+            .await
+            .map_err(|_| failure("component_shutdown_timeout", "component shutdown timed out"))
+            .and_then(|result| result);
+            if let Err(failure) = shutdown
+                && first_failure.is_none()
+            {
+                first_failure = Some(failure);
+            }
+        }
+        match first_failure {
+            Some(failure) => Err(failure),
+            None => Ok(()),
+        }
+    }
+}
+
+impl WasmtimeVactEngine {
+    #[allow(clippy::too_many_arguments)]
+    async fn start_resident(
+        &self,
+        component: &wasmtime::component::Component,
+        host_inputs: Vec<HostInput>,
+        descriptor: &ComponentDescriptor,
+        limits: &InvocationLimits,
+        execution: &ExecutionContext,
+        memory_limit: usize,
+        context: &abi_guest::ComponentContext,
+        configuration: &[abi_guest::ConfigEntry],
+    ) -> Result<ResidentComponent, ComponentFailure> {
         let host = HostState::new(
             host_inputs,
             descriptor.emits.clone(),
@@ -115,60 +312,99 @@ impl VactRuntime for WasmtimeVactEngine {
                 .trap_on_grow_failure(true)
                 .build(),
         );
-
-        let invocation = abi_guest::Invocation {
-            binding_id: binding_id.to_owned(),
-            inputs: invocation_inputs,
-            configuration: configuration
-                .iter()
-                .map(|(key, value)| abi_guest::ConfigEntry {
-                    key: key.clone(),
-                    value: value.clone(),
-                })
-                .collect(),
-        };
         let mut store = Store::new(&self.engine, host);
         store.limiter(|state| &mut state.store_limits);
-        store
-            .set_fuel(limits.maximum_fuel)
-            .map_err(|error| failure("invalid_invocation_limit", error.to_string()))?;
-        store
-            .fuel_async_yield_interval(Some(limits.maximum_fuel.clamp(1, FUEL_YIELD_INTERVAL)))
-            .map_err(|error| failure("invalid_invocation_limit", error.to_string()))?;
+        configure_store(&mut store, limits)?;
 
         let mut linker = Linker::new(&self.engine);
         vact_host_bindings::Component::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
             .map_err(|error| failure("vact_link_failed", error.to_string()))?;
-
-        let invocation_result = tokio::time::timeout(timeout, async {
-            let bindings =
-                vact_host_bindings::Component::instantiate_async(&mut store, component, &linker)
-                    .await
-                    .map_err(|error| {
-                        failure("component_instantiation_failed", error.to_string())
-                    })?;
-            bindings
-                .valle_vact_guest()
-                .call_process(&mut store, &invocation)
+        let bindings =
+            vact_host_bindings::Component::instantiate_async(&mut store, component, &linker)
                 .await
-                .map_err(runtime_failure)?
-                .map_err(|guest| ComponentFailure {
-                    code: guest.code,
-                    message: guest.message,
-                    retryable: guest.retryable,
-                })
+                .map_err(|error| failure("component_instantiation_failed", error.to_string()))?;
+        let resource = bindings
+            .valle_vact_guest()
+            .call_start(&mut store, context, configuration)
+            .await
+            .map_err(runtime_failure)?
+            .map_err(|guest| ComponentFailure {
+                code: guest.code,
+                message: guest.message,
+                retryable: guest.retryable,
+            })?;
+        Ok(ResidentComponent {
+            store,
+            bindings,
+            resource,
         })
-        .await
-        .map_err(|_| {
-            failure(
-                "invocation_timeout",
-                format!("component exceeded its {} ms deadline", timeout.as_millis()),
-            )
-        })?;
-        invocation_result?;
-
-        store.into_data().finish_outputs()
     }
+}
+
+fn configure_store(
+    store: &mut Store<HostState>,
+    limits: &InvocationLimits,
+) -> Result<(), ComponentFailure> {
+    store
+        .set_fuel(limits.maximum_fuel)
+        .map_err(|error| failure("invalid_invocation_limit", error.to_string()))?;
+    store
+        .fuel_async_yield_interval(Some(limits.maximum_fuel.clamp(1, FUEL_YIELD_INTERVAL)))
+        .map_err(|error| failure("invalid_invocation_limit", error.to_string()))
+}
+
+fn resident_key(
+    binding_id: &str,
+    configuration: &[abi_guest::ConfigEntry],
+    descriptor: &ComponentDescriptor,
+    limits: &InvocationLimits,
+) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(binding_id.as_bytes());
+    hasher.update(descriptor.artifact.digest().hex().as_bytes());
+    for entry in configuration {
+        hasher.update(entry.key.as_bytes());
+        hasher.update(&[0]);
+        hasher.update(entry.value.as_bytes());
+        hasher.update(&[0xff]);
+    }
+    for contract in &descriptor.emits {
+        hasher.update(contract.as_str().as_bytes());
+        hasher.update(&[0]);
+    }
+    for capability in &descriptor.required_capabilities {
+        hasher.update(format!("{capability:?}").as_bytes());
+        hasher.update(&[0]);
+    }
+    hasher.update(&limits.maximum_memory_bytes.to_le_bytes());
+    hasher.update(&limits.maximum_fuel.to_le_bytes());
+    hasher.update(&limits.timeout_ms.to_le_bytes());
+    hasher.update(&limits.maximum_output_bytes.to_le_bytes());
+    hasher.finalize().to_hex().to_string()
+}
+
+fn validate_outcome(
+    outcome: &abi_guest::Outcome,
+    outputs: &[ComponentOutput],
+) -> Result<(), ComponentFailure> {
+    let emitted_records = outputs.iter().try_fold(0_u64, |total, output| {
+        total.checked_add(output.emitted_records).ok_or_else(|| {
+            failure(
+                "invalid_component_outcome",
+                "component output record count overflowed",
+            )
+        })
+    })?;
+    if emitted_records != outcome.emitted_records {
+        return Err(failure(
+            "invalid_component_outcome",
+            format!(
+                "component reported {} emitted records but finalized outputs contain {emitted_records}",
+                outcome.emitted_records
+            ),
+        ));
+    }
+    Ok(())
 }
 
 struct HostInput {
@@ -231,8 +467,28 @@ impl HostState {
         }
     }
 
-    fn finish_outputs(self) -> Result<Vec<ComponentOutput>, ComponentFailure> {
-        self.outputs
+    fn begin_invocation(
+        &mut self,
+        inputs: Vec<HostInput>,
+        allowed_outputs: BTreeSet<ContractId>,
+        capabilities: BTreeSet<HostCapability>,
+        maximum_output_bytes: u64,
+        execution: &ExecutionContext,
+    ) {
+        self.inputs = inputs;
+        self.outputs.clear();
+        self.next_output_handle = 1;
+        self.output_bytes = 0;
+        self.maximum_output_bytes = maximum_output_bytes;
+        self.allowed_outputs = allowed_outputs;
+        self.capabilities = capabilities;
+        self.started = Instant::now();
+        self.execution_id.clone_from(&execution.execution_id);
+        self.trace_id.clone_from(&execution.trace_id);
+    }
+
+    fn finish_outputs(&mut self) -> Result<Vec<ComponentOutput>, ComponentFailure> {
+        std::mem::take(&mut self.outputs)
             .into_values()
             .map(|output| {
                 let emitted_records = output.emitted_records.ok_or_else(|| {

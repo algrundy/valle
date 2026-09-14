@@ -177,6 +177,7 @@ impl VactRuntime for Engine {
     async fn execute(
         &self,
         _component: Arc<CompiledVactComponent>,
+        _job_id: &str,
         _binding_id: &str,
         configuration: &BTreeMap<String, String>,
         _inputs: &[ComponentInput],
@@ -191,6 +192,10 @@ impl VactRuntime for Engine {
             bytes: Bytes::from_static(br#"[{"cik":"123","name":"Acme"}]"#),
             emitted_records: 1,
         }])
+    }
+
+    async fn shutdown(&self) -> Result<(), ComponentFailure> {
+        Ok(())
     }
 }
 

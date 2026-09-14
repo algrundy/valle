@@ -80,6 +80,16 @@ impl ComponentExecutor {
         &self.plan
     }
 
+    pub async fn shutdown(&self) -> Result<(), WorkerError> {
+        self.engine
+            .shutdown()
+            .await
+            .map_err(|failure| WorkerError::Execution {
+                message: format!("{}: {}", failure.code, failure.message),
+                retryable: failure.retryable,
+            })
+    }
+
     /// Runs one job through every security check and the Wasmtime engine, in
     /// the fixed order every runner lane must preserve:
     ///
@@ -167,6 +177,7 @@ impl ComponentExecutor {
             .engine
             .execute(
                 compiled,
+                &job.id,
                 &job.binding_id,
                 &binding.configuration,
                 &inputs,

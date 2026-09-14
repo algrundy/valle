@@ -81,6 +81,7 @@ async fn executes_the_real_csv_component_through_the_vact_host() -> anyhow::Resu
     let outputs = engine
         .execute(
             Arc::clone(&compiled),
+            "job-test",
             "csv-to-json",
             &BTreeMap::from([("output-format".into(), "json".into())]),
             &[ComponentInput {
@@ -100,6 +101,31 @@ async fn executes_the_real_csv_component_through_the_vact_host() -> anyhow::Resu
     let rows: serde_json::Value = serde_json::from_slice(&outputs[0].bytes)?;
     assert_eq!(rows.as_array().map(Vec::len), Some(2));
     assert_eq!(rows[0]["name"], "Apple, Inc.");
+
+    // The second job checks the resident-instance path: the compiled module
+    // and initialized guest resource are both reused with fresh host inputs.
+    let outputs = engine
+        .execute(
+            Arc::clone(&compiled),
+            "job-test-2",
+            "csv-to-json",
+            &BTreeMap::from([("output-format".into(), "json".into())]),
+            &[ComponentInput {
+                contract: ContractId::declared("document.csv")?,
+                artifact: verified(&input_path, &input_bytes)?,
+            }],
+            &descriptor,
+            &limits,
+            &ExecutionContext::public("execution-test-2", "trace-test-2"),
+        )
+        .await
+        .map_err(|failure| anyhow::anyhow!("{}: {}", failure.code, failure.message))?;
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(outputs[0].emitted_records, 2);
+    engine
+        .shutdown()
+        .await
+        .map_err(|failure| anyhow::anyhow!("{}: {}", failure.code, failure.message))?;
     Ok(())
 }
 

@@ -98,6 +98,7 @@ pub(crate) async fn run<R: RunnerInternals>(runner: Arc<R>) -> anyhow::Result<()
 
     match run_loop(&runner).await {
         Ok(()) => {
+            runner.executor().shutdown().await?;
             runner
                 .executor()
                 .record_worker_audit(AuditEventKind::WorkerStopped)
@@ -109,6 +110,7 @@ pub(crate) async fn run<R: RunnerInternals>(runner: Arc<R>) -> anyhow::Result<()
             Ok(())
         }
         Err(error) => {
+            let _ = runner.executor().shutdown().await;
             // Best-effort: the process is exiting on a fatal error either
             // way, and a publication failure here must not mask the
             // original failure.

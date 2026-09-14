@@ -158,13 +158,21 @@ async fn assemble_common(
     };
     let audit = Arc::new(SnoopAuditAdapter::new(jetstream.clone(), audit_subject)?);
 
-    let data = Arc::new(DataClients::from_environment(&plan).await?);
-    let engine = Arc::new(WasmtimeVactEngine::new()?.with_data_clients(data));
-
     let deployment_id = required("VWORKER_DEPLOYMENT_ID")?;
     let instance_id = std::env::var("VWORKER_INSTANCE_ID")
         .or_else(|_| std::env::var("HOSTNAME"))
         .map_err(|_| anyhow::anyhow!("VWORKER_INSTANCE_ID or HOSTNAME is required"))?;
+    let replica = std::env::var("VWORKER_REPLICA")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let data = Arc::new(DataClients::from_environment(&plan).await?);
+    let engine = Arc::new(
+        WasmtimeVactEngine::new()?
+            .with_data_clients(data)
+            .with_component_identity(&deployment_id, &plan.tram_id, replica),
+    );
+
     let plan_digest = ContentDigest::blake3(source.digest)?;
     let worker_identity = Arc::new(valle_core::audit::WorkerIdentity {
         system_id: plan.system_id.clone(),
@@ -207,9 +215,7 @@ async fn assemble_common(
             instance: valle_core::runtime_status::RuntimeInstanceIdentity {
                 instance_id: instance_id.clone(),
                 instance_name: std::env::var("VWORKER_INSTANCE_NAME").unwrap_or(instance_id),
-                replica: std::env::var("VWORKER_REPLICA")
-                    .ok()
-                    .and_then(|value| value.parse().ok()),
+                replica: Some(replica),
             },
         },
     ));

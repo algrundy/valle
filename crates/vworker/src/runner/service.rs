@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use valle_core::{
     components::ComponentType,
     jobs::Job,
-    plans::{RuntimeLane, SystemRunnerPlan, TramPlan},
+    plans::RuntimeLane,
     transport::{ResultPublisher, WorkSource},
 };
 
@@ -20,13 +20,9 @@ use crate::{
 /// receives must target that same binding — the job is never allowed to
 /// select a different one.
 ///
-/// This first pass still consumes jobs one at a time through the same
-/// delivery mechanics as `SystemRunner` and calls the same `process` ABI
-/// through `ComponentExecutor`. Genuine residency (compile once, instantiate
-/// once, handle repeated work) lands once the plan pins the service's
-/// release — see the module-level notes on `ComponentExecutor`.
+/// Jobs use the same delivery mechanics as `SystemRunner`; the runtime keeps
+/// initialized component instances resident and reuses them across work.
 pub struct ServiceRunner {
-    tram: Arc<TramPlan>,
     config: RunnerConfig,
     source: Arc<dyn WorkSource>,
     publisher: Arc<dyn ResultPublisher>,
@@ -62,7 +58,6 @@ impl ServiceRunner {
             "service runner received a non-service binding"
         );
         Ok(Self {
-            tram,
             config,
             source,
             publisher,

@@ -55,6 +55,7 @@ pub trait VactRuntime: Send + Sync {
     async fn execute(
         &self,
         component: Arc<CompiledVactComponent>,
+        job_id: &str,
         binding_id: &str,
         configuration: &BTreeMap<String, String>,
         inputs: &[ComponentInput],
@@ -62,4 +63,8 @@ pub trait VactRuntime: Send + Sync {
         limits: &InvocationLimits,
         execution: &ExecutionContext,
     ) -> Result<Vec<ComponentOutput>, ComponentFailure>;
+
+    /// Gracefully stops all resident component instances owned by this
+    /// runtime. Callers invoke this only after in-flight jobs have drained.
+    async fn shutdown(&self) -> Result<(), ComponentFailure>;
 }
