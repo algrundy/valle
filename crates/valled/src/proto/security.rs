@@ -5,8 +5,11 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
-use valle_core::objects::ContentDigest;
+use valle_core::{
+    objects::ContentDigest, plans::ComponentBinding, services::NativeServiceDescriptor,
+};
 
 const ENVELOPE_SCHEMA_VERSION: u32 = 1;
 const SERVICE_SECURITY_SCHEMA_VERSION: u32 = 1;
@@ -145,8 +148,20 @@ impl SealedResourceEnvelope {
 pub struct VworkerServiceConfig {
     pub schema_version: u32,
     pub service_id: String,
+    /// Immutable native executable and the generated, non-secret Sact
+    /// configuration for this exact deployment revision. Older service plans
+    /// deserialize without it, but a Kubernetes service pod cannot be rendered
+    /// until Valled has resolved and attached it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeServiceRuntime>,
     #[serde(default)]
     pub sealed_resources: Vec<SealedResourceEnvelope>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeServiceRuntime {
+    pub descriptor: NativeServiceDescriptor,
+    pub configuration: Value,
 }
 
 impl VworkerServiceConfig {
@@ -154,8 +169,42 @@ impl VworkerServiceConfig {
         Self {
             schema_version: SERVICE_SECURITY_SCHEMA_VERSION,
             service_id: service_id.into(),
+            native: None,
             sealed_resources: Vec::new(),
         }
+    }
+
+    pub fn attach_native(
+        &mut self,
+        descriptor: NativeServiceDescriptor,
+        configuration: Value,
+        binding: &ComponentBinding,
+    ) -> anyhow::Result<()> {
+        binding.authorize_native_service_descriptor(&descriptor)?;
+        anyhow::ensure!(
+            configuration.is_object(),
+            "native service configuration must be a JSON object"
+        );
+        self.native = Some(NativeServiceRuntime {
+            descriptor,
+            configuration,
+        });
+        Ok(())
+    }
+
+    pub fn native_for(&self, binding: &ComponentBinding) -> anyhow::Result<&NativeServiceRuntime> {
+        let native = self.native.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "service runner `{}` has no resolved native service descriptor",
+                self.service_id
+            )
+        })?;
+        binding.authorize_native_service_descriptor(&native.descriptor)?;
+        anyhow::ensure!(
+            native.configuration.is_object(),
+            "native service configuration must be a JSON object"
+        );
+        Ok(native)
     }
 
     pub fn validate_for(

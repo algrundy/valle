@@ -1,8 +1,12 @@
 mod aux;
 
+use std::collections::BTreeSet;
+
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
-use valang::ValangManifest;
+use valang::{ConfigValue, SystemManifest, ValangManifest};
 use valle_core::plans::{ReplicaPolicy, RuntimeLane, TramPlan};
+use valle_core::services::NativeServiceDescriptor;
 
 use crate::deploy::planner::aux::{deployed_runner, runner};
 use crate::proto::deploy::{ContainerSpec, DeploymentConfig, DeploymentPlan};
@@ -80,4 +84,141 @@ pub fn compile(
         });
     }
     Ok(deployments)
+}
+
+/// Resolves every resident runner to one immutable native-service descriptor
+/// and generates the Sact configuration mounted into that runner's pod.
+///
+/// The descriptor source is deliberately injected. The demo can load a static
+/// descriptor set; the signed VGate release resolver can replace that source
+/// without teaching the Kubernetes renderer about catalogs or registries.
+pub fn attach_native_services(
+    manifest: &ValangManifest,
+    deployments: &mut [DeploymentPlan],
+    descriptors: &[NativeServiceDescriptor],
+) -> anyhow::Result<()> {
+    let mut identities = BTreeSet::new();
+    for descriptor in descriptors {
+        descriptor.validate()?;
+        anyhow::ensure!(
+            identities.insert((
+                descriptor.service_id.as_str().to_owned(),
+                descriptor.version.as_str().to_owned()
+            )),
+            "duplicate native service descriptor `{}@{}`",
+            descriptor.service_id.as_str(),
+            descriptor.version.as_str()
+        );
+    }
+
+    for deployment in deployments {
+        for runner in &mut deployment.runners {
+            let Some(service) = runner.service.as_mut() else {
+                continue;
+            };
+            let binding = runner
+                .plan
+                .bindings
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("service runner has no binding"))?;
+            let system = manifest
+                .systems
+                .iter()
+                .find(|system| system.id == runner.plan.tram_id)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "service runner `{}` has no source system",
+                        runner.plan.tram_id
+                    )
+                })?;
+            let descriptor = resolve_native_service(system, descriptors)?.clone();
+            let configuration =
+                native_service_configuration(deployment.deployment_id, system, &descriptor)?;
+            service.attach_native(descriptor, configuration, binding)?;
+        }
+    }
+    Ok(())
+}
+
+fn resolve_native_service<'a>(
+    system: &SystemManifest,
+    descriptors: &'a [NativeServiceDescriptor],
+) -> anyhow::Result<&'a NativeServiceDescriptor> {
+    let matches = descriptors
+        .iter()
+        .filter(|descriptor| {
+            descriptor.service_id.as_str() == system.uses.name
+                && system
+                    .uses
+                    .version
+                    .as_deref()
+                    .is_none_or(|version| descriptor.version.as_str() == version)
+        })
+        .collect::<Vec<_>>();
+    match matches.as_slice() {
+        [descriptor] => Ok(descriptor),
+        [] => anyhow::bail!(
+            "no native service descriptor resolves `{}`",
+            system.uses.render()
+        ),
+        _ => anyhow::bail!(
+            "native service `{}` resolves to multiple versions; pin a version",
+            system.uses.name
+        ),
+    }
+}
+
+fn native_service_configuration(
+    deployment_id: Uuid,
+    system: &SystemManifest,
+    descriptor: &NativeServiceDescriptor,
+) -> anyhow::Result<Value> {
+    const RESERVED: [&str; 5] = [
+        "schema_version",
+        "deployment_id",
+        "service_id",
+        "runtime",
+        "progress",
+    ];
+    for field in RESERVED {
+        anyhow::ensure!(
+            !system.with.contains_key(field),
+            "service `{}` configuration cannot override Valled-owned field `{field}`",
+            system.id
+        );
+    }
+
+    let mut document = Map::new();
+    document.insert("schema_version".into(), json!(1));
+    document.insert("deployment_id".into(), json!(deployment_id));
+    document.insert("service_id".into(), json!(system.id));
+    document.insert(
+        "runtime".into(),
+        json!({
+            "listen_address": format!("127.0.0.1:{}", descriptor.http.port),
+            "maximum_in_flight": system.runtime.concurrency,
+            "shutdown_grace_seconds": 30,
+            "request_timeout_seconds": 60
+        }),
+    );
+    document.insert("progress".into(), json!({"maximum_detail": "lifecycle"}));
+    for (name, value) in &system.with {
+        document.insert(name.clone(), config_value(value));
+    }
+    Ok(Value::Object(document))
+}
+
+fn config_value(value: &ConfigValue) -> Value {
+    match value {
+        ConfigValue::Text(value) => Value::String(value.clone()),
+        ConfigValue::Int(value) => json!(value),
+        ConfigValue::Bool(value) => json!(value),
+        ConfigValue::List(values) => Value::Array(values.iter().map(config_value).collect()),
+        ConfigValue::Object(values) => Value::Object(
+            values
+                .iter()
+                .map(|(name, value)| (name.clone(), config_value(value)))
+                .collect(),
+        ),
+    }
 }

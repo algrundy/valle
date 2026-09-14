@@ -4,6 +4,7 @@ use object_store::{
     ObjectStore, PutMode, PutOptions, PutPayload, aws::AmazonS3Builder, path::Path,
 };
 use valang::ValangManifest;
+use valle_core::services::NativeServiceDescriptor;
 
 use crate::deploy::{planner, security::ServiceSecurity};
 use crate::proto::deploy::{DeploymentConfig, DeploymentPlan};
@@ -12,6 +13,7 @@ pub struct Deployer {
     config: DeploymentConfig,
     plans: Arc<dyn ObjectStore>,
     service_security: Option<Arc<ServiceSecurity>>,
+    native_services: Vec<NativeServiceDescriptor>,
 }
 
 impl Deployer {
@@ -25,7 +27,8 @@ impl Deployer {
             .with_allow_http(config.minio_allow_http)
             .with_virtual_hosted_style_request(false)
             .build()?;
-        Ok(Self::with_store(config, Arc::new(plans)))
+        let native_services = native_services_from_environment()?;
+        Ok(Self::with_store(config, Arc::new(plans)).with_native_services(native_services))
     }
 
     pub fn with_store(config: DeploymentConfig, plans: Arc<dyn ObjectStore>) -> Self {
@@ -33,7 +36,16 @@ impl Deployer {
             config,
             plans,
             service_security: None,
+            native_services: Vec::new(),
         }
+    }
+
+    /// Installs the immutable native descriptors available to this Valled
+    /// process. This is the demo adapter; a VGate-backed resolver can feed the
+    /// same planner seam once signed native-service releases are published.
+    pub fn with_native_services(mut self, descriptors: Vec<NativeServiceDescriptor>) -> Self {
+        self.native_services = descriptors;
+        self
     }
 
     /// Installs the Valled-only resource sealing pipeline. If configured,
@@ -50,6 +62,7 @@ impl Deployer {
         manifest: &ValangManifest,
     ) -> anyhow::Result<Vec<DeploymentPlan>> {
         let mut deployments = planner::compile(manifest_digest, manifest, &self.config)?;
+        planner::attach_native_services(manifest, &mut deployments, &self.native_services)?;
         if let Some(security) = &self.service_security {
             security.configure(&mut deployments).await?;
         }
@@ -74,6 +87,14 @@ impl Deployer {
         }
         Ok(deployments)
     }
+}
+
+fn native_services_from_environment() -> anyhow::Result<Vec<NativeServiceDescriptor>> {
+    let document =
+        std::env::var("VALLED_NATIVE_SERVICE_DESCRIPTORS_JSON").unwrap_or_else(|_| "[]".into());
+    serde_json::from_str(&document).map_err(|error| {
+        anyhow::anyhow!("VALLED_NATIVE_SERVICE_DESCRIPTORS_JSON is invalid: {error}")
+    })
 }
 
 async fn publish_immutable(store: &dyn ObjectStore, key: &str, bytes: &[u8]) -> anyhow::Result<()> {

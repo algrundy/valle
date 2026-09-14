@@ -9,9 +9,64 @@ use crate::{
     },
 };
 use object_store::memory::InMemory;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 use uuid::Uuid;
 use valang::{CompileOptions, LanguageProfile};
+use valle_core::{
+    components::{
+        ComponentCatalog, ComponentCatalogKind, ComponentExecutionMode, ComponentId,
+        ComponentVersion, ContractId,
+    },
+    objects::{ContentDigest, ObjectRef},
+    services::{
+        NativeServiceDescriptor, OciImageReference, SERVICE_CONFIGURATION_SCHEMA_MEDIA_TYPE,
+        ServiceHttpEndpoint, ServiceResourceKind, ServiceStartup,
+    },
+};
+
+fn fact_store_descriptor() -> anyhow::Result<NativeServiceDescriptor> {
+    let accepts = BTreeSet::from([ContractId::declared("facts")?]);
+    let emits = BTreeSet::new();
+    Ok(NativeServiceDescriptor {
+        service_id: ComponentId::declared("valle:fact-store")?,
+        version: ComponentVersion::declared("1.0.0")?,
+        image: OciImageReference::pinned(
+            "registry.local/valle/fact-store",
+            ContentDigest::sha256("b".repeat(64))?,
+        )?,
+        startup: ServiceStartup {
+            executable: "fact-store".into(),
+            arguments: vec!["serve".into()],
+        },
+        http: ServiceHttpEndpoint {
+            port: 8080,
+            liveness_path: "/health/live".into(),
+            readiness_path: "/health/ready".into(),
+        },
+        configuration_schema: ObjectRef::immutable(
+            "primary",
+            "valle-services",
+            "schemas/fact-store/1.0.0/config.schema.json",
+            ContentDigest::blake3("c".repeat(64))?,
+            128,
+            SERVICE_CONFIGURATION_SCHEMA_MEDIA_TYPE,
+        )?,
+        required_resources: BTreeSet::from([ServiceResourceKind::Postgres]),
+        accepts: accepts.clone(),
+        emits: emits.clone(),
+        catalog: ComponentCatalog::minimal(
+            "catalog/fact-store",
+            "Fact store",
+            "Stores facts through a deployment-pinned backend.",
+            ComponentCatalogKind::Service,
+            ComponentExecutionMode::Resident,
+            "writer",
+            "facts",
+            &accepts,
+            &emits,
+        ),
+    })
+}
 
 #[tokio::test]
 async fn virlang_lowers_to_actionable_k3s_deployments() -> anyhow::Result<()> {
@@ -137,6 +192,11 @@ world demo {
         minio_allow_http: true,
     };
     let mut deployments = crate::deploy::planner::compile("manifest", &manifest, &config)?;
+    crate::deploy::planner::attach_native_services(
+        &manifest,
+        &mut deployments,
+        &[fact_store_descriptor()?],
+    )?;
     let deployment = &mut deployments[0];
     let runner = &mut deployment.runners[0];
     runner
@@ -176,7 +236,25 @@ world demo {
             nats_url: "nats://nats.messaging.svc:4222".into(),
         },
     )?;
-    let pod = &resources["items"][0]["spec"]["template"]["spec"];
+    let items = resources["items"].as_array().unwrap();
+    let config_map = items
+        .iter()
+        .find(|item| item["kind"] == "ConfigMap")
+        .unwrap();
+    let service_configuration: serde_json::Value =
+        serde_json::from_str(config_map["data"]["service.json"].as_str().unwrap())?;
+    assert_eq!(
+        service_configuration["runtime"]["listen_address"],
+        "127.0.0.1:8080"
+    );
+    assert_eq!(service_configuration["service_id"], "fact-store");
+
+    let deployment_resource = items
+        .iter()
+        .find(|item| item["kind"] == "Deployment")
+        .unwrap();
+    let pod = &deployment_resource["spec"]["template"]["spec"];
+    assert_eq!(pod["containers"].as_array().unwrap().len(), 2);
     let environment = pod["containers"][0]["env"].as_array().unwrap();
     assert!(
         environment.iter().any(|entry| {
@@ -191,6 +269,41 @@ world demo {
     assert!(!environment.iter().any(|entry| {
         entry["name"] == "VWORKER_CLICKHOUSE_URL" || entry["name"] == "VWORKER_POSTGRES_URL"
     }));
+    assert!(environment.iter().any(|entry| {
+        entry["name"] == "VWORKER_NATIVE_SERVICE_URL" && entry["value"] == "http://127.0.0.1:8080"
+    }));
+
+    let native = &pod["containers"][1];
+    assert_eq!(native["name"], "service");
+    assert_eq!(
+        native["image"],
+        format!("registry.local/valle/fact-store@sha256:{}", "b".repeat(64))
+    );
+    assert_eq!(native["command"][0], "fact-store");
+    assert_eq!(native["args"][0], "serve");
+    assert!(
+        !native["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "NATS_URL")
+    );
+    for volume in ["service-config", "service-resources", "service-auth"] {
+        assert!(
+            pod["containers"][0]["volumeMounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|mount| mount["name"] == volume)
+        );
+        assert!(
+            native["volumeMounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|mount| mount["name"] == volume)
+        );
+    }
     assert!(pod["volumes"].as_array().unwrap().iter().any(|volume| {
         volume["name"] == "service-identity"
             && volume["secret"]["items"][0]["key"] == "service-identity"

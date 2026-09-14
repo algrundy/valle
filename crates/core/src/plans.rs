@@ -11,6 +11,7 @@ use crate::{
     },
     jobs::InvocationLimits,
     objects::validate_token,
+    services::NativeServiceDescriptor,
     world::{ComponentQuery, SystemAccess},
 };
 
@@ -279,6 +280,44 @@ impl ComponentBinding {
         );
 
         Ok(self.limits.effective(descriptor.default_limits.as_ref()))
+    }
+
+    /// Verifies that a native resident service is no broader than this
+    /// deployment-pinned binding. Native service resource credentials are
+    /// authorized separately by Valled's sealed-resource provider; this check
+    /// binds the executable identity and its data contracts to the plan.
+    pub fn authorize_native_service_descriptor(
+        &self,
+        descriptor: &NativeServiceDescriptor,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.component_type == ComponentType::Service,
+            "native service descriptor was assigned to a non-service binding"
+        );
+        descriptor.validate()?;
+        anyhow::ensure!(
+            descriptor.service_id == self.component_id,
+            "native service id `{}` does not match runner binding `{}`",
+            descriptor.service_id.as_str(),
+            self.component_id.as_str()
+        );
+        if let Some(version) = &self.version {
+            anyhow::ensure!(
+                &descriptor.version == version,
+                "native service version `{}` does not match runner binding version `{}`",
+                descriptor.version.as_str(),
+                version.as_str()
+            );
+        }
+        anyhow::ensure!(
+            descriptor.accepts.is_subset(&self.accepts),
+            "native service accepts a contract not permitted by its runner binding"
+        );
+        anyhow::ensure!(
+            descriptor.emits.is_subset(&self.emits),
+            "native service emits a contract not permitted by its runner binding"
+        );
+        Ok(())
     }
 }
 
