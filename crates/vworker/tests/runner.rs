@@ -1,15 +1,21 @@
-//! Cross-lane tests: `Runner` dispatch, and behavior both `SystemRunner`
-//! and `ServiceRunner` must preserve identically because they share one
-//! `ComponentExecutor` and one delivery loop.
+//! Cross-lane tests: `Runner` dispatch, and the delivery-loop behavior both
+//! lanes preserve identically because they share one loop.
+//!
+//! The two lanes no longer share an executor. Authority checks that belong to
+//! the component lane's descriptor resolution — signature verification,
+//! capability subsetting — are tested here for the system lane only; the
+//! service lane has no descriptor to resolve, and its equivalent binding
+//! checks live in `service_runner.rs`.
 
 mod support;
 
 use std::{collections::BTreeSet, sync::Arc};
 
 use support::{
-    Artifacts, AuditRecorder, BINDING_ID, Engine, FailingPublisher, NoWork, Publisher, QueuedWork,
-    SERVICE_BINDING_ID, binding, capability_ungranted, descriptor, executor, job, object,
-    service_binding, tram,
+    Artifacts, AuditRecorder, BINDING_ID, Engine, FailingPublisher, MockBehavior,
+    MockNativeService, NoWork, Publisher, QueuedWork, ReferencePublisher, binding,
+    capability_ungranted, descriptor, executor, job, native_executor, object, service_binding,
+    tram,
 };
 use valle_core::transport::{Delivery, FailureDisposition};
 use vworker::{Runner, RunnerConfig, ServiceRunner, SystemRunner};
@@ -53,21 +59,19 @@ async fn runner_system_variant_dispatches_to_the_system_runner() -> anyhow::Resu
 
 #[tokio::test]
 async fn runner_service_variant_dispatches_to_the_service_runner() -> anyhow::Result<()> {
-    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
-    let descriptor = descriptor()?;
-    let artifacts = Arc::new(Artifacts::new(descriptor_object, &descriptor));
+    let service = MockNativeService::start(MockBehavior::ok("{}")).await?;
     let audit = Arc::new(AuditRecorder::default());
-    let plan = tram(vec![service_binding()?])?;
-    let executor = executor(
-        Arc::clone(&plan),
-        artifacts,
-        Arc::new(Engine::default()),
+    let executor = native_executor(
+        tram(vec![service_binding()?])?,
+        service.base_url(),
+        service.token_file(),
         audit.clone(),
-    )?;
+    )
+    .await?;
     let runner = ServiceRunner::new(
         RunnerConfig::default(),
         Arc::new(NoWork),
-        Arc::new(Publisher::default()),
+        Arc::new(ReferencePublisher::default()),
         executor,
     )?;
 
@@ -166,140 +170,72 @@ async fn system_runner_dead_letters_a_retryable_failure_at_the_dead_letter_thres
 }
 
 #[tokio::test]
-async fn service_runner_preserves_the_same_retry_behavior() -> anyhow::Result<()> {
-    let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
-    let descriptor = descriptor()?;
-    let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &descriptor));
-    let plan = tram(vec![service_binding()?])?;
-    let executor = executor(
-        Arc::clone(&plan),
-        artifacts,
-        Arc::new(Engine::default()),
-        Arc::new(AuditRecorder::default()),
-    )?;
-    let mut failing_job = job(SERVICE_BINDING_ID, descriptor_object)?;
-    failing_job.attempt = 0;
-    let work = Arc::new(QueuedWork::new(vec![Delivery {
-        token: "delivery-1".into(),
-        job: failing_job,
-    }]));
-    let runner = Arc::new(ServiceRunner::new(
-        RunnerConfig {
-            dead_letter_after_attempt: 3,
-            ..RunnerConfig::default()
-        },
-        Arc::clone(&work) as Arc<dyn valle_core::transport::WorkSource>,
-        Arc::new(FailingPublisher),
-        executor,
-    )?);
-
-    runner.run().await?;
-
-    let failed = work.failed.lock().await;
-    assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0].1, FailureDisposition::Retry);
-    Ok(())
-}
-
-#[tokio::test]
-async fn both_lanes_fail_a_job_whose_descriptor_fails_signature_verification() -> anyhow::Result<()>
-{
+async fn the_component_lane_fails_a_job_whose_descriptor_fails_signature_verification()
+-> anyhow::Result<()> {
     // The `Artifacts` double rejects `resolve_signed` for any object other
-    // than the one it was constructed with, standing in for a descriptor
-    // that fails real signature verification. Both lanes call through the
-    // identical `ComponentExecutor::resolve_descriptor` path, so both must
-    // surface the same artifact error before ever reaching the engine.
+    // than the one it was constructed with, standing in for a descriptor that
+    // fails real signature verification.
+    //
+    // This is a component-lane concern only. The service lane resolves no
+    // descriptor at all: its native image was authorized against the binding
+    // and pinned by digest when Valled rendered the pod, so there is nothing
+    // left to verify at job time.
     let expected_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
     let wrong_object = object("descriptors/tampered.json", "application/json")?;
     let descriptor = descriptor()?;
 
-    let system_artifacts = Arc::new(Artifacts::new(expected_object.clone(), &descriptor));
-    let system_executor = executor(
+    let artifacts = Arc::new(Artifacts::new(expected_object, &descriptor));
+    let executor = executor(
         tram(vec![binding()?])?,
-        system_artifacts,
+        artifacts,
         Arc::new(Engine::default()),
         Arc::new(AuditRecorder::default()),
     )?;
-    let system_runner = SystemRunner::new(
+    let runner = SystemRunner::new(
         RunnerConfig::default(),
         Arc::new(NoWork),
         Arc::new(Publisher::default()),
-        system_executor,
+        executor,
     )?;
-    let system_error = system_runner
-        .process(&job(BINDING_ID, wrong_object.clone())?)
-        .await
-        .expect_err("tampered descriptor must be rejected by the system lane");
-    assert!(matches!(system_error, vworker::WorkerError::Artifact(_)));
 
-    let service_artifacts = Arc::new(Artifacts::new(expected_object, &descriptor));
-    let plan = tram(vec![service_binding()?])?;
-    let service_executor = executor(
-        Arc::clone(&plan),
-        service_artifacts,
-        Arc::new(Engine::default()),
-        Arc::new(AuditRecorder::default()),
-    )?;
-    let service_runner = ServiceRunner::new(
-        RunnerConfig::default(),
-        Arc::new(NoWork),
-        Arc::new(Publisher::default()),
-        service_executor,
-    )?;
-    let service_error = service_runner
-        .process(&job(SERVICE_BINDING_ID, wrong_object)?)
+    let error = runner
+        .process(&job(BINDING_ID, wrong_object)?)
         .await
-        .expect_err("tampered descriptor must be rejected by the service lane");
-    assert!(matches!(service_error, vworker::WorkerError::Artifact(_)));
+        .expect_err("a tampered descriptor must be rejected");
+    assert!(matches!(error, vworker::WorkerError::Artifact(_)));
     Ok(())
 }
 
 #[tokio::test]
-async fn both_lanes_enforce_the_same_capability_and_limit_authority() -> anyhow::Result<()> {
-    // Neither binding grants any host capability; a descriptor that
-    // declares one must be rejected identically by both lanes, via the same
-    // `ComponentBinding::authorize_descriptor` call.
+async fn the_component_lane_enforces_the_bindings_capability_authority() -> anyhow::Result<()> {
+    // The binding grants no host capability; a descriptor that declares one
+    // must be rejected by `ComponentBinding::authorize_descriptor`.
+    //
+    // The service lane's equivalent — a binding's `accepts` and `emits`, and
+    // its output ceiling — is enforced in `service_runner.rs`, because a
+    // native service declares no capabilities to subset.
     let descriptor_object = object("descriptors/csv-to-json-0.1.0.json", "application/json")?;
     let mut over_capable = descriptor()?;
     over_capable.required_capabilities = BTreeSet::from([capability_ungranted()]);
 
-    let system_artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &over_capable));
-    let system_executor = executor(
+    let artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &over_capable));
+    let executor = executor(
         tram(vec![binding()?])?,
-        system_artifacts,
+        artifacts,
         Arc::new(Engine::default()),
         Arc::new(AuditRecorder::default()),
     )?;
-    let system_runner = SystemRunner::new(
+    let runner = SystemRunner::new(
         RunnerConfig::default(),
         Arc::new(NoWork),
         Arc::new(Publisher::default()),
-        system_executor,
+        executor,
     )?;
-    let system_error = system_runner
-        .process(&job(BINDING_ID, descriptor_object.clone())?)
-        .await
-        .expect_err("ungranted capability must be rejected by the system lane");
-    assert!(system_error.to_string().contains("capability"));
 
-    let service_artifacts = Arc::new(Artifacts::new(descriptor_object.clone(), &over_capable));
-    let plan = tram(vec![service_binding()?])?;
-    let service_executor = executor(
-        Arc::clone(&plan),
-        service_artifacts,
-        Arc::new(Engine::default()),
-        Arc::new(AuditRecorder::default()),
-    )?;
-    let service_runner = ServiceRunner::new(
-        RunnerConfig::default(),
-        Arc::new(NoWork),
-        Arc::new(Publisher::default()),
-        service_executor,
-    )?;
-    let service_error = service_runner
-        .process(&job(SERVICE_BINDING_ID, descriptor_object)?)
+    let error = runner
+        .process(&job(BINDING_ID, descriptor_object)?)
         .await
-        .expect_err("ungranted capability must be rejected by the service lane");
-    assert!(service_error.to_string().contains("capability"));
+        .expect_err("an ungranted capability must be rejected");
+    assert!(error.to_string().contains("capability"));
     Ok(())
 }

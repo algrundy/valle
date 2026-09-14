@@ -1,145 +1,23 @@
-use std::{
-    collections::BTreeSet,
-    time::{SystemTime, UNIX_EPOCH},
-};
+//! Valled's deployment-planning half of the service-security contract.
+//!
+//! The wire types this builds on — [`SealedResourceEnvelope`] and friends —
+//! live in [`valle_core::security`], because Vworker's init container must be
+//! able to open exactly what Valled sealed without depending on Valled.
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 use valle_core::{
-    objects::ContentDigest, plans::ComponentBinding, services::NativeServiceDescriptor,
+    plans::ComponentBinding,
+    security::{SealedResourceEnvelope, now_unix_ms},
+    services::NativeServiceDescriptor,
 };
 
-const ENVELOPE_SCHEMA_VERSION: u32 = 1;
 const SERVICE_SECURITY_SCHEMA_VERSION: u32 = 1;
 const MAXIMUM_SEALED_RESOURCES: usize = 16;
-const MAXIMUM_CIPHERTEXT_BYTES: usize = 32 * 1024;
 const MAXIMUM_SERVICE_CIPHERTEXT_BYTES: usize = 64 * 1024;
-
-/// Encryption format used for a sealed resource bundle.
-///
-/// This is deliberately an enum rather than an implied implementation so a
-/// future KMS or OpenPGP backend can coexist with age without changing the
-/// deployment-plan shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EnvelopeAlgorithm {
-    AgeX25519,
-}
-
-/// Public context duplicated inside the encrypted payload. A future Vworker
-/// decryptor must compare every field after decryption before using the
-/// secret, preventing a valid ciphertext from being replayed into another
-/// deployment, runner, service, or resource slot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EnvelopeContext {
-    pub envelope_id: Uuid,
-    pub deployment_id: Uuid,
-    pub world_id: String,
-    pub runner_id: String,
-    pub service_id: String,
-    pub resource_alias: String,
-    pub resource_id: String,
-    pub credential_version: u64,
-    pub recipient_key_id: String,
-    pub created_unix_ms: u64,
-    pub expires_unix_ms: Option<u64>,
-}
-
-impl EnvelopeContext {
-    fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.envelope_id.is_nil(), "sealed envelope id is nil");
-        anyhow::ensure!(
-            !self.deployment_id.is_nil(),
-            "sealed envelope deployment id is nil"
-        );
-        validate_identifier("sealed envelope world id", &self.world_id)?;
-        validate_identifier("sealed envelope runner id", &self.runner_id)?;
-        validate_identifier("sealed envelope service id", &self.service_id)?;
-        validate_identifier("sealed envelope resource alias", &self.resource_alias)?;
-        validate_identifier("sealed envelope resource id", &self.resource_id)?;
-        validate_identifier("sealed envelope recipient key id", &self.recipient_key_id)?;
-        anyhow::ensure!(
-            self.credential_version > 0,
-            "sealed envelope credential version must be positive"
-        );
-        anyhow::ensure!(
-            self.created_unix_ms > 0,
-            "sealed envelope creation time must be positive"
-        );
-        if let Some(expires) = self.expires_unix_ms {
-            anyhow::ensure!(
-                expires > self.created_unix_ms,
-                "sealed envelope expiry must be after its creation time"
-            );
-        }
-        Ok(())
-    }
-}
-
-/// Ciphertext safe to persist in PostgreSQL/MinIO and expose to the runtime.
-/// The corresponding private identity is never represented by this type.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SealedResourceEnvelope {
-    pub schema_version: u32,
-    pub algorithm: EnvelopeAlgorithm,
-    pub context: EnvelopeContext,
-    pub ciphertext_base64: String,
-    pub ciphertext_blake3: String,
-}
-
-impl SealedResourceEnvelope {
-    pub fn new(
-        algorithm: EnvelopeAlgorithm,
-        context: EnvelopeContext,
-        ciphertext: &[u8],
-    ) -> anyhow::Result<Self> {
-        let envelope = Self {
-            schema_version: ENVELOPE_SCHEMA_VERSION,
-            algorithm,
-            context,
-            ciphertext_base64: STANDARD.encode(ciphertext),
-            ciphertext_blake3: blake3::hash(ciphertext).to_hex().to_string(),
-        };
-        envelope.validate()?;
-        Ok(envelope)
-    }
-
-    pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.schema_version == ENVELOPE_SCHEMA_VERSION,
-            "unsupported sealed envelope schema version `{}`",
-            self.schema_version
-        );
-        self.context.validate()?;
-        let ciphertext = self.ciphertext()?;
-        anyhow::ensure!(
-            !ciphertext.is_empty(),
-            "sealed envelope ciphertext is empty"
-        );
-        anyhow::ensure!(
-            ciphertext.len() <= MAXIMUM_CIPHERTEXT_BYTES,
-            "sealed envelope ciphertext is too large"
-        );
-        let declared = ContentDigest::blake3(self.ciphertext_blake3.clone())?;
-        anyhow::ensure!(
-            blake3::hash(&ciphertext).to_hex().as_str() == declared.hex(),
-            "sealed envelope ciphertext digest does not match its bytes"
-        );
-        Ok(())
-    }
-
-    pub fn ciphertext(&self) -> anyhow::Result<Vec<u8>> {
-        anyhow::ensure!(
-            self.ciphertext_base64.len() <= MAXIMUM_CIPHERTEXT_BYTES * 4 / 3 + 8,
-            "sealed envelope ciphertext encoding is too large"
-        );
-        STANDARD
-            .decode(&self.ciphertext_base64)
-            .map_err(|error| anyhow::anyhow!("sealed envelope ciphertext is not base64: {error}"))
-    }
-}
 
 /// Valled-owned runtime configuration for one resident Vworker service.
 /// Ordinary component settings remain in the pinned binding. Only encrypted
@@ -228,7 +106,7 @@ impl VworkerServiceConfig {
             "Vworker service has too many sealed resources"
         );
 
-        let now_unix_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+        let now_unix_ms = now_unix_ms()?;
         let mut aliases = BTreeSet::new();
         let mut ciphertext_bytes = 0usize;
         for envelope in &self.sealed_resources {

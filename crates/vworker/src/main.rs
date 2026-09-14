@@ -29,6 +29,13 @@ async fn main() -> anyhow::Result<()> {
             };
             runner.run().await
         }
+        Command::PrepareNativeService(arguments) => {
+            // An init container: it prints what it materialized, by id, and
+            // exits. The report names no credential.
+            let report = vworker::prepare_native_service(&arguments).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
+        }
         Command::Health(check) => {
             HealthFile::check(
                 &check.health_file,
@@ -37,6 +44,9 @@ async fn main() -> anyhow::Result<()> {
             .await?;
             if check.native_service_readiness {
                 HealthFile::check_native_service_readiness().await?;
+            }
+            if check.native_service_liveness {
+                HealthFile::check_native_service_liveness().await?;
             }
             Ok(())
         }

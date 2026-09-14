@@ -61,7 +61,7 @@ impl SystemRunner {
 
     pub async fn process(&self, job: &Job) -> Result<(), WorkerError> {
         let outputs = self.executor.execute_job(job).await?;
-        common::publish_outputs(&self.publisher, &self.executor, job, &outputs).await
+        common::publish_outputs(&self.publisher, self.executor.as_ref(), job, &outputs).await
     }
 }
 
@@ -75,8 +75,8 @@ impl RunnerInternals for SystemRunner {
         &self.source
     }
 
-    fn executor(&self) -> &Arc<ComponentExecutor> {
-        &self.executor
+    fn lifecycle(&self) -> &dyn common::RunnerLifecycle {
+        self.executor.as_ref()
     }
 
     fn health(&self) -> Option<&Arc<HealthFile>> {

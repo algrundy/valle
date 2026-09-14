@@ -4,10 +4,7 @@ use crate::{
         kubernetes::{KubernetesConfig, render},
         names::runner_workload_name,
     },
-    proto::{
-        deploy::DeploymentConfig,
-        security::{EnvelopeAlgorithm, EnvelopeContext, SealedResourceEnvelope},
-    },
+    proto::deploy::DeploymentConfig,
 };
 use object_store::memory::InMemory;
 use serde_json::json;
@@ -20,6 +17,7 @@ use valle_core::{
         ComponentVersion, ContractId,
     },
     objects::{ContentDigest, ObjectRef},
+    security::{EnvelopeAlgorithm, EnvelopeContext, SealedResourceEnvelope},
     services::{
         NativeServiceDescriptor, OciImageReference, SERVICE_CONFIGURATION_SCHEMA_MEDIA_TYPE,
         ServiceHttpEndpoint, ServiceResourceKind, ServiceStartup,
@@ -292,10 +290,68 @@ world demo {
             entry["name"] == "VWORKER_SERVICE_ID" && entry["value"] == "fact-store"
         })
     );
+    // The ciphertext and the key that opens it belong to the init container.
+    // A process that runs for weeks is a much worse place to hold a private
+    // identity than one that exits in a second.
+    for secret_variable in [
+        "VWORKER_SEALED_RESOURCES_JSON",
+        "VWORKER_SERVICE_IDENTITY_FILE",
+    ] {
+        assert!(
+            !environment
+                .iter()
+                .any(|entry| entry["name"] == secret_variable),
+            "{secret_variable} reached the long-running worker"
+        );
+    }
     assert!(
-        environment
+        !pod["containers"][0]["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|mount| mount["name"] == "service-identity"),
+        "the long-running worker mounted the private identity"
+    );
+
+    let init = pod["initContainers"].as_array().unwrap();
+    assert_eq!(init.len(), 1);
+    let prepare = &init[0];
+    assert_eq!(prepare["name"], "prepare-native-service");
+    assert_eq!(prepare["image"], "registry.local/vworker:dev");
+    assert_eq!(prepare["args"][0], "prepare-native-service");
+    let prepare_environment = prepare["env"].as_array().unwrap();
+    for (name, value) in [
+        ("VWORKER_WORLD_ID", deployment.world_id.as_str()),
+        ("VWORKER_RUNNER_ID", "fact-store"),
+        ("VWORKER_SERVICE_ID", "fact-store"),
+        (
+            "VWORKER_SERVICE_IDENTITY_FILE",
+            "/run/secrets/valle/service-identity.age",
+        ),
+        ("VWORKER_SERVICE_RESOURCE_DIR", "/run/valle/resources"),
+    ] {
+        assert!(
+            prepare_environment
+                .iter()
+                .any(|entry| entry["name"] == name && entry["value"] == value),
+            "the init container is missing {name}"
+        );
+    }
+    assert!(
+        prepare_environment
             .iter()
             .any(|entry| entry["name"] == "VWORKER_SEALED_RESOURCES_JSON")
+    );
+    let prepare_mounts = prepare["volumeMounts"].as_array().unwrap();
+    assert!(
+        prepare_mounts
+            .iter()
+            .any(|mount| { mount["name"] == "service-resources" && mount["readOnly"].is_null() })
+    );
+    assert!(
+        prepare_mounts
+            .iter()
+            .any(|mount| { mount["name"] == "service-identity" && mount["readOnly"] == true })
     );
     assert!(!environment.iter().any(|entry| {
         entry["name"] == "VWORKER_CLICKHOUSE_URL" || entry["name"] == "VWORKER_POSTGRES_URL"
@@ -435,10 +491,13 @@ fn a_service_runner_renders_vworker_beside_exactly_one_native_service() -> anyho
             "service-lane {probe} must include the pod-local Sact readiness gate"
         );
     }
+    // Liveness gates on the service's own `/health/live`, which stays true
+    // through a backend outage — so an outage still makes the pod unready
+    // without restarting anything, while a wedged Sact process is restarted
+    // instead of leaving the pod unready forever.
     assert_eq!(
         containers[0]["livenessProbe"]["exec"]["command"],
-        json!(["vworker", "health"]),
-        "a backend outage must not restart an otherwise live Vworker"
+        json!(["vworker", "health", "--native-service-liveness"])
     );
 
     // Sact is pod-local and reached over localhost HTTP. It is not a NATS
@@ -473,6 +532,165 @@ fn a_service_runner_renders_vworker_beside_exactly_one_native_service() -> anyho
             .iter()
             .all(|item| item["kind"] == "Deployment" || item["kind"] == "ConfigMap")
     );
+    Ok(())
+}
+
+#[test]
+fn every_container_in_a_pod_runs_as_the_same_non_root_account() -> anyhow::Result<()> {
+    let deployment = mixed_lane_deployment()?;
+    let resources = render(&deployment, &kubernetes_config())?;
+
+    for item in resources["items"].as_array().unwrap() {
+        if item["kind"] != "Deployment" {
+            continue;
+        }
+        let security = &item["spec"]["template"]["spec"]["securityContext"];
+        assert_eq!(security["runAsNonRoot"], true);
+        // Pinned at the pod level, not left to each image's `USER`. The Sact
+        // image is built independently of Valled, and the init container
+        // writes it credentials as mode 0600 — two different non-root uids
+        // would make those files unreadable to the service that needs them.
+        assert_eq!(security["runAsUser"], 10001);
+        assert_eq!(security["runAsGroup"], 10001);
+        assert_eq!(security["fsGroup"], 10001);
+
+        // No container may override the pod's account back to something else.
+        let containers = item["spec"]["template"]["spec"]["containers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(
+                item["spec"]["template"]["spec"]["initContainers"]
+                    .as_array()
+                    .unwrap(),
+            );
+        for container in containers {
+            assert!(
+                container["securityContext"]["runAsUser"].is_null(),
+                "{} overrides the pod's account",
+                container["name"]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_service_lane_liveness_probe_can_restart_a_wedged_native_service() -> anyhow::Result<()> {
+    let deployment = mixed_lane_deployment()?;
+    let resources = render(&deployment, &kubernetes_config())?;
+    let items = resources["items"].as_array().unwrap();
+
+    let service_name = runner_workload_name(deployment.deployment_id, "fact-store");
+    let vworker = &items
+        .iter()
+        .find(|item| item["kind"] == "Deployment" && item["metadata"]["name"] == *service_name)
+        .expect("the service runner is rendered as a Deployment")["spec"]["template"]["spec"]["containers"]
+        [0];
+
+    // Liveness and readiness ask different questions and must not share a
+    // gate. A backend outage makes the service unready and must restart
+    // nothing; a wedged process is alive-looking and must be restarted, or
+    // the pod stays unready forever with nothing to fix it.
+    assert_eq!(
+        vworker["livenessProbe"]["exec"]["command"],
+        json!(["vworker", "health", "--native-service-liveness"])
+    );
+    assert_eq!(
+        vworker["readinessProbe"]["exec"]["command"],
+        json!(["vworker", "health", "--native-service-readiness"])
+    );
+
+    // The system lane has no native service, so both stay Vworker's own
+    // heartbeat.
+    let system_name = runner_workload_name(deployment.deployment_id, "worker");
+    let system = &items
+        .iter()
+        .find(|item| item["kind"] == "Deployment" && item["metadata"]["name"] == *system_name)
+        .expect("the system runner is rendered as a Deployment")["spec"]["template"]["spec"]["containers"]
+        [0];
+    for probe in ["livenessProbe", "readinessProbe", "startupProbe"] {
+        assert_eq!(
+            system[probe]["exec"]["command"],
+            json!(["vworker", "health"]),
+            "system-lane {probe}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_service_with_no_sealed_resources_renders_no_init_container() -> anyhow::Result<()> {
+    let deployment = mixed_lane_deployment()?;
+    // `mixed_lane_deployment` never installs a ServiceSecurity, so this
+    // service has nothing to decrypt.
+    assert!(
+        deployment
+            .runners
+            .iter()
+            .filter_map(|runner| runner.service.as_ref())
+            .all(|service| service.sealed_resources.is_empty())
+    );
+
+    let resources = render(&deployment, &kubernetes_config())?;
+
+    for item in resources["items"].as_array().unwrap() {
+        if item["kind"] != "Deployment" {
+            continue;
+        }
+        let pod = &item["spec"]["template"]["spec"];
+        assert_eq!(
+            pod["initContainers"].as_array().unwrap().len(),
+            0,
+            "a service with no credentials needs nothing decrypted for it"
+        );
+        assert!(
+            !pod["volumes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|volume| volume["name"] == "service-identity"),
+            "the private identity must not be projected where it is not needed"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_sact_container_only_ever_reads_the_resources_the_init_container_wrote() -> anyhow::Result<()>
+{
+    let deployment = mixed_lane_deployment()?;
+    let resources = render(&deployment, &kubernetes_config())?;
+    let items = resources["items"].as_array().unwrap();
+
+    let service_name = runner_workload_name(deployment.deployment_id, "fact-store");
+    let pod = &items
+        .iter()
+        .find(|item| item["kind"] == "Deployment" && item["metadata"]["name"] == *service_name)
+        .expect("the service runner is rendered as a Deployment")["spec"]["template"]["spec"];
+
+    // Both long-running containers mount the shared volume read-only. Only
+    // the init container may write into it, which is what makes the resource
+    // directory immutable for the life of the pod.
+    for container in [0, 1] {
+        let mount = pod["containers"][container]["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|mount| mount["name"] == "service-resources")
+            .expect("both containers mount the resource volume");
+        assert_eq!(mount["readOnly"], true, "container {container}");
+    }
+
+    // And the volume itself is memory backed: a decrypted credential must
+    // never touch a node's disk.
+    let volume = pod["volumes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|volume| volume["name"] == "service-resources")
+        .expect("the resource volume is declared");
+    assert_eq!(volume["emptyDir"]["medium"], "Memory");
     Ok(())
 }
 

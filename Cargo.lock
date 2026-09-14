@@ -847,10 +847,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64",
+ "blake3",
  "bytes",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
+ "uuid 1.23.4",
 ]
 
 [[package]]
@@ -5403,6 +5406,7 @@ version = "0.1.0"
 name = "vworker"
 version = "0.1.0"
 dependencies = [
+ "age",
  "anyhow",
  "async-nats 0.44.2",
  "async-trait",
@@ -5423,8 +5427,10 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid 1.23.4",
  "vact-host-bindings",
  "wasmtime",
+ "zeroize",
 ]
 
 [[package]]

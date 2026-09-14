@@ -5,13 +5,12 @@ use valle_core::{
     components::ComponentType,
     jobs::Job,
     plans::RuntimeLane,
-    transport::{ResultPublisher, WorkSource},
+    transport::{PublishedResultPublisher, WorkSource},
 };
 
 use crate::{
-    HealthFile, WorkerError,
+    HealthFile, NativeServiceExecutor, WorkerError,
     adapters::RuntimeStatusPublisher,
-    executor::ComponentExecutor,
     runner::common::{self, RunnerConfig, RunnerInternals},
 };
 
@@ -20,13 +19,16 @@ use crate::{
 /// receives must target that same binding — the job is never allowed to
 /// select a different one.
 ///
-/// Jobs use the same delivery mechanics as `SystemRunner`; the runtime keeps
-/// initialized component instances resident and reuses them across work.
+/// Delivery mechanics — NATS receive/ack/fail, concurrency, retry,
+/// dead-lettering, heartbeat — are identical to `SystemRunner`'s. What differs
+/// is everything below `handle_job`: work goes to the authenticated localhost
+/// service beside this process rather than to Wasmtime, and the references it
+/// returns are published as they are rather than materialized.
 pub struct ServiceRunner {
     config: RunnerConfig,
     source: Arc<dyn WorkSource>,
-    publisher: Arc<dyn ResultPublisher>,
-    executor: Arc<ComponentExecutor>,
+    publisher: Arc<dyn PublishedResultPublisher>,
+    executor: Arc<NativeServiceExecutor>,
     binding_id: String,
     health: Option<Arc<HealthFile>>,
     runtime_status: Option<Arc<RuntimeStatusPublisher>>,
@@ -36,8 +38,8 @@ impl ServiceRunner {
     pub fn new(
         config: RunnerConfig,
         source: Arc<dyn WorkSource>,
-        publisher: Arc<dyn ResultPublisher>,
-        executor: Arc<ComponentExecutor>,
+        publisher: Arc<dyn PublishedResultPublisher>,
+        executor: Arc<NativeServiceExecutor>,
     ) -> anyhow::Result<Self> {
         config.validate()?;
 
@@ -94,7 +96,7 @@ impl ServiceRunner {
         }
 
         let outputs = self.executor.execute_job(job).await?;
-        common::publish_outputs(&self.publisher, &self.executor, job, &outputs).await
+        common::publish_references(&self.publisher, self.executor.as_ref(), job, &outputs).await
     }
 }
 
@@ -108,8 +110,8 @@ impl RunnerInternals for ServiceRunner {
         &self.source
     }
 
-    fn executor(&self) -> &Arc<ComponentExecutor> {
-        &self.executor
+    fn lifecycle(&self) -> &dyn common::RunnerLifecycle {
+        self.executor.as_ref()
     }
 
     fn health(&self) -> Option<&Arc<HealthFile>> {

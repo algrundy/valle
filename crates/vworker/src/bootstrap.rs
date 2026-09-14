@@ -1,8 +1,11 @@
+use std::path::PathBuf;
+
 use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 use valle_core::plans::{RuntimeLane, TramPlan};
 
-use crate::PlanBlobStore;
+use crate::{PlanBlobStore, service_resources::ServiceIdentity};
 
 const MAXIMUM_PLAN_BYTES: usize = 4 * 1024 * 1024;
 
@@ -21,6 +24,69 @@ pub enum Command {
     Run(WorkerBootstrap),
     /// Check only the local worker heartbeat used by container probes.
     Health(HealthCheck),
+    /// Decrypt this deployment's sealed resources into the shared in-memory
+    /// volume, then exit. This is an init-container step: it is the only
+    /// place the private service identity is ever read, and the
+    /// long-running worker never runs it.
+    PrepareNativeService(PrepareNativeService),
+}
+
+/// Arguments for the sealed-resource init container.
+///
+/// Every one of these is injected separately by Valled. None is derived from
+/// another or inferred from the pod, so a single wrong value fails the
+/// envelope's context check rather than being quietly reconstructed.
+#[derive(Debug, Clone, Args)]
+pub struct PrepareNativeService {
+    /// The JSON array of sealed envelopes from this runner's service plan.
+    /// Ciphertext only — safe to carry in the pod spec.
+    #[arg(long, env = "VWORKER_SEALED_RESOURCES_JSON")]
+    pub sealed_resources_json: String,
+
+    /// The mounted private age identity. Read once, here, and mounted into no
+    /// other container.
+    #[arg(long, env = "VWORKER_SERVICE_IDENTITY_FILE")]
+    pub identity_file: PathBuf,
+
+    /// The memory-backed volume shared with the Sact service, which mounts it
+    /// read-only.
+    #[arg(
+        long,
+        env = "VWORKER_SERVICE_RESOURCE_DIR",
+        default_value = "/run/valle/resources"
+    )]
+    pub output_directory: PathBuf,
+
+    #[arg(long, env = "VWORKER_DEPLOYMENT_ID")]
+    pub deployment_id: Uuid,
+
+    #[arg(long, env = "VWORKER_WORLD_ID")]
+    pub world_id: String,
+
+    #[arg(long, env = "VWORKER_RUNNER_ID")]
+    pub runner_id: String,
+
+    #[arg(long, env = "VWORKER_SERVICE_ID")]
+    pub service_id: String,
+}
+
+impl PrepareNativeService {
+    /// The pod identity every sealed envelope must name.
+    pub fn identity(&self) -> anyhow::Result<ServiceIdentity> {
+        anyhow::ensure!(
+            !self.deployment_id.is_nil(),
+            "the deployment id for a sealed-resource bundle is nil"
+        );
+        validate_segment("world id", &self.world_id)?;
+        validate_segment("runner id", &self.runner_id)?;
+        validate_segment("service id", &self.service_id)?;
+        Ok(ServiceIdentity {
+            deployment_id: self.deployment_id,
+            world_id: self.world_id.clone(),
+            runner_id: self.runner_id.clone(),
+            service_id: self.service_id.clone(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Args)]
@@ -30,16 +96,22 @@ pub struct HealthCheck {
         env = "VWORKER_HEALTH_FILE",
         default_value = "/tmp/vworker-health"
     )]
-    pub health_file: std::path::PathBuf,
+    pub health_file: PathBuf,
 
     #[arg(long, env = "VWORKER_HEALTH_MAX_AGE_SECONDS", default_value_t = 90)]
     pub maximum_age_seconds: u64,
 
     /// Also require the pod-local native service to report ready. Valled uses
-    /// this on service-lane startup/readiness probes; system-lane and liveness
-    /// probes remain limited to Vworker's own heartbeat.
+    /// this on service-lane startup and readiness probes.
     #[arg(long)]
     pub native_service_readiness: bool,
+
+    /// Also require the pod-local native service to report live. Valled uses
+    /// this on the service-lane liveness probe, so a wedged Sact process is
+    /// restarted rather than leaving the pod unready forever. Deliberately
+    /// separate from readiness: a backend outage must not restart anything.
+    #[arg(long)]
+    pub native_service_liveness: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -74,7 +146,7 @@ pub struct WorkerBootstrap {
         env = "VWORKER_HEALTH_FILE",
         default_value = "/tmp/vworker-health"
     )]
-    pub health_file: std::path::PathBuf,
+    pub health_file: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

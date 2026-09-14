@@ -10,6 +10,7 @@ use valled::{
     deploy::{
         actuate::Deployer,
         runtime::{K3sActuator, K3sRuntimeConfig, RuntimeActuator},
+        security::service_security_from_environment,
     },
     proto::deploy::DeploymentConfig,
     transport::{
@@ -74,7 +75,10 @@ async fn run_daemon() -> anyhow::Result<()> {
     let batch_size = environment_i64("VALLED_CLAIM_BATCH", 32)?;
     let activation_timeout =
         Duration::from_secs(environment_u64("VALLED_ACTIVATION_TIMEOUT_SECONDS", 60)?);
-    let deployer = Deployer::new(DeploymentConfig::from_environment()?)?;
+    let mut deployer = Deployer::new(DeploymentConfig::from_environment()?)?;
+    if let Some(security) = service_security_from_environment()? {
+        deployer = deployer.with_service_security(security);
+    }
 
     // One NATS client/JetStream context for the process, shared (via cloned
     // handles) by the outbox relay and the runtime-events consumer, rather

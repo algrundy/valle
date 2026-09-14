@@ -7,11 +7,15 @@ use valle_core::{
     jobs::Job,
     runtime::ComponentOutput,
     runtime_status::RuntimeEventKind,
-    transport::{Delivery, FailureDisposition, ResultPublisher, WorkSource},
+    transport::{
+        Delivery, FailureDisposition, PublishedOutput, PublishedResultPublisher, ResultPublisher,
+        WorkSource,
+    },
 };
 
 use crate::{
-    HealthFile, WorkerError, adapters::RuntimeStatusPublisher, executor::ComponentExecutor,
+    HealthFile, NativeServiceExecutor, WorkerError, adapters::RuntimeStatusPublisher,
+    executor::ComponentExecutor,
 };
 
 #[derive(Debug, Clone)]
@@ -49,27 +53,73 @@ impl RunnerConfig {
     }
 }
 
+/// The three things the shared delivery loop needs from an executor, and
+/// nothing else.
+///
+/// The loop audits a worker's lifecycle, audits each job's disposition, and
+/// stops the executor on the way out. None of that is specific to Wasmtime, so
+/// naming a concrete `ComponentExecutor` here would have forced the service
+/// lane to construct an engine it never calls. Keeping the trait this narrow
+/// is what lets both lanes share one loop without sharing a runtime.
+#[async_trait]
+pub(crate) trait RunnerLifecycle: Send + Sync + 'static {
+    async fn shutdown(&self) -> Result<(), WorkerError>;
+    async fn record_worker_audit(&self, event: AuditEventKind) -> Result<(), WorkerError>;
+    async fn record_job_audit(&self, job: &Job, event: AuditEventKind) -> Result<(), WorkerError>;
+}
+
+#[async_trait]
+impl RunnerLifecycle for ComponentExecutor {
+    async fn shutdown(&self) -> Result<(), WorkerError> {
+        ComponentExecutor::shutdown(self).await
+    }
+
+    async fn record_worker_audit(&self, event: AuditEventKind) -> Result<(), WorkerError> {
+        ComponentExecutor::record_worker_audit(self, event).await
+    }
+
+    async fn record_job_audit(&self, job: &Job, event: AuditEventKind) -> Result<(), WorkerError> {
+        ComponentExecutor::record_job_audit(self, job, event).await
+    }
+}
+
+#[async_trait]
+impl RunnerLifecycle for NativeServiceExecutor {
+    async fn shutdown(&self) -> Result<(), WorkerError> {
+        NativeServiceExecutor::shutdown(self).await
+    }
+
+    async fn record_worker_audit(&self, event: AuditEventKind) -> Result<(), WorkerError> {
+        NativeServiceExecutor::record_worker_audit(self, event).await
+    }
+
+    async fn record_job_audit(&self, job: &Job, event: AuditEventKind) -> Result<(), WorkerError> {
+        NativeServiceExecutor::record_job_audit(self, job, event).await
+    }
+}
+
 /// Accessors every runner lane exposes so the delivery loop, health
 /// reporting, and audit plumbing below are implemented exactly once. Lanes
-/// differ only in `handle_job`: the system runner accepts any bound job; the
-/// service runner additionally pins every job to its one resident binding.
+/// differ only in `handle_job`: the system runner runs any bound job through
+/// Wasmtime; the service runner pins every job to its one resident binding and
+/// calls the native service beside it.
 #[async_trait]
 pub(crate) trait RunnerInternals: Send + Sync + 'static {
     fn config(&self) -> &RunnerConfig;
     fn source(&self) -> &Arc<dyn WorkSource>;
-    fn executor(&self) -> &Arc<ComponentExecutor>;
+    fn lifecycle(&self) -> &dyn RunnerLifecycle;
     fn health(&self) -> Option<&Arc<HealthFile>>;
     fn runtime_status(&self) -> Option<&Arc<RuntimeStatusPublisher>>;
 
     async fn handle_job(&self, job: &Job) -> Result<(), WorkerError>;
 }
 
-/// Publishes outputs and records `ResultPublished`, in that order, exactly
-/// as both runner lanes need to after a successful `ComponentExecutor::
-/// execute_job`.
+/// Materializes component bytes, publishes the references, and records
+/// `ResultPublished` — in that order, which is the order the component lane
+/// needs: nothing is announced before it is durable.
 pub(crate) async fn publish_outputs(
     publisher: &Arc<dyn ResultPublisher>,
-    executor: &ComponentExecutor,
+    lifecycle: &dyn RunnerLifecycle,
     job: &Job,
     outputs: &[ComponentOutput],
 ) -> Result<(), WorkerError> {
@@ -77,7 +127,7 @@ pub(crate) async fn publish_outputs(
         .publish(job, outputs)
         .await
         .map_err(|error| WorkerError::Publication(error.to_string()))?;
-    executor
+    lifecycle
         .record_job_audit(
             job,
             AuditEventKind::ResultPublished {
@@ -87,10 +137,43 @@ pub(crate) async fn publish_outputs(
         .await
 }
 
+/// Publishes references a native service already made durable, then records
+/// `ResultPublished`.
+///
+/// The service lane has nothing to materialize: the bytes were written by the
+/// service, and downloading them here only to upload them again would produce
+/// a second object saying the same thing.
+pub(crate) async fn publish_references(
+    publisher: &Arc<dyn PublishedResultPublisher>,
+    lifecycle: &dyn RunnerLifecycle,
+    job: &Job,
+    outputs: &[PublishedOutput],
+) -> Result<(), WorkerError> {
+    publisher
+        .publish_references(job, outputs)
+        .await
+        .map_err(|error| WorkerError::Publication(error.to_string()))?;
+    lifecycle
+        .record_job_audit(
+            job,
+            AuditEventKind::ResultPublished {
+                outputs: outputs
+                    .iter()
+                    .map(|output| valle_core::audit::AuditOutput {
+                        contract: output.contract.clone(),
+                        size_bytes: output.object.size_bytes(),
+                        emitted_records: output.emitted_records,
+                    })
+                    .collect(),
+            },
+        )
+        .await
+}
+
 pub(crate) async fn run<R: RunnerInternals>(runner: Arc<R>) -> anyhow::Result<()> {
     publish_runtime_status(&*runner, RuntimeEventKind::Started).await?;
     runner
-        .executor()
+        .lifecycle()
         .record_worker_audit(AuditEventKind::WorkerStarted)
         .await?;
     mark_healthy(&*runner).await?;
@@ -98,9 +181,9 @@ pub(crate) async fn run<R: RunnerInternals>(runner: Arc<R>) -> anyhow::Result<()
 
     match run_loop(&runner).await {
         Ok(()) => {
-            runner.executor().shutdown().await?;
+            runner.lifecycle().shutdown().await?;
             runner
-                .executor()
+                .lifecycle()
                 .record_worker_audit(AuditEventKind::WorkerStopped)
                 .await?;
             if let Some(health) = runner.health() {
@@ -110,7 +193,7 @@ pub(crate) async fn run<R: RunnerInternals>(runner: Arc<R>) -> anyhow::Result<()
             Ok(())
         }
         Err(error) => {
-            let _ = runner.executor().shutdown().await;
+            let _ = runner.lifecycle().shutdown().await;
             // Best-effort: the process is exiting on a fatal error either
             // way, and a publication failure here must not mask the
             // original failure.
@@ -148,7 +231,7 @@ async fn run_loop<R: RunnerInternals>(runner: &Arc<R>) -> anyhow::Result<()> {
                 break;
             }
             _ = heartbeat.tick() => {
-                runner.executor().record_worker_audit(AuditEventKind::WorkerHeartbeat).await?;
+                runner.lifecycle().record_worker_audit(AuditEventKind::WorkerHeartbeat).await?;
                 publish_runtime_status(&**runner, RuntimeEventKind::Heartbeat).await?;
                 mark_healthy(&**runner).await?;
             }
@@ -178,7 +261,7 @@ async fn process_delivery<R: RunnerInternals>(
     match runner.handle_job(&delivery.job).await {
         Ok(()) => {
             if let Err(error) = runner
-                .executor()
+                .lifecycle()
                 .record_job_audit(
                     &delivery.job,
                     AuditEventKind::JobFinished {
@@ -213,7 +296,7 @@ async fn process_delivery<R: RunnerInternals>(
                 FailureDisposition::DeadLetter => JobDisposition::DeadLetter,
             };
             let _audit_result = runner
-                .executor()
+                .lifecycle()
                 .record_job_audit(
                     &delivery.job,
                     AuditEventKind::JobFinished {

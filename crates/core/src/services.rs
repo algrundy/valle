@@ -6,10 +6,30 @@ use crate::{
     components::{
         ComponentCatalog, ComponentExecutionMode, ComponentId, ComponentVersion, ContractId,
     },
-    objects::{ContentDigest, DigestAlgorithm, ObjectRef},
+    context::ExecutionContext,
+    jobs::TypedObjectRef,
+    objects::{ContentDigest, DigestAlgorithm, ObjectRef, validate_token},
+    transport::PublishedOutput,
 };
 
 pub const SERVICE_CONFIGURATION_SCHEMA_MEDIA_TYPE: &str = "application/schema+json";
+
+/// Headers carrying the end-user identity a colocated Vworker has already
+/// authenticated, on its way to the Sact service beside it.
+///
+/// The mounted bearer token proves only *who is calling*: the Vworker in this
+/// pod. It says nothing about *on whose behalf*. Keeping tenant identity in
+/// headers rather than in request JSON preserves the rule that a caller can
+/// never name its own principal in a body a handler deserializes — the
+/// authenticator is still the only thing that may construct an authoritative
+/// context.
+pub const VALLE_PRINCIPAL_HEADER: &str = "x-valle-principal-id";
+pub const VALLE_SPACE_HEADER: &str = "x-valle-space-id";
+/// The deployment the caller believes it is addressing. A service refuses a
+/// request whose value is not the immutable `deployment_id` in its own
+/// configuration, so a token that leaks cannot be replayed into another
+/// revision.
+pub const VALLE_DEPLOYMENT_HEADER: &str = "x-valle-deployment-id";
 
 /// A container image reference that cannot lose its immutable content pin.
 ///
@@ -189,6 +209,130 @@ impl NativeServiceDescriptor {
             "native service catalog execution mode must be resident"
         );
         self.catalog.validate(&self.accepts, &self.emits)
+    }
+}
+
+/// The one path a Vworker calls on the Sact service beside it.
+///
+/// It is fixed for every native service, and that is the point: Vworker must
+/// never learn that `vreader` reads and `vwriter` writes. A worker that
+/// switched on a service id would have to be redeployed to add a third
+/// service, and would be a place where orchestration logic could accumulate
+/// inside the very component that is supposed to have none.
+pub const NATIVE_SERVICE_INVOCATION_PATH: &str = "/v1/invoke";
+
+/// The invocation contract's schema version. Both halves of the call carry it,
+/// so a rolling upgrade that pairs mismatched images fails loudly at the first
+/// job rather than quietly at the first unfamiliar field.
+pub const NATIVE_SERVICE_PROTOCOL_VERSION: u32 = 1;
+
+/// One unit of work, handed from Vworker to its colocated native service.
+///
+/// Everything here the service already had the authority to act on: the
+/// binding was pinned by Valled, the inputs are immutable references the
+/// worker authorized, and the identity travels in headers rather than in this
+/// body — a caller that could name its own principal in a document a handler
+/// deserializes would be authorizing itself.
+///
+/// What is deliberately absent matters as much: no NATS subject, no plan
+/// location, no credential, no Valang.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeServiceInvocation {
+    pub schema_version: u32,
+    pub job_id: String,
+    /// The job's idempotency key, so a service that retries a commit can
+    /// reconcile rather than repeat it.
+    pub idempotency_key: String,
+    pub execution: ExecutionContext,
+    /// The deployment-pinned binding this work runs against. The service
+    /// resolves it in its own plan and refuses anything it does not find.
+    pub binding_id: String,
+    pub inputs: Vec<TypedObjectRef>,
+}
+
+impl NativeServiceInvocation {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.schema_version == NATIVE_SERVICE_PROTOCOL_VERSION,
+            "unsupported native service invocation schema version `{}`",
+            self.schema_version
+        );
+        validate_token("job id", &self.job_id)?;
+        validate_token("idempotency key", &self.idempotency_key)?;
+        validate_token("component binding id", &self.binding_id)?;
+        validate_token("execution id", &self.execution.execution_id)?;
+        validate_token("trace id", &self.execution.trace_id)?;
+        anyhow::ensure!(
+            !self.inputs.is_empty(),
+            "native service invocation has no inputs"
+        );
+        Ok(())
+    }
+}
+
+/// What a native service produced.
+///
+/// Outputs are **references**, never bodies. A service that has already
+/// written a result to object storage has no reason to stream it back through
+/// Vworker only for Vworker to write it again, and a protocol that allowed it
+/// would put every service's result size into the worker's memory budget.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeServiceResult {
+    pub schema_version: u32,
+    pub outputs: Vec<PublishedOutput>,
+}
+
+impl NativeServiceResult {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.schema_version == NATIVE_SERVICE_PROTOCOL_VERSION,
+            "unsupported native service result schema version `{}`",
+            self.schema_version
+        );
+        // An ObjectRef has already validated its own store, bucket, key, and
+        // digest during deserialization; what is left is the size, which a
+        // caller uses to decide whether a binding's ceiling was respected.
+        for output in &self.outputs {
+            anyhow::ensure!(
+                output.object.size_bytes() > 0,
+                "native service returned an empty object for contract `{}`",
+                output.contract.as_str()
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The failure body every Sact service already returns, named here so Vworker
+/// can decode it without depending on the Sact runtime.
+///
+/// `retryable` is the service's own disposition, and Vworker honors it within
+/// the bounds its status-code mapping allows: a service may decline to be
+/// retried, but it cannot talk a worker into retrying a 403.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeServiceFailure {
+    #[serde(default)]
+    pub request_id: Option<String>,
+    pub code: String,
+    pub message: String,
+    #[serde(default)]
+    pub retryable: bool,
+}
+
+impl std::fmt::Display for NativeServiceFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.request_id {
+            Some(request_id) => {
+                write!(
+                    formatter,
+                    "{} ({}): {}",
+                    self.code, request_id, self.message
+                )
+            }
+            None => write!(formatter, "{}: {}", self.code, self.message),
+        }
     }
 }
 

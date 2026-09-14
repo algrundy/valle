@@ -50,27 +50,45 @@ impl HealthFile {
         Ok(())
     }
 
-    /// Checks the resident Sact service through the pod-local address Valled
-    /// injected. This keeps Kubernetes and Sact decoupled: Vworker remains the
-    /// pod orchestrator, while the service only exposes its ordinary localhost
+    /// Checks whether the resident Sact service should be sent new work.
+    ///
+    /// This keeps Kubernetes and Sact decoupled: Vworker remains the pod
+    /// orchestrator, while the service only exposes its ordinary localhost
     /// health contract.
     pub async fn check_native_service_readiness() -> anyhow::Result<()> {
-        let base = std::env::var("VWORKER_NATIVE_SERVICE_URL")?;
-        let path = std::env::var("VWORKER_NATIVE_SERVICE_READINESS_PATH")?;
-        let endpoint = native_service_endpoint(&base, &path)?;
-        let response = reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()?
-            .get(endpoint)
-            .send()
-            .await?;
-        anyhow::ensure!(
-            response.status().is_success(),
-            "native service is not ready: HTTP {}",
-            response.status()
-        );
-        Ok(())
+        check_native_service("VWORKER_NATIVE_SERVICE_READINESS_PATH", "ready").await
     }
+
+    /// Checks whether the resident Sact service is still alive.
+    ///
+    /// Readiness and liveness answer different questions and belong on
+    /// different probes. A service whose backend is briefly away is unready
+    /// but perfectly alive, and restarting it would turn an outage into a
+    /// restart loop. A service whose event loop has wedged is the opposite: it
+    /// holds its port, fails readiness forever, and nothing ever restarts it —
+    /// so the pod sits permanently unready with no way out. Answering liveness
+    /// from the service's own `/health/live` is what closes that second case.
+    pub async fn check_native_service_liveness() -> anyhow::Result<()> {
+        check_native_service("VWORKER_NATIVE_SERVICE_LIVENESS_PATH", "alive").await
+    }
+}
+
+async fn check_native_service(path_variable: &str, expectation: &str) -> anyhow::Result<()> {
+    let base = std::env::var("VWORKER_NATIVE_SERVICE_URL")?;
+    let path = std::env::var(path_variable)?;
+    let endpoint = native_service_endpoint(&base, &path)?;
+    let response = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()?
+        .get(endpoint)
+        .send()
+        .await?;
+    anyhow::ensure!(
+        response.status().is_success(),
+        "native service is not {expectation}: HTTP {}",
+        response.status()
+    );
+    Ok(())
 }
 
 fn native_service_endpoint(base: &str, path: &str) -> anyhow::Result<reqwest::Url> {
@@ -84,6 +102,8 @@ fn native_service_endpoint(base: &str, path: &str) -> anyhow::Result<reqwest::Ur
         "native service health endpoint must use pod-local HTTP"
     );
     let loopback = endpoint.host_str().is_some_and(|host| {
+        // A URL renders an IPv6 host bracketed; `IpAddr` does not parse those.
+        let host = host.trim_start_matches('[').trim_end_matches(']');
         host == "localhost"
             || host
                 .parse::<std::net::IpAddr>()

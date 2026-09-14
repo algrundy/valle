@@ -76,7 +76,31 @@ pub trait WorkSource: Send + Sync {
     ) -> anyhow::Result<()>;
 }
 
+/// Publishes component output: bytes that must first be materialized into
+/// durable object storage, because NATS carries references and not
+/// potentially multi-megabyte payloads.
 #[async_trait]
 pub trait ResultPublisher: Send + Sync {
     async fn publish(&self, job: &Job, outputs: &[ComponentOutput]) -> anyhow::Result<()>;
+}
+
+/// Publishes output that is *already* durable.
+///
+/// A native service writes its result to object storage itself and hands back
+/// the reference. Round-tripping those bytes through the worker — download,
+/// re-hash, re-upload — would double the storage traffic, put every service's
+/// result size into the worker's memory budget, and produce a second object
+/// that says the same thing as the first. So the service lane publishes what
+/// the service already published.
+///
+/// This is deliberately a second, narrow trait rather than a widened
+/// [`ResultPublisher`]: the component lane's byte-oriented contract is
+/// unchanged, and its implementations and tests do not move.
+#[async_trait]
+pub trait PublishedResultPublisher: Send + Sync {
+    async fn publish_references(
+        &self,
+        job: &Job,
+        outputs: &[PublishedOutput],
+    ) -> anyhow::Result<()>;
 }

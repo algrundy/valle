@@ -20,5 +20,6 @@ pub mod policy;
 pub mod releases;
 pub mod runtime;
 pub mod runtime_status;
+pub mod security;
 pub mod services;
 pub mod transport;

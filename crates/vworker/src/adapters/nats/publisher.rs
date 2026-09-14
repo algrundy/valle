@@ -6,7 +6,7 @@ use valle_core::{
     jobs::Job,
     objects::{ContentDigest, ObjectRef},
     runtime::ComponentOutput,
-    transport::{PublishedOutput, ResultEnvelope, ResultPublisher},
+    transport::{PublishedOutput, PublishedResultPublisher, ResultEnvelope, ResultPublisher},
 };
 
 use crate::adapters::nats::aux::{validate_exact_subject, validate_object_prefix};
@@ -82,15 +82,13 @@ impl NatsResultPublisher {
             emitted_records: output.emitted_records,
         })
     }
-}
 
-#[async_trait]
-impl ResultPublisher for NatsResultPublisher {
-    async fn publish(&self, job: &Job, outputs: &[ComponentOutput]) -> anyhow::Result<()> {
-        let mut published = Vec::with_capacity(outputs.len());
-        for output in outputs {
-            published.push(self.materialize(job, output).await?);
-        }
+    /// Publishes one result envelope for already-durable outputs.
+    ///
+    /// The message id is derived from the job, so a redelivered job that
+    /// produces the same result is deduplicated by JetStream rather than
+    /// appearing twice downstream.
+    async fn announce(&self, job: &Job, outputs: Vec<PublishedOutput>) -> anyhow::Result<()> {
         let envelope = ResultEnvelope {
             schema_version: 1,
             system_id: self.system_id.clone(),
@@ -99,7 +97,7 @@ impl ResultPublisher for NatsResultPublisher {
             execution_id: job.execution.execution_id.clone(),
             trace_id: job.execution.trace_id.clone(),
             binding_id: job.binding_id.clone(),
-            outputs: published,
+            outputs,
         };
         let mut headers = async_nats::HeaderMap::new();
         headers.insert("Nats-Msg-Id", format!("{}:result", job.id));
@@ -112,5 +110,31 @@ impl ResultPublisher for NatsResultPublisher {
             .await?
             .await?;
         Ok(())
+    }
+}
+
+/// The component lane: bytes are materialized into object storage first, and
+/// the envelope carries the references that materialization produced.
+#[async_trait]
+impl ResultPublisher for NatsResultPublisher {
+    async fn publish(&self, job: &Job, outputs: &[ComponentOutput]) -> anyhow::Result<()> {
+        let mut published = Vec::with_capacity(outputs.len());
+        for output in outputs {
+            published.push(self.materialize(job, output).await?);
+        }
+        self.announce(job, published).await
+    }
+}
+
+/// The service lane: the native service already wrote these objects, so the
+/// worker announces them rather than downloading and re-uploading their bytes.
+#[async_trait]
+impl PublishedResultPublisher for NatsResultPublisher {
+    async fn publish_references(
+        &self,
+        job: &Job,
+        outputs: &[PublishedOutput],
+    ) -> anyhow::Result<()> {
+        self.announce(job, outputs.to_vec()).await
     }
 }

@@ -4,7 +4,7 @@ use object_store::{
     ObjectStore, PutMode, PutOptions, PutPayload, aws::AmazonS3Builder, path::Path,
 };
 use valang::ValangManifest;
-use valle_core::services::NativeServiceDescriptor;
+use valle_core::services::{NativeServiceDescriptor, ServiceResourceKind};
 
 use crate::deploy::{planner, security::ServiceSecurity};
 use crate::proto::deploy::{DeploymentConfig, DeploymentPlan};
@@ -63,8 +63,14 @@ impl Deployer {
     ) -> anyhow::Result<Vec<DeploymentPlan>> {
         let mut deployments = planner::compile(manifest_digest, manifest, &self.config)?;
         planner::attach_native_services(manifest, &mut deployments, &self.native_services)?;
-        if let Some(security) = &self.service_security {
-            security.configure(&mut deployments).await?;
+        match &self.service_security {
+            Some(security) => security.configure(&mut deployments).await?,
+            // Nothing below this point can supply a credential, so a service
+            // that needs one must fail here — before a plan is published, a
+            // candidate is staged, or a pod is rendered. A deployment that got
+            // as far as a running pod with an empty resource directory would
+            // pass every probe and fail on first use.
+            None => refuse_credentialed_services(&deployments)?,
         }
 
         for deployment in &deployments {
@@ -87,6 +93,38 @@ impl Deployer {
         }
         Ok(deployments)
     }
+}
+
+/// Rejects any resolved native service that declares required resource kinds
+/// while no sealing pipeline is installed.
+fn refuse_credentialed_services(deployments: &[DeploymentPlan]) -> anyhow::Result<()> {
+    for deployment in deployments {
+        for runner in &deployment.runners {
+            let Some(descriptor) = runner
+                .service
+                .as_ref()
+                .and_then(|service| service.native.as_ref())
+                .map(|native| &native.descriptor)
+            else {
+                continue;
+            };
+            anyhow::ensure!(
+                descriptor.required_resources.is_empty(),
+                "service `{}` in world `{}` requires {} credentials, but no service \
+                 security is configured; set VALLED_SERVICE_RESOURCES_FILE, \
+                 VALLED_SERVICE_RECIPIENT_KEY_ID, and VALLED_SERVICE_RECIPIENT_KEYS_JSON",
+                runner.plan.tram_id,
+                deployment.world_id,
+                descriptor
+                    .required_resources
+                    .iter()
+                    .map(ServiceResourceKind::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+    Ok(())
 }
 
 fn native_services_from_environment() -> anyhow::Result<Vec<NativeServiceDescriptor>> {

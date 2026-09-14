@@ -22,6 +22,28 @@ pub const ANNOTATION_PLAN_DIGEST: &str = "valle.dev/plan-digest";
 /// sequence to run.
 const TERMINATION_GRACE_PERIOD_SECONDS: u32 = 30;
 
+/// The memory-backed volume the init container writes decrypted resources to
+/// and the Sact service reads them from.
+const SERVICE_RESOURCE_DIR: &str = "/run/valle/resources";
+/// Where the private age identity is projected, for the init container alone.
+const SERVICE_IDENTITY_DIR: &str = "/run/secrets/valle";
+const SERVICE_IDENTITY_FILE: &str = "/run/secrets/valle/service-identity.age";
+
+/// The uid/gid every container in a Valle pod runs as.
+///
+/// This is pinned at the **pod** level rather than left to each image's
+/// `USER`, and that is load-bearing for the service lane: the init container
+/// writes decrypted credentials into a shared volume as mode `0600`, and the
+/// Sact container beside it is an independently built image whose own `USER`
+/// Valled does not control. `runAsNonRoot` alone would let those two be
+/// different non-root users, and a `0600` file is unreadable across that gap —
+/// the service would start, pass its config check, and fail to resolve its
+/// first connection. Pinning the id here makes "non-root" mean one specific
+/// account. `fsGroup` additionally fixes the group ownership Kubernetes gives
+/// the shared volume itself.
+const RUN_AS_UID: u32 = 10001;
+const RUN_AS_GID: u32 = 10001;
+
 #[derive(Debug, Clone)]
 pub struct KubernetesConfig {
     pub namespace: String,
@@ -92,6 +114,7 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
         ];
         let mut service_container = None;
         let mut service_config_map = None;
+        let mut init_containers: Vec<Value> = Vec::new();
         if let Some(service) = &runner.service {
             service.validate_for(
                 deployment.deployment_id,
@@ -141,7 +164,8 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
                 }),
                 json!({
                     "name": "service-resources",
-                    "mountPath": "/run/valle/resources"
+                    "mountPath": SERVICE_RESOURCE_DIR,
+                    "readOnly": true
                 }),
                 json!({
                     "name": "service-auth",
@@ -227,18 +251,52 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
                 }
             }));
             if !service.sealed_resources.is_empty() {
-                environment.push(env(
-                    "VWORKER_SEALED_RESOURCES_JSON",
-                    &serde_json::to_string(&service.sealed_resources)?,
-                ));
-                environment.push(env(
-                    "VWORKER_SERVICE_IDENTITY_FILE",
-                    "/run/secrets/valle/service-identity.age",
-                ));
-                volume_mounts.push(json!({
-                    "name": "service-identity",
-                    "mountPath": "/run/secrets/valle",
-                    "readOnly": true
+                // The private identity and the ciphertext go to the init
+                // container and nowhere else. The long-running Vworker
+                // orchestrates the service; it has no reason to hold the key
+                // that opens the service's credentials, and a container that
+                // runs for weeks is a much worse place to keep one than a
+                // container that exits in a second.
+                init_containers.push(json!({
+                    "name": "prepare-native-service",
+                    "image": deployment.container.image,
+                    "imagePullPolicy": "IfNotPresent",
+                    "args": ["prepare-native-service"],
+                    "env": [
+                        env(
+                            "VWORKER_SEALED_RESOURCES_JSON",
+                            &serde_json::to_string(&service.sealed_resources)?,
+                        ),
+                        env("VWORKER_DEPLOYMENT_ID", &deployment_id),
+                        env("VWORKER_WORLD_ID", &deployment.world_id),
+                        env("VWORKER_RUNNER_ID", &runner.plan.tram_id),
+                        env("VWORKER_SERVICE_ID", &service.service_id),
+                        env(
+                            "VWORKER_SERVICE_IDENTITY_FILE",
+                            SERVICE_IDENTITY_FILE,
+                        ),
+                        env("VWORKER_SERVICE_RESOURCE_DIR", SERVICE_RESOURCE_DIR),
+                    ],
+                    "securityContext": {
+                        "allowPrivilegeEscalation": false,
+                        "readOnlyRootFilesystem": true,
+                        "capabilities": {"drop": ["ALL"]}
+                    },
+                    "volumeMounts": [
+                        {
+                            "name": "service-resources",
+                            "mountPath": SERVICE_RESOURCE_DIR
+                        },
+                        {
+                            "name": "service-identity",
+                            "mountPath": SERVICE_IDENTITY_DIR,
+                            "readOnly": true
+                        }
+                    ],
+                    "resources": {
+                        "requests": {"cpu": "50m", "memory": "64Mi"},
+                        "limits": {"cpu": "500m", "memory": "128Mi"}
+                    }
                 }));
                 volumes.push(json!({
                     "name": "service-identity",
@@ -275,12 +333,23 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
                 ));
             }
         }
+        // Readiness and liveness ask different questions of the same pod, so
+        // the service lane extends them with different gates. Readiness adds
+        // the service's `/health/ready`, which goes false during a drain or a
+        // backend outage and must not restart anything. Liveness adds its
+        // `/health/live`, so a Sact process that has wedged while holding its
+        // port is restarted instead of leaving the pod unready forever.
         let readiness_command = if service_container.is_some() {
             vec!["vworker", "health", "--native-service-readiness"]
         } else {
             vec!["vworker", "health"]
         };
         let startup_command = readiness_command.clone();
+        let liveness_command = if service_container.is_some() {
+            vec!["vworker", "health", "--native-service-liveness"]
+        } else {
+            vec!["vworker", "health"]
+        };
         let mut containers = vec![json!({
             "name": "vworker",
             "image": deployment.container.image,
@@ -303,7 +372,7 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
                 "periodSeconds": 10
             },
             "livenessProbe": {
-                "exec": {"command": ["vworker", "health"]},
+                "exec": {"command": liveness_command},
                 "periodSeconds": 30,
                 "failureThreshold": 3
             },
@@ -340,9 +409,13 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
                     "metadata": {"labels": labels},
                     "spec": {
                         "terminationGracePeriodSeconds": TERMINATION_GRACE_PERIOD_SECONDS,
+                        "initContainers": init_containers,
                         "automountServiceAccountToken": false,
                         "securityContext": {
                             "runAsNonRoot": true,
+                            "runAsUser": RUN_AS_UID,
+                            "runAsGroup": RUN_AS_GID,
+                            "fsGroup": RUN_AS_GID,
                             "seccompProfile": {"type": "RuntimeDefault"}
                         },
                         "containers": containers,
