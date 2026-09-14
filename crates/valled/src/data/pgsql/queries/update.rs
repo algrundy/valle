@@ -219,9 +219,6 @@ pub const DELETE_DEPLOYMENT_RUNTIME_INSTANCES: &str =
 pub const DELETE_WORLD_ACTIVE_SYSTEM_PLANS: &str =
     "DELETE FROM active_ecs_system_plans WHERE world_id = $1";
 
-pub const DELETE_RUNTIME_INSTANCE_REPLICA: &str =
-    "DELETE FROM runtime_instances WHERE deployment_id = $1 AND worker_id = $2 AND replica = $3";
-
 pub const SET_RUNTIME_OBSERVATION_STALE_IF_CURRENT: &str = r#"
 UPDATE runtime_observations
 SET status = 'failed', last_error = $6

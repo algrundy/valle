@@ -34,6 +34,12 @@ pub struct HealthCheck {
 
     #[arg(long, env = "VWORKER_HEALTH_MAX_AGE_SECONDS", default_value_t = 90)]
     pub maximum_age_seconds: u64,
+
+    /// Also require the pod-local native service to report ready. Valled uses
+    /// this on service-lane startup/readiness probes; system-lane and liveness
+    /// probes remain limited to Vworker's own heartbeat.
+    #[arg(long)]
+    pub native_service_readiness: bool,
 }
 
 #[derive(Debug, Clone, Args)]

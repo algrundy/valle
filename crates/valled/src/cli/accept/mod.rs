@@ -1,4 +1,4 @@
-//! Job-specific end-to-end acceptance for the local Docker runtime.
+//! Job-specific end-to-end acceptance for a deployed world.
 mod aux;
 mod proto;
 
@@ -13,7 +13,7 @@ use crate::{
 };
 
 use super::{AcceptanceArgs, schedule};
-use crate::deploy::runtime::docker::{COMMANDS_STREAM, DEAD_LETTER_STREAM};
+use crate::deploy::runtime::{COMMANDS_STREAM, DEAD_LETTER_STREAM};
 
 pub async fn run(args: &AcceptanceArgs) -> anyhow::Result<()> {
     let work = schedule::load_work(&args.work_file)?;

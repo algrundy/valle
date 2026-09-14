@@ -20,7 +20,7 @@ use crate::{
     deploy::{
         actuate::Deployer,
         runtime::{
-            DrainStatus, ExpectedInstance, InstanceProbe, RunnerOutcome, RuntimeActuator,
+            DrainStatus, RunnerObservation, RunnerOutcome, RunnerTarget, RuntimeActuator,
             RuntimeCleanup,
         },
     },
@@ -29,8 +29,7 @@ use crate::{
 
 #[derive(Default)]
 struct InspectionCountingActuator {
-    probe_calls: AtomicUsize,
-    prune_calls: AtomicUsize,
+    converge_calls: AtomicUsize,
     sweep_calls: AtomicUsize,
 }
 
@@ -59,20 +58,12 @@ impl RuntimeActuator for InspectionCountingActuator {
         })
     }
 
-    async fn probe_instance(&self, _expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe> {
-        self.probe_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(InstanceProbe::Failed {
-            instance_name: "unused".into(),
-            reason: "unused".into(),
-        })
-    }
-
-    async fn prune_unexpected(
+    async fn converge(
         &self,
-        _deployment_id: Uuid,
-        _expected_names: &[String],
-    ) -> anyhow::Result<Vec<String>> {
-        self.prune_calls.fetch_add(1, Ordering::SeqCst);
+        _deployment: &DeploymentPlan,
+        _targets: &[RunnerTarget],
+    ) -> anyhow::Result<Vec<RunnerObservation>> {
+        self.converge_calls.fetch_add(1, Ordering::SeqCst);
         Ok(Vec::new())
     }
 
@@ -82,10 +73,6 @@ impl RuntimeActuator for InspectionCountingActuator {
     ) -> anyhow::Result<Vec<String>> {
         self.sweep_calls.fetch_add(1, Ordering::SeqCst);
         Ok(Vec::new())
-    }
-
-    fn instance_name(&self, deployment_id: Uuid, runner_id: &str, replica: u32) -> String {
-        format!("{deployment_id}-{runner_id}-{replica}")
     }
 }
 

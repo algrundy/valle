@@ -49,6 +49,58 @@ impl HealthFile {
         );
         Ok(())
     }
+
+    /// Checks the resident Sact service through the pod-local address Valled
+    /// injected. This keeps Kubernetes and Sact decoupled: Vworker remains the
+    /// pod orchestrator, while the service only exposes its ordinary localhost
+    /// health contract.
+    pub async fn check_native_service_readiness() -> anyhow::Result<()> {
+        let base = std::env::var("VWORKER_NATIVE_SERVICE_URL")?;
+        let path = std::env::var("VWORKER_NATIVE_SERVICE_READINESS_PATH")?;
+        let endpoint = native_service_endpoint(&base, &path)?;
+        let response = reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()?
+            .get(endpoint)
+            .send()
+            .await?;
+        anyhow::ensure!(
+            response.status().is_success(),
+            "native service is not ready: HTTP {}",
+            response.status()
+        );
+        Ok(())
+    }
+}
+
+fn native_service_endpoint(base: &str, path: &str) -> anyhow::Result<reqwest::Url> {
+    anyhow::ensure!(
+        path.starts_with('/'),
+        "native service readiness path must be absolute"
+    );
+    let mut endpoint = reqwest::Url::parse(base)?;
+    anyhow::ensure!(
+        endpoint.scheme() == "http",
+        "native service health endpoint must use pod-local HTTP"
+    );
+    let loopback = endpoint.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    anyhow::ensure!(
+        loopback,
+        "native service health endpoint must be loopback-only"
+    );
+    anyhow::ensure!(
+        endpoint.username().is_empty() && endpoint.password().is_none(),
+        "native service health endpoint cannot contain credentials"
+    );
+    endpoint.set_path(path);
+    endpoint.set_query(None);
+    endpoint.set_fragment(None);
+    Ok(endpoint)
 }
 
 fn unix_seconds() -> anyhow::Result<u64> {
@@ -71,6 +123,16 @@ mod tests {
                 .await
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn native_service_health_is_confined_to_loopback() -> anyhow::Result<()> {
+        let endpoint = native_service_endpoint("http://127.0.0.1:8080", "/health/ready")?;
+        assert_eq!(endpoint.as_str(), "http://127.0.0.1:8080/health/ready");
+        assert!(native_service_endpoint("http://service:8080", "/health/ready").is_err());
+        assert!(native_service_endpoint("https://127.0.0.1:8080", "/health/ready").is_err());
+        assert!(native_service_endpoint("http://127.0.0.1:8080", "health/ready").is_err());
         Ok(())
     }
 }

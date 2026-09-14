@@ -1,4 +1,4 @@
-//! Job-specific end-to-end acceptance for the local Docker runtime.
+//! Job-specific end-to-end acceptance for a deployed world.
 
 use std::{sync::Arc, time::Duration};
 

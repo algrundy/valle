@@ -1,7 +1,26 @@
 use serde_json::{Value, json};
 
-use crate::deploy::names::resource_name;
+use crate::deploy::names::{runner_config_map_name, runner_workload_name};
 use crate::proto::deploy::DeploymentPlan;
+
+/// Ownership labels stamped on every object Valled manages, on both the
+/// object itself and the pod template it produces. The actuator selects,
+/// verifies, and sweeps by these and never by a resource name.
+pub const LABEL_MANAGED_BY: &str = "app.kubernetes.io/managed-by";
+pub const LABEL_DEPLOYMENT_ID: &str = "valle.dev/deployment-id";
+pub const LABEL_WORLD_ID: &str = "valle.dev/world-id";
+pub const LABEL_RUNNER_ID: &str = "valle.dev/runner-id";
+pub const MANAGED_BY: &str = "valled";
+
+/// The runner's full immutable plan digest. An annotation rather than a
+/// label: a blake3 hex digest is longer than a label value may be.
+pub const ANNOTATION_PLAN_DIGEST: &str = "valle.dev/plan-digest";
+
+/// How long Kubernetes waits for a terminating pod to stop on its own before
+/// forcing it away. Ordinary scale-down is a replica-count change, so this is
+/// the whole graceful-stop mechanism — there is no separate signal/wait/remove
+/// sequence to run.
+const TERMINATION_GRACE_PERIOD_SECONDS: u32 = 30;
 
 #[derive(Debug, Clone)]
 pub struct KubernetesConfig {
@@ -21,16 +40,17 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
     let deployment_id = deployment.deployment_id.to_string();
     let mut items = Vec::new();
     for runner in &deployment.runners {
-        let name = resource_name(&format!(
-            "valle-{}-{}",
-            deployment.world_id, runner.plan.tram_id
-        ));
+        // Revision-scoped: the active and the candidate revision of one
+        // world share runner ids and may both exist, so the object name must
+        // carry the deployment identity rather than the world's.
+        let name = runner_workload_name(deployment.deployment_id, &runner.plan.tram_id);
         let labels = json!({
             "app.kubernetes.io/name": "vworker",
             "app.kubernetes.io/instance": name,
-            "valle.dev/deployment-id": deployment_id,
-            "valle.dev/world-id": deployment.world_id,
-            "valle.dev/runner-id": runner.plan.tram_id,
+            LABEL_MANAGED_BY: MANAGED_BY,
+            LABEL_DEPLOYMENT_ID: deployment_id,
+            LABEL_WORLD_ID: deployment.world_id,
+            LABEL_RUNNER_ID: runner.plan.tram_id,
         });
         let mut environment = vec![
             env("VWORKER_PLAN_STORE", runner.object.store_id()),
@@ -87,11 +107,8 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
             let descriptor = &native.descriptor;
             // ConfigMaps are immutable and deployment-scoped. A new revision
             // must never mutate the active revision's service configuration.
-            let service_config_name = resource_name(&format!(
-                "valle-{}-{}-service-config",
-                deployment.deployment_id.simple(),
-                runner.plan.tram_id
-            ));
+            let service_config_name =
+                runner_config_map_name(deployment.deployment_id, &runner.plan.tram_id);
             let service_configuration = serde_json::to_string(&native.configuration)?;
             let service_configuration_digest = blake3::hash(service_configuration.as_bytes())
                 .to_hex()
@@ -258,6 +275,12 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
                 ));
             }
         }
+        let readiness_command = if service_container.is_some() {
+            vec!["vworker", "health", "--native-service-readiness"]
+        } else {
+            vec!["vworker", "health"]
+        };
+        let startup_command = readiness_command.clone();
         let mut containers = vec![json!({
             "name": "vworker",
             "image": deployment.container.image,
@@ -271,12 +294,12 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
             },
             "volumeMounts": volume_mounts,
             "startupProbe": {
-                "exec": {"command": ["vworker", "health"]},
+                "exec": {"command": startup_command},
                 "failureThreshold": 30,
                 "periodSeconds": 2
             },
             "readinessProbe": {
-                "exec": {"command": ["vworker", "health"]},
+                "exec": {"command": readiness_command},
                 "periodSeconds": 10
             },
             "livenessProbe": {
@@ -301,7 +324,7 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
                 "labels": labels,
                 "annotations": {
                     "valle.dev/manifest-digest": deployment.manifest_digest,
-                    "valle.dev/plan-digest": runner.object.digest().hex(),
+                    ANNOTATION_PLAN_DIGEST: runner.object.digest().hex(),
                     "valle.dev/baseline-replicas": runner.replicas.baseline.to_string(),
                     "valle.dev/minimum-replicas": runner.replicas.minimum()?.to_string(),
                     "valle.dev/maximum-replicas": runner.replicas.maximum()?.to_string(),
@@ -316,6 +339,7 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
                 "template": {
                     "metadata": {"labels": labels},
                     "spec": {
+                        "terminationGracePeriodSeconds": TERMINATION_GRACE_PERIOD_SECONDS,
                         "automountServiceAccountToken": false,
                         "securityContext": {
                             "runAsNonRoot": true,

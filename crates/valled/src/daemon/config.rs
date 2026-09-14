@@ -7,9 +7,9 @@ pub struct VDaemonConfig {
     /// consumer in `crate::transport::runtime_events`, which runs on its own
     /// task and is not paced by this interval.
     pub submission_recovery_interval: Duration,
-    /// How often the runtime controller compares recorded desired state with
-    /// the attached actuator and repairs drift. `None` disables automatic
-    /// reconciliation for isolated tests and plan-only operation.
+    /// How often the runtime controller converges the attached actuator onto
+    /// recorded desired state. `None` disables automatic reconciliation for
+    /// isolated tests and for a daemon attached to no actuator at all.
     pub reconciliation_interval: Option<Duration>,
     pub claim_batch_size: i64,
     /// How long a staged candidate may take to prove itself healthy before

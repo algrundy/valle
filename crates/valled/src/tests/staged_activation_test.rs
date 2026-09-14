@@ -15,8 +15,8 @@ use crate::{
     deploy::{
         planner,
         runtime::{
-            DrainStatus, ExpectedInstance, InstanceProbe, RunnerHealth, RunnerOutcome,
-            RuntimeActuator, RuntimeCleanup,
+            DrainStatus, RunnerHealth, RunnerObservation, RunnerObservationStatus, RunnerOutcome,
+            RunnerTarget, RuntimeActuator, RuntimeCleanup,
         },
     },
     proto::{
@@ -217,23 +217,29 @@ impl RuntimeActuator for TestActuator {
         })
     }
 
-    async fn probe_instance(&self, expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe> {
-        Ok(InstanceProbe::Failed {
-            instance_name: self.instance_name(
-                expected.deployment_id,
-                &expected.runner_id,
-                expected.replica,
-            ),
-            reason: "test actuator does not track instances".into(),
-        })
-    }
-
-    async fn prune_unexpected(
+    async fn converge(
         &self,
-        _deployment_id: Uuid,
-        _expected_names: &[String],
-    ) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
+        _deployment: &DeploymentPlan,
+        targets: &[RunnerTarget],
+    ) -> anyhow::Result<Vec<RunnerObservation>> {
+        Ok(targets
+            .iter()
+            .map(|target| RunnerObservation {
+                runner_id: target.runner_id.clone(),
+                desired_replicas: target.desired_replicas,
+                ready_replicas: if self.healthy.load(Ordering::SeqCst) {
+                    target.desired_replicas
+                } else {
+                    0
+                },
+                status: if self.healthy.load(Ordering::SeqCst) {
+                    RunnerObservationStatus::Healthy
+                } else {
+                    RunnerObservationStatus::failed("test actuator configured unhealthy")
+                },
+                instances: Vec::new(),
+            })
+            .collect())
     }
 
     async fn sweep_orphans(
@@ -241,10 +247,6 @@ impl RuntimeActuator for TestActuator {
         _active_deployments: &std::collections::HashSet<Uuid>,
     ) -> anyhow::Result<Vec<String>> {
         Ok(Vec::new())
-    }
-
-    fn instance_name(&self, deployment_id: Uuid, runner_id: &str, replica: u32) -> String {
-        format!("valle-{}-{runner_id}-{replica}", deployment_id.simple())
     }
 }
 

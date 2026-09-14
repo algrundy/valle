@@ -1,11 +1,11 @@
 //! NATS JetStream topology for event-driven runtime status.
 //!
-//! Deliberately separate from the Docker actuator's topology
-//! (`deploy::runtime::docker::actuate::topology`): that module creates
-//! per-runner work-queue streams and consumers scoped to one runtime.
-//! Runtime status is runtime-independent — Docker, Kubernetes, and any
-//! future observer all publish the same envelope onto the same stream — so
-//! it belongs to the transport/status layer instead.
+//! Deliberately separate from the work topology in
+//! `deploy::runtime::topology`: that module creates the per-runner
+//! work-queue streams and the deployment-scoped consumers that carry units
+//! of work *into* a worker. Runtime status flows the other way and is
+//! runtime-independent — every observer publishes the same envelope onto the
+//! same stream — so it belongs to the transport/status layer instead.
 
 use std::time::Duration;
 

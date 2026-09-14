@@ -1,6 +1,9 @@
 use std::{
     collections::HashSet,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 use clap::Parser as _;
@@ -12,8 +15,8 @@ use crate::{
         ReconcileReport, ReconciledDeployment, ReconciledRunner, UndeployReport,
     },
     deploy::runtime::{
-        ExpectedInstance, InstanceProbe, PlanOnlyActuator, RunnerInstance, RunnerOutcome,
-        RuntimeActuator, docker::container_name,
+        RunnerHealth, RunnerInstance, RunnerObservation, RunnerObservationStatus, RunnerOutcome,
+        RunnerTarget, RuntimeActuator, RuntimeCleanup,
     },
     proto::deploy::DeploymentPlan,
 };
@@ -94,51 +97,6 @@ fn reconcile_subcommand_parses_filters() {
     };
     assert_eq!(args.world_id, Some("demo".into()));
     assert_eq!(args.deployment_id, Some(id));
-}
-
-// ---------------------------------------------------------------------
-// Actuator contract tests
-// ---------------------------------------------------------------------
-
-#[tokio::test]
-async fn plan_only_actuator_reconcile_and_undeploy() {
-    let actuator = PlanOnlyActuator;
-    let deployment_id = Uuid::nil();
-    assert_eq!(
-        actuator.instance_name(deployment_id, "my-runner", 0),
-        format!("valle-{}-my-runner-0", deployment_id.simple())
-    );
-
-    let probe = actuator
-        .probe_instance(&ExpectedInstance {
-            deployment_id: Uuid::nil(),
-            world_id: "my-world".into(),
-            runner_id: "my-runner".into(),
-            replica: 0,
-            target_replicas: 1,
-            plan_digest: None,
-        })
-        .await
-        .unwrap();
-    match probe {
-        InstanceProbe::Failed { reason, .. } => {
-            assert!(reason.contains("no runtime actuator"));
-        }
-        _ => panic!("expected failed probe on plan-only actuator"),
-    }
-}
-
-#[test]
-fn deterministic_container_names() {
-    let deployment_id = Uuid::parse_str("01a0899b-a20a-7300-ae40-730ee4e6704b").unwrap();
-    assert_eq!(
-        container_name(deployment_id, "extract", 0),
-        format!("valle-{}-extract-0", deployment_id.simple())
-    );
-    assert_eq!(
-        container_name(deployment_id, "extract", 1),
-        format!("valle-{}-extract-1", deployment_id.simple())
-    );
 }
 
 // ---------------------------------------------------------------------
@@ -335,20 +293,26 @@ world demo {
 // Database-backed reconciliation & undeploy tests
 // ---------------------------------------------------------------------
 
+/// A runtime that records what it was asked to converge onto, without any
+/// cluster behind it.
 #[derive(Default)]
 struct MockActuator {
     healthy: AtomicBool,
-    healthy_replicas: std::sync::Arc<std::sync::Mutex<HashSet<u32>>>,
-    repair_succeeds: AtomicBool,
     apply_calls: AtomicUsize,
-    repaired: std::sync::Arc<std::sync::Mutex<Vec<(String, u32)>>>,
+    /// Every `(runner id, desired replicas)` pair convergence was asked for.
+    converged: Arc<Mutex<Vec<(String, u32)>>>,
     fail_cleanup: AtomicBool,
     /// Defaults to `false` (not yet drained) — a mock actuator should never
     /// silently report a deployment drained unless a test says so.
     drained: AtomicBool,
-    cleaned_up: std::sync::Arc<std::sync::Mutex<Vec<Uuid>>>,
-    pruned: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    orphans_removed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    cleaned_up: Arc<Mutex<Vec<Uuid>>>,
+    orphans_removed: Arc<Mutex<Vec<String>>>,
+}
+
+impl MockActuator {
+    fn instance_name(&self, deployment_id: Uuid, runner_id: &str, replica: u32) -> String {
+        format!("valle-{}-{runner_id}-{replica}", deployment_id.simple())
+    }
 }
 
 #[async_trait::async_trait]
@@ -366,20 +330,20 @@ impl RuntimeActuator for MockActuator {
         Ok(deployment
             .runners
             .iter()
-            .map(|r| RunnerOutcome {
-                runner_id: r.plan.tram_id.clone(),
+            .map(|runner| RunnerOutcome {
+                runner_id: runner.plan.tram_id.clone(),
                 health: if self.healthy.load(Ordering::SeqCst) {
-                    crate::deploy::runtime::RunnerHealth::Healthy
+                    RunnerHealth::Healthy
                 } else {
-                    crate::deploy::runtime::RunnerHealth::failed("mock apply failed")
+                    RunnerHealth::failed("mock apply failed")
                 },
-                instances: (0..r.replicas.baseline)
-                    .map(|replica| crate::deploy::runtime::RunnerInstance {
+                instances: (0..runner.replicas.baseline)
+                    .map(|replica| RunnerInstance {
                         replica,
-                        instance_id: format!("mock-id-{}-{replica}", r.plan.tram_id),
+                        instance_id: format!("mock-id-{}-{replica}", runner.plan.tram_id),
                         instance_name: self.instance_name(
                             deployment.deployment_id,
-                            &r.plan.tram_id,
+                            &runner.plan.tram_id,
                             replica,
                         ),
                     })
@@ -388,10 +352,51 @@ impl RuntimeActuator for MockActuator {
             .collect())
     }
 
-    async fn cleanup(
+    async fn converge(
         &self,
         deployment: &DeploymentPlan,
-    ) -> anyhow::Result<crate::deploy::runtime::RuntimeCleanup> {
+        targets: &[RunnerTarget],
+    ) -> anyhow::Result<Vec<RunnerObservation>> {
+        let healthy = self.healthy.load(Ordering::SeqCst);
+        let mut observations = Vec::new();
+        for target in targets {
+            self.converged
+                .lock()
+                .unwrap()
+                .push((target.runner_id.clone(), target.desired_replicas));
+            observations.push(RunnerObservation {
+                runner_id: target.runner_id.clone(),
+                desired_replicas: target.desired_replicas,
+                ready_replicas: if healthy { target.desired_replicas } else { 0 },
+                status: if healthy {
+                    RunnerObservationStatus::Healthy
+                } else {
+                    RunnerObservationStatus::failed(format!(
+                        "Deployment `{}` does not exist",
+                        self.instance_name(deployment.deployment_id, &target.runner_id, 0)
+                    ))
+                },
+                instances: if healthy {
+                    (0..target.desired_replicas)
+                        .map(|replica| RunnerInstance {
+                            replica,
+                            instance_id: format!("mock-id-{}-{replica}", target.runner_id),
+                            instance_name: self.instance_name(
+                                deployment.deployment_id,
+                                &target.runner_id,
+                                replica,
+                            ),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+            });
+        }
+        Ok(observations)
+    }
+
+    async fn cleanup(&self, deployment: &DeploymentPlan) -> anyhow::Result<RuntimeCleanup> {
         if self.fail_cleanup.load(Ordering::SeqCst) {
             anyhow::bail!("mock cleanup failed intentionally");
         }
@@ -402,21 +407,21 @@ impl RuntimeActuator for MockActuator {
         let instances = deployment
             .runners
             .iter()
-            .flat_map(|r| {
-                (0..r.replicas.baseline).map(|replica| {
-                    self.instance_name(deployment.deployment_id, &r.plan.tram_id, replica)
+            .flat_map(|runner| {
+                (0..runner.replicas.baseline).map(|replica| {
+                    self.instance_name(deployment.deployment_id, &runner.plan.tram_id, replica)
                 })
             })
             .collect::<Vec<_>>();
         let consumers = deployment
             .runners
             .iter()
-            .filter_map(|r| match &r.plan.transport.input {
+            .filter_map(|runner| match &runner.plan.transport.input {
                 valle_core::plans::InputTransport::Nats { consumer, .. } => Some(consumer.clone()),
                 _ => None,
             })
             .collect();
-        Ok(crate::deploy::runtime::RuntimeCleanup {
+        Ok(RuntimeCleanup {
             instances_removed: instances,
             consumers_removed: consumers,
         })
@@ -432,148 +437,124 @@ impl RuntimeActuator for MockActuator {
         })
     }
 
-    async fn probe_instance(&self, expected: &ExpectedInstance) -> anyhow::Result<InstanceProbe> {
-        let instance_name = self.instance_name(
-            expected.deployment_id,
-            &expected.runner_id,
-            expected.replica,
-        );
-        if self.healthy.load(Ordering::SeqCst)
-            || self
-                .healthy_replicas
-                .lock()
-                .unwrap()
-                .contains(&expected.replica)
-        {
-            Ok(InstanceProbe::Healthy {
-                instance_id: format!("mock-id-{instance_name}"),
-                instance_name,
-            })
-        } else {
-            Ok(InstanceProbe::Failed {
-                instance_name: instance_name.clone(),
-                reason: format!("container `{instance_name}` does not exist"),
-            })
-        }
-    }
-
-    async fn repair_instance(
-        &self,
-        _deployment: &DeploymentPlan,
-        expected: &ExpectedInstance,
-    ) -> anyhow::Result<RunnerInstance> {
-        self.repaired
-            .lock()
-            .unwrap()
-            .push((expected.runner_id.clone(), expected.replica));
-        anyhow::ensure!(
-            self.repair_succeeds.load(Ordering::SeqCst),
-            "mock surgical repair failed"
-        );
-        Ok(RunnerInstance {
-            replica: expected.replica,
-            instance_id: format!("repaired-{}-{}", expected.runner_id, expected.replica),
-            instance_name: self.instance_name(
-                expected.deployment_id,
-                &expected.runner_id,
-                expected.replica,
-            ),
-        })
-    }
-
-    async fn prune_unexpected(
-        &self,
-        _deployment_id: Uuid,
-        _expected_names: &[String],
-    ) -> anyhow::Result<Vec<String>> {
-        let pruned = self.pruned.lock().unwrap().clone();
-        Ok(pruned)
-    }
-
     async fn sweep_orphans(
         &self,
-        _active_deployments: &std::collections::HashSet<Uuid>,
+        _active_deployments: &HashSet<Uuid>,
     ) -> anyhow::Result<Vec<String>> {
         let removed = self.orphans_removed.lock().unwrap().clone();
         Ok(removed)
     }
+}
+/// Stages one world with a real immutable plan so reconciliation has
+/// something to converge against, and records `desired_replicas` as the live
+/// target in PostgreSQL.
+async fn insert_planned_deployment(
+    repository: &crate::data::pgsql::postgres::PostgresRepository,
+    world_id: &str,
+    desired_replicas: i32,
+) -> DeploymentPlan {
+    let source = format!(
+        r#"
+component raw {{
+  version: 1.0.0
+  schema: "valle:raw@1"
+}}
+component processed {{
+  version: 1.0.0
+  schema: "valle:processed@1"
+}}
+system worker {{
+  version: 1.0.0
+  uses: valle:raw@1.0.0
+  match: {{ all: [raw] }}
+  reads: [raw]
+  writes: [processed]
+  run-on: worker
+}}
+world {world_id} {{
+  version: 1.0.0
+  systems: [worker@1.0.0]
+}}
+"#
+    );
+    let manifest = valang::compile(
+        &source,
+        valang::CompileOptions::system(valang::LanguageProfile::Valle),
+    )
+    .unwrap();
+    let digest = repository
+        .component_manifest(&source, &manifest)
+        .await
+        .unwrap();
+    let mut deployment = crate::deploy::planner::compile(
+        &digest,
+        &manifest,
+        &crate::proto::deploy::DeploymentConfig {
+            worker_image: "valle/vworker:test".into(),
+            plan_bucket: "valle-plans".into(),
+            minio_endpoint: "http://unused".into(),
+            minio_region: "us-east-1".into(),
+            minio_access_key: "development".into(),
+            minio_secret_key: "development".into(),
+            minio_allow_http: true,
+        },
+    )
+    .unwrap()
+    .remove(0);
+    // Baseline stays 1; widen upward elasticity so a live target above the
+    // plan's starting capacity still falls inside the policy band.
+    deployment.runners[0].replicas.elasticity.up = desired_replicas.max(1) as u32;
+    let runner = &deployment.runners[0];
 
-    fn instance_name(&self, deployment_id: Uuid, runner_id: &str, replica: u32) -> String {
-        format!("valle-{}-{runner_id}-{replica}", deployment_id.simple())
-    }
+    sqlx::query(
+        "INSERT INTO system_deployments \
+         (id, manifest_digest, system_id, tenant_id, deployment_plan, revision, \
+          target_cohort, desired_state, activation_state, status) \
+         VALUES ($1, $2, $3, 'system', $4, 1, 'default', 'running', 'active', 'healthy')",
+    )
+    .bind(deployment.deployment_id)
+    .bind(&digest)
+    .bind(world_id)
+    .bind(sqlx::types::Json(&deployment))
+    .execute(repository.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO deployment_workers \
+         (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, \
+          baseline_replicas, maximum_replicas, desired_replicas, plan_digest, status) \
+         VALUES ($1, $2, $3, 'runner', 0, 1, 8, $4, $5, 'healthy')",
+    )
+    .bind(deployment.deployment_id)
+    .bind(&digest)
+    .bind(&runner.plan.tram_id)
+    .bind(desired_replicas)
+    .bind(runner.object.digest().hex())
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    deployment
 }
 
 #[tokio::test]
 #[ignore = "requires VALLED_TEST_DATABASE_URL"]
-async fn reconcile_detects_missing_container_and_updates_postgres() {
+async fn reconcile_records_runner_observations_and_then_undeploys() {
     let url = std::env::var("VALLED_TEST_DATABASE_URL")
         .expect("VALLED_TEST_DATABASE_URL must be set for database tests");
     let repository = crate::cli::connect(&url).await.unwrap();
 
     let world_id = format!("test-world-{}", Uuid::now_v7());
-    let deployment_id = Uuid::now_v7();
-    let digest = format!("digest-{}", Uuid::now_v7());
-    let runner_id = "worker-1";
+    let deployment = insert_planned_deployment(&repository, &world_id, 1).await;
+    let deployment_id = deployment.deployment_id;
+    let runner_id = deployment.runners[0].plan.tram_id.clone();
 
-    // 1. Insert a dummy manifest and deployment
-    sqlx::query(
-        "INSERT INTO system_manifests (digest, source_digest, source_size, manifest_size, manifest) \
-         VALUES ($1, 'src', 10, 10, '{}')",
-    )
-    .bind(&digest)
-    .execute(repository.pool())
-    .await
-    .unwrap();
-
-    sqlx::query(
-        "INSERT INTO system_manifest_systems (manifest_digest, system_id, ordinal) VALUES ($1, $2, 0)",
-    )
-    .bind(&digest)
-    .bind(&world_id)
-    .execute(repository.pool())
-    .await
-    .unwrap();
-
-    sqlx::query(
-        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, activation_state, status, revision) \
-         VALUES ($1, $2, $3, 'system', 'default', 'running', 'active', 'healthy', 1)",
-    )
-    .bind(deployment_id)
-    .bind(&digest)
-    .bind(&world_id)
-    .execute(repository.pool())
-    .await
-    .unwrap();
-
-    sqlx::query(
-        "INSERT INTO deployment_workers (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, baseline_replicas, maximum_replicas, desired_replicas, status) \
-         VALUES ($1, $2, $3, 'runner', 1, 1, 1, 1, 'healthy')",
-    )
-    .bind(deployment_id)
-    .bind(&digest)
-    .bind(runner_id)
-    .execute(repository.pool())
-    .await
-    .unwrap();
-
-    let instance_name = format!("valle-{}-{runner_id}-0", deployment_id.simple());
-    sqlx::query(
-        "INSERT INTO runtime_instances (deployment_id, worker_id, replica, runtime_kind, instance_id, instance_name) \
-         VALUES ($1, $2, 0, 'mock', 'initial-id', $3)",
-    )
-    .bind(deployment_id)
-    .bind(runner_id)
-    .bind(&instance_name)
-    .execute(repository.pool())
-    .await
-    .unwrap();
-
-    // 2. Now simulate container deleted: mock actuator reports Failed
+    // 1. The workload is gone: the observation is failed, and the stale
+    //    instance snapshot must not survive it.
     let mock = MockActuator {
         healthy: AtomicBool::new(false),
         ..Default::default()
     };
-
     let report = repository
         .reconcile_runtime(&mock, Some(&world_id), Some(deployment_id))
         .await
@@ -592,19 +573,17 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
             .contains("does not exist")
     );
 
-    // Verify database row for worker is failed
     let (worker_status, last_error): (String, Option<String>) = sqlx::query_as(
         "SELECT status, last_error FROM deployment_workers WHERE deployment_id = $1 AND worker_id = $2",
     )
     .bind(deployment_id)
-    .bind(runner_id)
+    .bind(&runner_id)
     .fetch_one(repository.pool())
     .await
     .unwrap();
     assert_eq!(worker_status, "failed");
     assert!(last_error.unwrap().contains("does not exist"));
 
-    // Verify database row for deployment is failed
     let dep_status: String =
         sqlx::query_scalar("SELECT status FROM system_deployments WHERE id = $1")
             .bind(deployment_id)
@@ -613,18 +592,18 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
             .unwrap();
     assert_eq!(dep_status, "failed");
 
-    // Verify runtime_instance row was removed
     let instance_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM runtime_instances WHERE deployment_id = $1 AND worker_id = $2",
     )
     .bind(deployment_id)
-    .bind(runner_id)
+    .bind(&runner_id)
     .fetch_one(repository.pool())
     .await
     .unwrap();
     assert_eq!(instance_count, 0);
 
-    // 3. Now simulate container re-created/healthy: mock actuator reports Healthy
+    // 2. The controller converged: the observed pods become the recorded
+    //    instance snapshot.
     mock.healthy.store(true, Ordering::SeqCst);
     let report = repository
         .reconcile_runtime(&mock, Some(&world_id), Some(deployment_id))
@@ -640,13 +619,13 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
         "SELECT COUNT(*) FROM runtime_instances WHERE deployment_id = $1 AND worker_id = $2",
     )
     .bind(deployment_id)
-    .bind(runner_id)
+    .bind(&runner_id)
     .fetch_one(repository.pool())
     .await
     .unwrap();
     assert_eq!(instance_count, 1);
 
-    // 4. Request undeploy and let reconciliation perform runtime cleanup
+    // 3. Request undeploy and let reconciliation perform runtime cleanup.
     let undeploy_request = repository.request_undeploy_world(&world_id).await.unwrap();
     assert_eq!(undeploy_request.status, "stopping");
     let undeploy_report = repository
@@ -668,7 +647,7 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
         "SELECT status FROM deployment_workers WHERE deployment_id = $1 AND worker_id = $2",
     )
     .bind(deployment_id)
-    .bind(runner_id)
+    .bind(&runner_id)
     .fetch_one(repository.pool())
     .await
     .unwrap();
@@ -678,13 +657,13 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
         "SELECT COUNT(*) FROM runtime_instances WHERE deployment_id = $1 AND worker_id = $2",
     )
     .bind(deployment_id)
-    .bind(runner_id)
+    .bind(&runner_id)
     .fetch_one(repository.pool())
     .await
     .unwrap();
     assert_eq!(instance_count, 0);
 
-    // 5. Subsequent reconciliation skips stopped deployment
+    // 4. Subsequent reconciliation skips the stopped deployment.
     let after_undeploy = repository
         .reconcile_runtime(&mock, Some(&world_id), Some(deployment_id))
         .await
@@ -694,82 +673,19 @@ async fn reconcile_detects_missing_container_and_updates_postgres() {
 
 #[tokio::test]
 #[ignore = "requires VALLED_TEST_DATABASE_URL"]
-async fn reconciliation_repairs_only_failed_replicas() {
+async fn reconciliation_converges_runners_onto_their_live_replica_target() {
     let url = std::env::var("VALLED_TEST_DATABASE_URL")
         .expect("VALLED_TEST_DATABASE_URL must be set for database tests");
     let repository = crate::cli::connect(&url).await.unwrap();
-    let world_id = format!("test-surgical-repair-{}", Uuid::now_v7());
-    let source = format!(
-        r#"
-system worker {{
-  version: 1.0.0
-  reads: [raw]
-  writes: [processed]
-  run-on: worker
-}}
-world {world_id} {{
-  version: 1.0.0
-  systems: [worker@1.0.0]
-}}
-"#
-    );
-    let manifest = valang::compile(
-        &source,
-        valang::CompileOptions::system(valang::LanguageProfile::Valle),
-    )
-    .unwrap();
-    let digest = repository
-        .component_manifest(&source, &manifest)
-        .await
-        .unwrap();
-    let config = crate::proto::deploy::DeploymentConfig {
-        worker_image: "valle/vworker:test".into(),
-        plan_bucket: "valle-plans".into(),
-        minio_endpoint: "http://unused".into(),
-        minio_region: "us-east-1".into(),
-        minio_access_key: "development".into(),
-        minio_secret_key: "development".into(),
-        minio_allow_http: true,
-    };
-    let mut deployment = crate::deploy::planner::compile(&digest, &manifest, &config)
-        .unwrap()
-        .remove(0);
-    // Baseline stays 1; widen upward elasticity so the live desired target
-    // (2, recorded only in PostgreSQL below) falls inside the policy band.
-    deployment.runners[0].replicas.elasticity.up = 1;
-    let deployment_id = deployment.deployment_id;
-    let runner = &deployment.runners[0];
+    let world_id = format!("test-converge-{}", Uuid::now_v7());
 
-    sqlx::query(
-        "INSERT INTO system_deployments \
-         (id, manifest_digest, system_id, tenant_id, deployment_plan, revision, \
-          target_cohort, desired_state, activation_state, status) \
-         VALUES ($1, $2, $3, 'system', $4, 1, 'default', 'running', 'active', 'healthy')",
-    )
-    .bind(deployment_id)
-    .bind(&digest)
-    .bind(&world_id)
-    .bind(sqlx::types::Json(&deployment))
-    .execute(repository.pool())
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO deployment_workers \
-         (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, \
-          baseline_replicas, maximum_replicas, desired_replicas, plan_digest, status) \
-         VALUES ($1, $2, $3, 'runner', 1, 1, 2, 2, $4, 'healthy')",
-    )
-    .bind(deployment_id)
-    .bind(&digest)
-    .bind(&runner.plan.tram_id)
-    .bind(runner.object.digest().hex())
-    .execute(repository.pool())
-    .await
-    .unwrap();
+    // The plan's baseline is 1; PostgreSQL holds the live target of 2.
+    let deployment = insert_planned_deployment(&repository, &world_id, 2).await;
+    let deployment_id = deployment.deployment_id;
+    let runner_id = deployment.runners[0].plan.tram_id.clone();
 
     let mock = MockActuator {
-        healthy_replicas: std::sync::Arc::new(std::sync::Mutex::new(HashSet::from([0]))),
-        repair_succeeds: AtomicBool::new(true),
+        healthy: AtomicBool::new(true),
         ..Default::default()
     };
     let report = repository
@@ -777,15 +693,27 @@ world {world_id} {{
         .await
         .unwrap();
 
+    // Reconciliation restores controller desired state; it never reapplies
+    // the whole deployment, which would restart healthy siblings.
     assert_eq!(mock.apply_calls.load(Ordering::SeqCst), 0);
     assert_eq!(
-        mock.repaired.lock().unwrap().as_slice(),
-        &[(runner.plan.tram_id.clone(), 1)]
+        mock.converged.lock().unwrap().as_slice(),
+        &[(runner_id, 2)],
+        "convergence must use the live PostgreSQL target, not the plan baseline"
     );
     assert_eq!(report.healthy_instances, 2);
     assert_eq!(report.failed_instances, 0);
     assert_eq!(report.deployments[0].status, "healthy");
     assert_eq!(report.deployments[0].runners[0].healthy_replicas, 2);
+
+    // The whole observed pod set becomes the recorded snapshot.
+    let instance_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM runtime_instances WHERE deployment_id = $1")
+            .bind(deployment_id)
+            .fetch_one(repository.pool())
+            .await
+            .unwrap();
+    assert_eq!(instance_count, 2);
 }
 
 #[tokio::test]

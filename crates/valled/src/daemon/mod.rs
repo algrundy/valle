@@ -122,12 +122,12 @@ impl VDaemon {
             })
         });
         // Runtime convergence is independent of submission notifications. It
-        // may inspect Docker or wait for replacement health, so it runs in a
+        // talks to the cluster and may wait on a rollout, so it runs in a
         // separate task rather than delaying new submission claims. Draining
-        // shares the task to serialize old-revision cleanup with repair.
+        // shares the task to serialize old-revision cleanup with convergence.
         let runtime_control_task =
             match (self.actuator.as_ref(), self.config.reconciliation_interval) {
-                (Some(actuator), Some(interval)) if actuator.kind() != "plan-only" => {
+                (Some(actuator), Some(interval)) => {
                     let repository = self.repository.clone();
                     let actuator = Arc::clone(actuator);
                     let shutdown = shutdown.clone();
@@ -316,9 +316,8 @@ impl VDaemon {
     /// verdict is reached, so a multi-world manifest promotes or aborts as
     /// one unit rather than partially.
     ///
-    /// Returns `Ok(())` when there is no attached actuator at all (a
-    /// plan-only daemon with nothing to verify, matching prior behavior of
-    /// activating regardless of actuation outcome).
+    /// Returns `Ok(())` when there is no attached actuator at all — a daemon
+    /// constructed for planning alone, with nothing to verify.
     async fn actuate_and_verify(&self, deployments: &[DeploymentPlan]) -> Result<(), String> {
         let Some(actuator) = &self.actuator else {
             return Ok(());

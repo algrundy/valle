@@ -148,14 +148,6 @@ FROM deployment_workers
 WHERE deployment_id = $1 AND worker_id = $2
 "#;
 
-pub const SELECT_REPLICA_OBSERVATION_STATUS: &str = r#"
-SELECT status
-FROM runtime_observations
-WHERE deployment_id = $1 AND worker_id = $2 AND replica = $3
-ORDER BY last_event_at DESC
-LIMIT 1
-"#;
-
 pub const SELECT_ACTIVE_RUNTIME_OBSERVATIONS: &str = r#"
 SELECT deployment_id, worker_id, instance_id, last_sequence, last_seen_at
 FROM runtime_observations

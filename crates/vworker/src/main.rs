@@ -34,7 +34,11 @@ async fn main() -> anyhow::Result<()> {
                 &check.health_file,
                 Duration::from_secs(check.maximum_age_seconds),
             )
-            .await
+            .await?;
+            if check.native_service_readiness {
+                HealthFile::check_native_service_readiness().await?;
+            }
+            Ok(())
         }
     }
 }

@@ -9,10 +9,7 @@ use valled::{
     data::pgsql::postgres::PostgresRepository,
     deploy::{
         actuate::Deployer,
-        runtime::{
-            PlanOnlyActuator, RuntimeActuator,
-            docker::{DockerActuator, DockerRuntimeConfig},
-        },
+        runtime::{K3sActuator, K3sRuntimeConfig, RuntimeActuator},
     },
     proto::deploy::DeploymentConfig,
     transport::{
@@ -142,32 +139,20 @@ async fn run_daemon() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Selects the runtime that makes published plans real.
+/// Builds the runtime that makes published plans real.
 ///
-/// `docker` is the default because a daemon that plans but never launches is
-/// exactly the gap this exists to close; `plan-only` remains available for
-/// environments with no local runtime, and says so in the recorded runner
-/// status rather than looking like a silent success.
+/// There is one production runtime. Startup fails loudly when its
+/// configuration, `kubectl`, or NATS is unavailable rather than falling back
+/// to something that publishes plans and silently starts nothing.
 async fn actuator() -> anyhow::Result<Arc<dyn RuntimeActuator>> {
-    match std::env::var("VALLE_RUNTIME")
-        .unwrap_or_else(|_| "docker".into())
-        .as_str()
-    {
-        "docker" => {
-            let config = DockerRuntimeConfig::from_environment()?;
-            tracing::info!(
-                network = %config.network,
-                nats = %config.container_nats_url,
-                "using the local Docker runtime actuator"
-            );
-            Ok(Arc::new(DockerActuator::connect(config).await?))
-        }
-        "plan-only" | "none" => {
-            tracing::warn!("no runtime actuator: plans will be published but nothing will run");
-            Ok(Arc::new(PlanOnlyActuator))
-        }
-        value => anyhow::bail!("unknown VALLE_RUNTIME `{value}`; expected `docker` or `plan-only`"),
-    }
+    let config = K3sRuntimeConfig::from_environment()?;
+    tracing::info!(
+        namespace = %config.namespace,
+        kubectl = %config.kubectl_binary,
+        nats = %config.kubernetes.nats_url,
+        "using the k3s runtime actuator"
+    );
+    Ok(Arc::new(K3sActuator::connect(config).await?))
 }
 
 fn environment_u64(name: &str, default: u64) -> anyhow::Result<u64> {

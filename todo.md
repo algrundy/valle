@@ -1,5 +1,28 @@
 # Remaining Services and Security TODO
 
+## K3s actuator follow-up
+
+- [ ] Encode world and runner identifiers into Kubernetes-safe label values.
+
+  Valle identifiers are not constrained to Kubernetes' 63-character label-value
+  format. Preserve the full identifiers in annotations, use deterministic
+  collision-resistant values in labels/selectors, and add tests for long IDs and
+  every punctuation character accepted by Core.
+
+- [ ] Put a process-level deadline around every `kubectl` operation.
+
+  Apply, get, patch, delete, version, and rollout commands must all be bounded.
+  On timeout, terminate and reap the child process and return clipped, redacted
+  diagnostics so a stuck Kubernetes connection cannot stall Valled's controller.
+
+- [ ] Replace the deleted Docker runtime documentation with the k3s workflow.
+
+  Update `crates/valled/examples/README.md`, `docs/deployment-runbook.md`,
+  `docs/deployment-lifecycle.md`, `docs/vux-deployment.md`, and the
+  `docs/valled-round-trip/` sequence. Remove obsolete `VALLE_RUNTIME=docker` and
+  `VALLE_DOCKER_*` instructions, while retaining clearly marked historical notes
+  only where they are useful.
+
 ## Current Foundation
 
 The current implementation already provides:
