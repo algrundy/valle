@@ -10,7 +10,7 @@ use valled::{
     deploy::{
         actuate::Deployer,
         runtime::{K3sActuator, K3sRuntimeConfig, RuntimeActuator},
-        security::service_security_from_environment,
+        security::aux::service_security_from_environment,
     },
     proto::deploy::DeploymentConfig,
     transport::{

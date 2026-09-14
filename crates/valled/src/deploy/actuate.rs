@@ -6,7 +6,7 @@ use object_store::{
 use valang::ValangManifest;
 use valle_core::services::{NativeServiceDescriptor, ServiceResourceKind};
 
-use crate::deploy::{planner, security::ServiceSecurity};
+use crate::deploy::{planner, security::service::provider::ServiceSecurity};
 use crate::proto::deploy::{DeploymentConfig, DeploymentPlan};
 
 pub struct Deployer {
