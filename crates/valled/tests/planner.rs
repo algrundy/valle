@@ -7,7 +7,7 @@ use valle_core::{
         WIT_CONTRACT_MEDIA_TYPE,
     },
     objects::{ContentDigest, ObjectRef},
-    plans::{ComponentBinding, InputTransport, RuntimeLane},
+    plans::{ComponentBinding, InputTransport, RouteDelivery, RuntimeLane},
 };
 use valled::{deploy::planner, proto::deploy::DeploymentConfig};
 
@@ -652,4 +652,298 @@ world demo {
     let error = planner::compile("digest", &manifest, &config())
         .expect_err("systems pooled onto one runner must agree on worker concurrency");
     assert!(error.to_string().contains("incompatible runtime policy"));
+}
+
+// ---------------------------------------------------------------------
+// event routes
+// ---------------------------------------------------------------------
+
+/// `target` writes `document`; `extractor` reads it and writes back
+/// `discovered-target`. `{pools}` places the two systems on one shared pool
+/// or on separate ones, and `{routes}` supplies the world's route list.
+fn routed_source(target_pool: &str, extractor_pool: &str, routes: &str) -> String {
+    format!(
+        r#"
+system target {{
+ version: 1.0.0
+ uses: valle:target@1.0.0
+ match: {{ all: [discovered-target] }}
+ reads: [discovered-target]
+ writes: [document]
+ run-on: {target_pool}
+}}
+system extractor {{
+ version: 1.0.0
+ uses: valle:extractor@1.0.0
+ match: {{ all: [document] }}
+ reads: [document]
+ writes: [discovered-target]
+ run-on: {extractor_pool}
+}}
+world demo {{
+ version: 1.0.0
+ systems: [target@1.0.0, extractor@1.0.0]
+{routes}
+}}
+"#
+    )
+}
+
+const BOTH_ROUTES: &str = " routes: [
+   {id: target-to-extractor, from: target, to: extractor, contract: document, delivery: direct},
+   {id: extractor-to-target, from: extractor, to: target, contract: discovered-target, delivery: dedupe}
+ ]";
+
+fn plan_for<'a>(
+    deployment: &'a valled::proto::deploy::DeploymentPlan,
+    binding_id: &str,
+) -> &'a valle_core::plans::TramPlan {
+    &deployment
+        .runners
+        .iter()
+        .find(|runner| {
+            runner
+                .plan
+                .bindings
+                .iter()
+                .any(|binding| binding.id == binding_id)
+        })
+        .expect("a runner hosts the binding")
+        .plan
+}
+
+/// Hashes a runner plan with the per-compile deployment id normalized away,
+/// so the digest reflects plan content rather than which UUID this run drew.
+fn normalized_digest(
+    deployment: &valled::proto::deploy::DeploymentPlan,
+    binding_id: &str,
+) -> String {
+    let encoded = serde_json::to_string(plan_for(deployment, binding_id)).unwrap();
+    let normalized = encoded.replace(&deployment.deployment_id.simple().to_string(), "DEPLOYMENT");
+    blake3::hash(normalized.as_bytes()).to_hex().to_string()
+}
+
+#[test]
+fn routes_attach_to_the_source_runner_across_separate_runners() -> anyhow::Result<()> {
+    let source = routed_source("network", "documents", BOTH_ROUTES);
+    let manifest = valang::compile(&source, CompileOptions::system(LanguageProfile::Valle))?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+    let deployment = &deployments[0];
+    assert_eq!(deployment.runners.len(), 2);
+
+    let outbound = &plan_for(deployment, "target").routes;
+    assert_eq!(outbound.len(), 1);
+    assert_eq!(outbound[0].route_id, "target-to-extractor");
+    assert_eq!(outbound[0].source_binding_id, "target");
+    assert_eq!(outbound[0].contract.as_str(), "document");
+    assert_eq!(outbound[0].target_binding_id, "extractor");
+    assert_eq!(outbound[0].target_tram_id, "documents");
+    assert_eq!(outbound[0].delivery, RouteDelivery::Direct);
+    assert_eq!(
+        outbound[0].target_subject,
+        format!(
+            "valle.deployments.{}.runners.documents.runs",
+            deployment.deployment_id.simple()
+        )
+    );
+    // The derived subject is exactly the target runner's own input subject.
+    assert!(matches!(
+        &plan_for(deployment, "extractor").transport.input,
+        InputTransport::Nats { subject, .. } if subject == &outbound[0].target_subject
+    ));
+
+    let back = &plan_for(deployment, "extractor").routes;
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].route_id, "extractor-to-target");
+    assert_eq!(back[0].contract.as_str(), "discovered-target");
+    assert_eq!(back[0].target_tram_id, "network");
+    assert_eq!(back[0].delivery, RouteDelivery::Dedupe);
+    Ok(())
+}
+
+#[test]
+fn routes_resolve_when_source_and_target_share_one_pooled_runner() -> anyhow::Result<()> {
+    let source = routed_source("documents", "documents", BOTH_ROUTES);
+    let manifest = valang::compile(&source, CompileOptions::system(LanguageProfile::Valle))?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+    let deployment = &deployments[0];
+    assert_eq!(deployment.runners.len(), 1);
+
+    let plan = &deployment.runners[0].plan;
+    // Both routes land on the one runner, ordered by route id.
+    assert_eq!(
+        plan.routes
+            .iter()
+            .map(|route| route.route_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["extractor-to-target", "target-to-extractor"]
+    );
+    let shared_subject = format!(
+        "valle.deployments.{}.runners.documents.runs",
+        deployment.deployment_id.simple()
+    );
+    for route in &plan.routes {
+        assert_eq!(route.target_tram_id, "documents");
+        assert_eq!(route.target_subject, shared_subject);
+    }
+    assert_eq!(plan.routes[1].target_binding_id, "extractor");
+    assert_eq!(plan.routes[0].target_binding_id, "target");
+    Ok(())
+}
+
+#[test]
+fn a_pinned_route_survives_serialization() -> anyhow::Result<()> {
+    let source = routed_source("network", "documents", BOTH_ROUTES);
+    let manifest = valang::compile(&source, CompileOptions::system(LanguageProfile::Valle))?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+    let plan = plan_for(&deployments[0], "target");
+
+    let round_tripped: valle_core::plans::TramPlan =
+        serde_json::from_slice(&serde_json::to_vec(plan)?)?;
+    assert_eq!(&round_tripped, plan);
+    round_tripped.validate()?;
+    Ok(())
+}
+
+#[test]
+fn reads_and_writes_alone_do_not_create_routes() -> anyhow::Result<()> {
+    let source = routed_source("network", "documents", "");
+    let manifest = valang::compile(&source, CompileOptions::system(LanguageProfile::Valle))?;
+    let deployments = planner::compile("digest", &manifest, &config())?;
+    assert!(
+        deployments[0]
+            .runners
+            .iter()
+            .all(|runner| runner.plan.routes.is_empty())
+    );
+    Ok(())
+}
+
+#[test]
+fn changing_a_route_changes_the_source_runner_plan_digest() -> anyhow::Result<()> {
+    let compile_routed = |routes: &str| -> anyhow::Result<_> {
+        let source = routed_source("network", "documents", routes);
+        let manifest = valang::compile(&source, CompileOptions::system(LanguageProfile::Valle))?;
+        Ok(planner::compile("digest", &manifest, &config())?.remove(0))
+    };
+
+    let baseline = compile_routed(BOTH_ROUTES)?;
+    let repeated = compile_routed(BOTH_ROUTES)?;
+    // Rename one route. Only `extractor -> target` changes; the delivery mode
+    // is left alone so this stays an admissible (dedupe-guarded) cycle.
+    let altered =
+        compile_routed(&BOTH_ROUTES.replace("id: extractor-to-target", "id: extractor-back"))?;
+
+    assert_eq!(
+        normalized_digest(&baseline, "target"),
+        normalized_digest(&repeated, "target"),
+    );
+    // Only the `extractor -> target` route changed, so only that source
+    // runner's plan is re-digested.
+    assert_ne!(
+        normalized_digest(&baseline, "extractor"),
+        normalized_digest(&altered, "extractor"),
+    );
+    assert_eq!(
+        normalized_digest(&baseline, "target"),
+        normalized_digest(&altered, "target"),
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_routes_are_rejected() -> anyhow::Result<()> {
+    let cases = [
+        // unknown endpoint
+        (
+            " routes: [{id: r, from: target, to: nowhere, contract: document}]",
+            "does not bind",
+        ),
+        // the source does not write the contract
+        (
+            " routes: [{id: r, from: extractor, to: target, contract: document}]",
+            "does not write",
+        ),
+        // the target does not read the contract
+        (
+            " routes: [{id: r, from: extractor, to: extractor, contract: discovered-target, delivery: dedupe}]",
+            "does not read",
+        ),
+        // a version the contract-only runtime cannot distinguish
+        (
+            " routes: [{id: r, from: target, to: extractor, contract: document@1.0.0}]",
+            "drop the version",
+        ),
+        // duplicate route ids
+        (
+            " routes: [
+   {id: r, from: target, to: extractor, contract: document},
+   {id: r, from: extractor, to: target, contract: discovered-target, delivery: dedupe}
+ ]",
+            "duplicate route id",
+        ),
+        // the same edge twice under two ids
+        (
+            " routes: [
+   {id: first, from: target, to: extractor, contract: document},
+   {id: second, from: target, to: extractor, contract: document}
+ ]",
+            "cannot distinguish",
+        ),
+        // a cycle with no dedupe route in it
+        (
+            " routes: [
+   {id: target-to-extractor, from: target, to: extractor, contract: document},
+   {id: extractor-to-target, from: extractor, to: target, contract: discovered-target}
+ ]",
+            "routing cycle",
+        ),
+    ];
+
+    for (routes, expected) in cases {
+        let source = routed_source("network", "documents", routes);
+        let manifest = valang::compile(&source, CompileOptions::system(LanguageProfile::Valle))?;
+        let error = planner::compile("digest", &manifest, &config())
+            .expect_err(&format!("expected `{routes}` to be rejected"));
+        assert!(
+            error.to_string().contains(expected),
+            "expected `{expected}` in `{error}`"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_route_cannot_cross_a_world_boundary() -> anyhow::Result<()> {
+    let source = r#"
+system target {
+ version: 1.0.0
+ uses: valle:target@1.0.0
+ match: { all: [document] }
+ reads: [document]
+ writes: [document]
+ run-on: network
+}
+system extractor {
+ version: 1.0.0
+ uses: valle:extractor@1.0.0
+ match: { all: [document] }
+ reads: [document]
+ writes: [document]
+ run-on: documents
+}
+world alpha {
+ version: 1.0.0
+ systems: [target@1.0.0]
+ routes: [{id: r, from: target, to: extractor, contract: document}]
+}
+world beta {
+ version: 1.0.0
+ systems: [extractor@1.0.0]
+}
+"#;
+    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle))?;
+    let error = planner::compile("digest", &manifest, &config()).unwrap_err();
+    assert!(error.to_string().contains("does not bind"), "{error}");
+    Ok(())
 }

@@ -159,9 +159,60 @@ pub struct WorldManifest {
     /// Fact definitions this world owns, e.g. `annual-revenue@1.0.0`.
     pub facts: Vec<BlueprintRef>,
     pub scope: Scope,
+    /// Explicitly authored event routes between systems bound by this world.
+    /// Empty unless the world declares `routes` — dispatch authority is never
+    /// inferred from incidental `reads`/`writes`.
+    ///
+    /// Skipped when empty so adding this field does not change the serialized
+    /// bytes (and therefore the manifest digest) of a world without routes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<RouteManifest>,
     pub configuration: BTreeMap<String, ConfigValue>,
     pub digest: String,
     pub source_location: SourceLocation,
+}
+
+/// One authored route: a source system's output contract delivered to a
+/// target system's input, within a single world. This is dispatch authority,
+/// not component configuration — it never lands in `configuration`.
+///
+/// A route deliberately carries no transport detail. The NATS subject is
+/// derived by Valled from the deployment id and the resolved target runner;
+/// an author cannot name a subject.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteManifest {
+    /// Stable, world-unique identifier for this route.
+    pub id: String,
+    /// Source system id, as bound by this world.
+    pub from: String,
+    /// Target system id, as bound by this world.
+    pub to: String,
+    /// The contract carried by this route: written by `from`, read by `to`.
+    pub contract: BlueprintRef,
+    #[serde(default)]
+    pub delivery: RouteDelivery,
+}
+
+/// How a route's messages are delivered to the target.
+///
+/// `dedupe` is the author's explicit statement that the target is guarded
+/// against repeated identical work, which is what makes a routing cycle
+/// admissible at all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RouteDelivery {
+    #[default]
+    Direct,
+    Dedupe,
+}
+
+impl RouteDelivery {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Dedupe => "dedupe",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,7 +371,7 @@ pub(crate) fn known_fields(kind: &str) -> BTreeSet<&'static str> {
         ]
         .into_iter()
         .collect(),
-        "world" => ["version", "systems", "facts", "scope"]
+        "world" => ["version", "systems", "facts", "scope", "routes"]
             .into_iter()
             .collect(),
         "query" => ["world", "all", "where", "select", "order-by", "limit"]

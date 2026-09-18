@@ -18,6 +18,7 @@
 	} from '$lib/api/composer';
 	import {
 		emptyComposition,
+		feedbackLinkIds,
 		findEntry,
 		inputAtCapacity,
 		linkExists,
@@ -26,7 +27,6 @@
 		removeSymbol,
 		resolvePort,
 		symbolFromCatalog,
-		wouldCycle,
 		type CanvasLayout,
 		type CatalogEntry,
 		type Composition,
@@ -242,7 +242,8 @@
 	);
 
 	function countTerminals(current: Composition): number {
-		const hasOutgoing = new Set(current.links.map((link) => link.fromSymbolId));
+		const feedback = feedbackLinkIds(current);
+		const hasOutgoing = new Set(current.links.filter((link) => !feedback.has(link.id)).map((link) => link.fromSymbolId));
 		return current.symbols.filter((symbol) => !hasOutgoing.has(symbol.id)).length;
 	}
 
@@ -315,7 +316,7 @@
 
 	function connect(request: ConnectRequest) {
 		if (linkExists(composition, request.from, request.to)) return;
-		if (wouldCycle(composition, request.from.symbolId, request.to.symbolId)) return;
+		if (request.from.symbolId === request.to.symbolId) return;
 		if (inputAtCapacity(composition, catalog, request.to)) return;
 		pushHistory();
 		composition = {

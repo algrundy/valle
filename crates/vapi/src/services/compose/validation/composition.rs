@@ -5,6 +5,7 @@ use crate::{
     proto::{Composition, Diagnostic, Symbol as ProtoSymbol},
     services::compose::{
         aux::{is_blank, symbol_anchor},
+        feedback::feedback_link_ids,
         validation::{
             aux::{
                 COMPOSITION_VERSION, error_diagnostic, link_anchor, resolve_port, setting_anchor,
@@ -218,10 +219,9 @@ pub fn validate_composition(
     // *different* upstream ports is a cardinality violation, not a
     // duplicate, so it needs its own count rather than a presence set.
     let mut input_feed_counts = BTreeMap::<(String, String), u32>::new();
-    // Links that passed every other check, kept so a cycle — a property of
-    // the accepted graph, not of any single link — can be reported against
-    // the exact wires that close the loop.
-    let mut accepted_edges = Vec::<(&str, String, String)>::new();
+    // Links that passed every other check, kept so feedback can be reported
+    // against the precise return wire rather than the entire cycle.
+    let mut accepted_edges = Vec::<(&str, &str, &str)>::new();
 
     for link in &composition.links {
         if link.id.trim().is_empty() {
@@ -347,18 +347,23 @@ pub fn validate_composition(
         *input_feed_counts
             .entry((destination.id.clone(), destination_port.name.clone()))
             .or_insert(0) += 1;
-        accepted_edges.push((link.id.as_str(), source.id.clone(), destination.id.clone()));
+        accepted_edges.push((
+            link.id.as_str(),
+            source.id.as_str(),
+            destination.id.as_str(),
+        ));
     }
 
     // ---------------------------------------------------------------
-    // Cycles
+    // Feedback links may be saved as drafts, but the runtime has no result
+    // consumer/router yet. Do not claim such a plan is deployable.
     // ---------------------------------------------------------------
 
-    for link_id in cyclic_link_ids(&accepted_edges) {
+    for link_id in feedback_link_ids(&accepted_edges) {
         diagnostics.push(error_diagnostic(
-            "cyclic_connection",
-            "This connection closes a loop.",
-            "Break the loop by removing one of the connections in it.",
+            "feedback_routing_unavailable",
+            "This return connection cannot run yet.",
+            "Keep it in the draft; deployment needs an output router with exact deduplication and an iteration limit.",
             Some(link_anchor(link_id)),
         ));
     }
@@ -409,40 +414,6 @@ pub fn validate_composition(
     }
 
     diagnostics
-}
-
-/// An edge `from -> to` belongs to a directed cycle exactly when `to` can
-/// reach `from`. Checking that condition per edge avoids blaming a downstream
-/// tail merely because it is reachable from a real cycle.
-fn cyclic_link_ids<'a>(edges: &[(&'a str, String, String)]) -> Vec<&'a str> {
-    let mut outgoing: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-
-    for (_, from, to) in edges {
-        outgoing.entry(from.as_str()).or_default().push(to.as_str());
-    }
-
-    edges
-        .iter()
-        .filter(|(_, from, to)| can_reach(to.as_str(), from.as_str(), &outgoing))
-        .map(|(link_id, _, _)| *link_id)
-        .collect()
-}
-
-fn can_reach(start: &str, target: &str, outgoing: &BTreeMap<&str, Vec<&str>>) -> bool {
-    let mut pending = vec![start];
-    let mut visited = BTreeSet::new();
-
-    while let Some(node) = pending.pop() {
-        if node == target {
-            return true;
-        }
-        if !visited.insert(node) {
-            continue;
-        }
-        pending.extend(outgoing.get(node).into_iter().flatten().copied());
-    }
-
-    false
 }
 
 #[cfg(test)]
@@ -626,7 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cycle_between_two_symbols_is_rejected() {
+    fn a_feedback_link_is_saved_but_not_deployable_without_a_router() {
         let diagnostics = validate(
             vec![
                 symbol("a", "catalog/relay", SymbolKind::Service),
@@ -638,23 +609,27 @@ mod tests {
             ],
         );
 
-        let cyclic = diagnostics
+        let feedback = diagnostics
             .iter()
-            .filter(|d| d.code == "cyclic_connection")
-            .count();
-        assert_eq!(cyclic, 2, "{diagnostics:#?}");
+            .filter(|d| d.code == "feedback_routing_unavailable")
+            .collect::<Vec<_>>();
+        assert_eq!(feedback.len(), 1, "{diagnostics:#?}");
+        assert_eq!(
+            feedback[0].anchor.as_ref().unwrap().target,
+            Some(crate::proto::anchor::Target::LinkId("l2".into()))
+        );
     }
 
     #[test]
-    fn an_edge_leaving_a_cycle_is_not_reported_as_cyclic() {
+    fn an_edge_leaving_a_cycle_is_not_feedback() {
         let edges = vec![
-            ("cycle-a-b", "a".into(), "b".into()),
-            ("cycle-b-a", "b".into(), "a".into()),
-            ("tail-b-c", "b".into(), "c".into()),
-            ("tail-c-d", "c".into(), "d".into()),
+            ("cycle-a-b", "a", "b"),
+            ("cycle-b-a", "b", "a"),
+            ("tail-b-c", "b", "c"),
+            ("tail-c-d", "c", "d"),
         ];
 
-        assert_eq!(cyclic_link_ids(&edges), vec!["cycle-a-b", "cycle-b-a"]);
+        assert_eq!(feedback_link_ids(&edges), BTreeSet::from(["cycle-b-a"]));
     }
 
     #[test]
@@ -668,7 +643,7 @@ mod tests {
         );
 
         assert!(
-            !codes(&diagnostics).contains(&"cyclic_connection"),
+            !codes(&diagnostics).contains(&"feedback_routing_unavailable"),
             "{diagnostics:#?}"
         );
     }

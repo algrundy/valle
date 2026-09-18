@@ -12,7 +12,7 @@
 // a symbol upstream should tidy the parts nobody has taken ownership of, and
 // disturb nothing they have.
 
-import type { BuilderLink, BuilderSymbol, Composition, Placement } from './model';
+import { feedbackLinkIds, type BuilderLink, type BuilderSymbol, type Composition, type Placement } from './model.ts';
 
 export type PositionedSymbol = BuilderSymbol & { x: number; y: number; depth: number };
 
@@ -46,7 +46,9 @@ export function layoutComposition(
 		children.set(symbol.id, []);
 		parents.set(symbol.id, []);
 	}
+	const feedback = feedbackLinkIds(composition);
 	for (const link of composition.links) {
+		if (feedback.has(link.id)) continue;
 		children.get(link.fromSymbolId)?.push(link.toSymbolId);
 		parents.get(link.toSymbolId)?.push(link.fromSymbolId);
 	}
@@ -142,8 +144,8 @@ function computeDepths(
 	function resolve(id: string, seen: Set<string>): number {
 		const cached = depths.get(id);
 		if (cached !== undefined) return cached;
-		// A cycle cannot be authored through the UI, but a corrupt draft
-		// should still lay out rather than hang.
+		// Defensive guard for malformed drafts. Feedback links are excluded
+		// from the layout skeleton before this walk.
 		if (seen.has(id)) return 0;
 		seen.add(id);
 		const feeders = parents.get(id) ?? [];
@@ -189,6 +191,16 @@ export function linkPath(
 ): string {
 	const dx = Math.max(6, (to.x - from.x) * 0.55);
 	return `M ${from.x} ${from.y} C ${from.x + dx} ${from.y}, ${to.x - dx} ${to.y}, ${to.x} ${to.y}`;
+}
+
+/** Route a feedback link over the forward graph, so it reads as a return
+ * path instead of a wire passing through intervening symbols. */
+export function feedbackLinkPath(
+	from: { x: number; y: number },
+	to: { x: number; y: number }
+): string {
+	const rail = Math.max(3, Math.min(from.y, to.y) - 16);
+	return `M ${from.x} ${from.y} C ${from.x + 8} ${rail}, ${to.x - 8} ${rail}, ${to.x} ${to.y}`;
 }
 
 /** Placements to persist. Only pinned symbols carry meaning; auto-arranged

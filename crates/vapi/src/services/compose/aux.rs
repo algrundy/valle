@@ -8,7 +8,7 @@ use crate::{
         Anchor, Composition, CompositionPlan, Diagnostic, PlanPath, PlanSummary, PlanUnit,
         Severity, Symbol as ProtoSymbol, anchor::Target,
     },
-    services::compose::proto::Lowering,
+    services::compose::{feedback::feedback_link_ids, proto::Lowering},
     vgate::ComponentMap,
 };
 
@@ -172,9 +172,24 @@ pub fn summarize(
 /// Independent chains through the drawing, source to terminal, named by the
 /// symbol ids the client sent so the canvas can highlight one.
 pub fn paths_of(composition: &Composition) -> Vec<PlanPath> {
+    let edges = composition
+        .links
+        .iter()
+        .map(|link| {
+            (
+                link.id.as_str(),
+                link.from_symbol_id.as_str(),
+                link.to_symbol_id.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let feedback = feedback_link_ids(&edges);
     let mut outgoing: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut has_incoming: BTreeSet<&str> = BTreeSet::new();
     for link in &composition.links {
+        if feedback.contains(link.id.as_str()) {
+            continue;
+        }
         outgoing
             .entry(link.from_symbol_id.as_str())
             .or_default()

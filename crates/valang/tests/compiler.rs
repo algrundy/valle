@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 use valang::{
     AuthorPlane, BlueprintRef, CompileOptions, ComponentQueryManifest, ConfigValue, FactAction,
-    LanguageProfile, QueryOperator, RuntimeLane, Scope, SortDirection, compile,
+    LanguageProfile, QueryOperator, RouteDelivery, RouteManifest, RuntimeLane, Scope,
+    SortDirection, compile,
 };
 
 const SYSTEM_PLANE: &str = include_str!("../examples/newageb.val");
@@ -340,4 +341,140 @@ fn manifests_round_trip_through_json() {
         compile(CLIENT_PLANE, CompileOptions::client(LanguageProfile::Valle)).unwrap();
     let bytes = serde_json::to_vec(&client_manifest).unwrap();
     assert_eq!(client_manifest, serde_json::from_slice(&bytes).unwrap());
+}
+
+// ---------------------------------------------------------------------
+// world routes
+// ---------------------------------------------------------------------
+
+const ROUTED_WORLD: &str = r#"
+system target {
+    version: 1.0.0
+    uses: valle:target@1.0.0
+    reads: [discovered-target]
+    writes: [document]
+    run-on: network
+}
+system extractor {
+    version: 1.0.0
+    uses: valle:extractor@1.0.0
+    reads: [document]
+    writes: [discovered-target]
+    run-on: documents
+}
+world demo {
+    version: 1.0.0
+    systems: [target@1.0.0, extractor@1.0.0]
+    routes: [
+        {id: target-to-extractor, from: target, to: extractor, contract: document, delivery: direct},
+        {id: extractor-to-target, from: extractor, to: target, contract: discovered-target, delivery: dedupe}
+    ]
+}
+"#;
+
+fn routed_world_with(routes: &str) -> String {
+    let start = ROUTED_WORLD.find("    routes: [").unwrap();
+    let end = ROUTED_WORLD[start..].find("]\n").unwrap() + start + 2;
+    format!(
+        "{}{routes}\n{}",
+        &ROUTED_WORLD[..start],
+        &ROUTED_WORLD[end..]
+    )
+}
+
+#[test]
+fn world_routes_lower_into_typed_declarations() {
+    let manifest = compile(ROUTED_WORLD, CompileOptions::system(LanguageProfile::Valle)).unwrap();
+    let world = &manifest.worlds[0];
+
+    assert_eq!(
+        world.routes,
+        vec![
+            RouteManifest {
+                id: "target-to-extractor".into(),
+                from: "target".into(),
+                to: "extractor".into(),
+                contract: BlueprintRef::unversioned("document"),
+                delivery: RouteDelivery::Direct,
+            },
+            RouteManifest {
+                id: "extractor-to-target".into(),
+                from: "extractor".into(),
+                to: "target".into(),
+                contract: BlueprintRef::unversioned("discovered-target"),
+                delivery: RouteDelivery::Dedupe,
+            },
+        ]
+    );
+    // A route is dispatch authority, not component configuration.
+    assert!(!world.configuration.contains_key("routes"));
+}
+
+#[test]
+fn world_routes_default_to_direct_delivery() {
+    let source = routed_world_with(
+        "    routes: [{id: a-to-b, from: target, to: extractor, contract: document}]",
+    );
+    let manifest = compile(&source, CompileOptions::system(LanguageProfile::Valle)).unwrap();
+    assert_eq!(manifest.worlds[0].routes[0].delivery, RouteDelivery::Direct);
+}
+
+#[test]
+fn a_route_cannot_declare_its_own_subject() {
+    let source = routed_world_with(
+        "    routes: [{id: a-to-b, from: target, to: extractor, contract: document, subject: valle.anything}]",
+    );
+    let error = compile(&source, CompileOptions::system(LanguageProfile::Valle)).unwrap_err();
+    assert!(error.to_string().contains("subject"), "{error}");
+}
+
+#[test]
+fn malformed_routes_are_rejected() {
+    for routes in [
+        // not a list of objects
+        "    routes: [target-to-extractor]",
+        // missing a required field
+        "    routes: [{id: a-to-b, from: target, contract: document}]",
+        // unsupported delivery mode
+        "    routes: [{id: a-to-b, from: target, to: extractor, contract: document, delivery: eventually}]",
+        // unknown field
+        "    routes: [{id: a-to-b, from: target, to: extractor, contract: document, retries: 3}]",
+    ] {
+        let source = routed_world_with(routes);
+        assert!(
+            compile(&source, CompileOptions::system(LanguageProfile::Valle)).is_err(),
+            "expected `{routes}` to be rejected"
+        );
+    }
+}
+
+#[test]
+fn a_world_without_routes_keeps_its_pre_route_digest() {
+    // Pinned on purpose: adding the optional `routes` field must not
+    // re-digest worlds that declare none.
+    let source = "world demo {\n    version: 1.0.0\n}\n";
+    let manifest = compile(source, CompileOptions::system(LanguageProfile::Valle)).unwrap();
+    assert!(manifest.worlds[0].routes.is_empty());
+    assert_eq!(
+        manifest.worlds[0].digest,
+        "blake3:6f23b814b4ffbd342adc7472c91325a15e9c39c7a29bfe2d0da00c3738257640",
+        "world digest changed for a world that declares no routes"
+    );
+    assert_eq!(
+        manifest.manifest_digest,
+        "blake3:30c362426f7353bb204ccc49a2036675ad0f0a4d7489b1a3f5c52595a1f1980c",
+        "manifest digest changed for a world that declares no routes"
+    );
+}
+
+#[test]
+fn changing_a_route_changes_the_world_digest() {
+    let baseline = compile(ROUTED_WORLD, CompileOptions::system(LanguageProfile::Valle)).unwrap();
+    let altered = compile(
+        &ROUTED_WORLD.replace("delivery: dedupe", "delivery: direct"),
+        CompileOptions::system(LanguageProfile::Valle),
+    )
+    .unwrap();
+    assert_ne!(baseline.worlds[0].digest, altered.worlds[0].digest);
+    assert_ne!(baseline.manifest_digest, altered.manifest_digest);
 }

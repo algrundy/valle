@@ -70,21 +70,21 @@ pub fn runner(
     system: &SystemManifest,
     deployment_id: Uuid,
 ) -> anyhow::Result<TramPlan> {
-    let runner_id = match system.runtime_lane {
-        RuntimeLane::System => &system.run_on,
-        RuntimeLane::Service => &system.id,
-    };
+    let runner_id = runner_id(system);
 
     let plan = TramPlan {
         schema_version: 7,
         // Compatibility names on the runner wire contract.
         system_id: world.id.clone(),
-        tram_id: runner_id.clone(),
+        tram_id: runner_id.to_owned(),
         bindings: vec![binding(system)?],
         systems: match system.runtime_lane {
             RuntimeLane::System => vec![system_execution_plan(system)?],
             RuntimeLane::Service => vec![],
         },
+        // Outbound routes are resolved against the whole world and attached
+        // by `planner::routes` once pooled systems have been grouped.
+        routes: Vec::new(),
         transport: TransportPlan {
             input: InputTransport::Nats {
                 subject: runner_input_subject(deployment_id, runner_id),
@@ -110,6 +110,16 @@ pub fn runner(
     };
     plan.validate()?;
     Ok(plan)
+}
+
+/// The runner a system is placed on: its `run-on` pool for system-lane
+/// installations, or its own id for a resident service. Route resolution
+/// depends on this agreeing with `runner` exactly.
+pub fn runner_id(system: &SystemManifest) -> &str {
+    match system.runtime_lane {
+        RuntimeLane::System => &system.run_on,
+        RuntimeLane::Service => &system.id,
+    }
 }
 
 pub fn binding(system: &SystemManifest) -> anyhow::Result<ComponentBinding> {

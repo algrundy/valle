@@ -295,6 +295,22 @@ export function wouldCycle(composition: Composition, fromId: string, toId: strin
 	return false;
 }
 
+/** Pick the links that close a cycle in drawing order. The remaining
+ * links form the forward skeleton used for layout and path summaries; every
+ * link remains part of the saved composition and is still drawn. */
+export function feedbackLinkIds(composition: Composition): Set<string> {
+	const forward: Composition = { ...composition, links: [] };
+	const feedback = new Set<string>();
+	for (const link of composition.links) {
+		if (wouldCycle(forward, link.fromSymbolId, link.toSymbolId)) {
+			feedback.add(link.id);
+		} else {
+			forward.links.push(link);
+		}
+	}
+	return feedback;
+}
+
 export function removeSymbol(composition: Composition, symbolId: string): Composition {
 	return {
 		...composition,
@@ -397,6 +413,16 @@ export function localDiagnostics(
 				});
 			}
 		}
+	}
+
+	for (const linkId of feedbackLinkIds(composition)) {
+		diagnostics.push({
+			code: 'feedback_routing_unavailable',
+			message: 'This return connection cannot run yet.',
+			severity: 'error',
+			anchor: { kind: 'link', linkId },
+			remedy: 'Keep it in the draft; deployment needs an output router with exact deduplication and an iteration limit.'
+		});
 	}
 
 	return diagnostics;

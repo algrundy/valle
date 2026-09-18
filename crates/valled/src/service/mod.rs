@@ -211,6 +211,7 @@ mod tests {
                 },
             }],
             systems: vec![],
+            routes: vec![],
             transport: TransportPlan {
                 input: InputTransport::Local,
                 output: OutputTransport::Stdout,

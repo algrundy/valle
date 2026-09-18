@@ -550,18 +550,33 @@ fn lower_world(
             })
         })
         .collect::<Result<Vec<_>, CompileError>>()?;
+    let routes = route_list(opt(declaration, "routes"), declaration, source)?;
     let configuration = extras(declaration, "world")
         .into_iter()
         .map(|(key, value)| (key, to_config(&value)))
         .collect();
-    let encoded = serde_json::to_vec(&(
-        &declaration.name,
-        &version,
-        &systems,
-        &facts,
-        scope,
-        &configuration,
-    ))
+    // A world without routes keeps the exact digest input it had before
+    // routes existed, so adding the field re-digests nothing.
+    let encoded = if routes.is_empty() {
+        serde_json::to_vec(&(
+            &declaration.name,
+            &version,
+            &systems,
+            &facts,
+            scope,
+            &configuration,
+        ))
+    } else {
+        serde_json::to_vec(&(
+            &declaration.name,
+            &version,
+            &systems,
+            &facts,
+            scope,
+            &configuration,
+            &routes,
+        ))
+    }
     .unwrap();
     Ok(WorldManifest {
         id: declaration.name.clone(),
@@ -569,9 +584,134 @@ fn lower_world(
         systems,
         facts,
         scope,
+        routes,
         configuration,
         digest: digest(&encoded),
         source_location: declaration.location,
+    })
+}
+
+/// Lowers `routes: [{id: ..., from: ..., to: ..., contract: ..., delivery: ...}]`.
+///
+/// Endpoint existence, contract agreement, and cycle admissibility are
+/// Valled's job — it is the only party that knows which systems a deployment
+/// actually binds to runners. This pass only fixes the shape.
+fn route_list(
+    value: Option<&Value>,
+    declaration: &ParsedDeclaration,
+    source: &str,
+) -> Result<Vec<RouteManifest>, CompileError> {
+    let entries = match value {
+        None => return Ok(Vec::new()),
+        Some(Value::List(entries)) => entries,
+        Some(other) => {
+            return err(
+                declaration,
+                source,
+                format!("`routes` must be a list, found {}", other.kind_name()),
+            );
+        }
+    };
+    entries
+        .iter()
+        .map(|entry| route(entry, declaration, source))
+        .collect()
+}
+
+fn route(
+    value: &Value,
+    declaration: &ParsedDeclaration,
+    source: &str,
+) -> Result<RouteManifest, CompileError> {
+    const KNOWN: [&str; 5] = ["id", "from", "to", "contract", "delivery"];
+
+    let Some(fields) = value.as_object() else {
+        return err(
+            declaration,
+            source,
+            format!("each route must be an object, found {}", value.kind_name()),
+        );
+    };
+    for key in fields.keys() {
+        if KNOWN.contains(&key.as_str()) {
+            continue;
+        }
+        // Called out by name: a route's transport is derived from the
+        // deployment, so an authored subject would be silently ignored.
+        let message = if key == "subject" {
+            "a route cannot declare `subject`; Valled derives the target              subject from the deployment and the target runner"
+                .to_owned()
+        } else {
+            format!("unknown route field `{key}`; expected one of {KNOWN:?}")
+        };
+        return err(declaration, source, message);
+    }
+
+    let text = |key: &str| -> Result<String, CompileError> {
+        fields
+            .get(key)
+            .ok_or_else(|| {
+                CompileError::new(
+                    format!("route requires field `{key}`"),
+                    source,
+                    declaration.location.offset,
+                )
+            })?
+            .as_text()
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                CompileError::new(
+                    format!("route field `{key}` must be text"),
+                    source,
+                    declaration.location.offset,
+                )
+            })
+    };
+
+    let id = text("id")?;
+    let from = text("from")?;
+    let to = text("to")?;
+    let contract = blueprint_ref(
+        fields.get("contract").ok_or_else(|| {
+            CompileError::new(
+                "route requires field `contract`",
+                source,
+                declaration.location.offset,
+            )
+        })?,
+        declaration,
+        source,
+    )?;
+    let delivery = match fields.get("delivery") {
+        None => RouteDelivery::Direct,
+        Some(value) => match value.as_text() {
+            Some("direct") => RouteDelivery::Direct,
+            Some("dedupe") => RouteDelivery::Dedupe,
+            Some(other) => {
+                return err(
+                    declaration,
+                    source,
+                    format!("unsupported route delivery `{other}`; expected `direct` or `dedupe`"),
+                );
+            }
+            None => {
+                return err(
+                    declaration,
+                    source,
+                    format!(
+                        "route field `delivery` must be text, found {}",
+                        value.kind_name()
+                    ),
+                );
+            }
+        },
+    };
+    Ok(RouteManifest {
+        id,
+        from,
+        to,
+        contract,
+        delivery,
     })
 }
 

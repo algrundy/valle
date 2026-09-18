@@ -106,6 +106,51 @@ fn a_complete_composition_is_deployable() {
 }
 
 #[test]
+fn a_feedback_composition_lowers_and_plans_but_cannot_deploy_yet() {
+    let composition = Composition {
+        composition_version: 1,
+        space_id: "feedback-test".into(),
+        composition_id: "feedback-test".into(),
+        title: "Feedback test".into(),
+        symbols: vec![
+            symbol("a", "First relay", "catalog/relay", SymbolKind::Service),
+            symbol("b", "Second relay", "catalog/relay", SymbolKind::Service),
+        ],
+        links: vec![
+            Link {
+                id: "forward".into(),
+                from_symbol_id: "a".into(),
+                to_symbol_id: "b".into(),
+                from_port: "out".into(),
+                to_port: "in".into(),
+            },
+            Link {
+                id: "return".into(),
+                from_symbol_id: "b".into(),
+                to_symbol_id: "a".into(),
+                from_port: "out".into(),
+                to_port: "in".into(),
+            },
+        ],
+        settings: None,
+    };
+
+    let lowering = lower(&composition).expect("feedback links lower to Valang");
+    assert!(lowering.source.contains("first-relay-out"));
+    assert!(lowering.source.contains("second-relay-out"));
+
+    let plan = resolve(&composition);
+    assert!(!plan.deployable);
+    assert!(diagnostic_codes(&plan).contains(&"feedback_routing_unavailable"));
+    assert_eq!(
+        plan.paths.len(),
+        1,
+        "the layout skeleton has one finite path"
+    );
+    assert_eq!(plan.paths[0].symbol_ids, vec!["a", "b"]);
+}
+
+#[test]
 fn missing_vgate_releases_make_an_otherwise_valid_plan_undeployable() {
     let composition = complete_composition();
     let plan = resolve_with_components(&composition, &Default::default());

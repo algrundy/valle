@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	emptyComposition,
+	feedbackLinkIds,
 	inputAtCapacity,
 	linkExists,
 	localDiagnostics,
@@ -109,6 +110,20 @@ test('wouldCycle rejects a self-link and a longer loop', () => {
 	assert.equal(wouldCycle(composition, 'a', 'a'), true);
 	assert.equal(wouldCycle(composition, 'c', 'a'), true, 'closing a -> b -> c -> a is a cycle');
 	assert.equal(wouldCycle(composition, 'a', 'c'), false, 'a new forward edge is not a cycle');
+});
+
+test('feedback links are the return wires, not downstream tails', () => {
+	const composition: Composition = {
+		...baseComposition(),
+		links: [
+			{ id: 'z-forward', fromSymbolId: 'a', toSymbolId: 'b', fromPort: '', toPort: '' },
+			{ id: 'a-return', fromSymbolId: 'b', toSymbolId: 'a', fromPort: '', toPort: '' },
+			{ id: 'tail', fromSymbolId: 'b', toSymbolId: 'c', fromPort: '', toPort: '' }
+		]
+	};
+	assert.deepEqual([...feedbackLinkIds(composition)], ['a-return']);
+	const feedback = localDiagnostics(composition, [], false).filter((diagnostic) => diagnostic.code === 'feedback_routing_unavailable');
+	assert.deepEqual(feedback.map((diagnostic) => diagnostic.anchor.linkId), ['a-return']);
 });
 
 test('inputAtCapacity is true only once a non-multiple input already has an incoming link', () => {

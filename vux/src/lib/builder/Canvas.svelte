@@ -1,13 +1,13 @@
 <script lang="ts">
 	import SymbolNode from './SymbolNode.svelte';
-	import { layoutComposition, linkPath, type PositionedSymbol } from './layout';
+	import { feedbackLinkPath, layoutComposition, linkPath, type PositionedSymbol } from './layout';
 	import {
 		KIND_COLOR,
+		feedbackLinkIds,
 		findEntry,
 		inputAtCapacity,
 		portAnchorKey,
 		resolvePort,
-		wouldCycle,
 		type CanvasLayout,
 		type CatalogEntry,
 		type Composition,
@@ -92,7 +92,7 @@
 	);
 
 	/** Symbols whose input, right now, would legally accept the link in
-	 *  flight: matching contract, no cycle, free cardinality. Empty when no
+	 *  flight: matching contract, distinct symbol, free cardinality. Empty when no
 	 *  link session is active. */
 	let compatibleInputs = $derived.by((): LinkEndpoint[] => {
 		if (!session || session.mode !== 'link') return [];
@@ -102,7 +102,7 @@
 			if (!entry) continue;
 			for (const port of entry.consumes) {
 				if (port.carries !== session.fromContract) continue;
-				if (wouldCycle(composition, session.from.symbolId, symbol.id)) continue;
+				if (session.from.symbolId === symbol.id) continue;
 				const to: LinkEndpoint = { symbolId: symbol.id, port: port.name };
 				if (inputAtCapacity(composition, catalog, to)) continue;
 				list.push(to);
@@ -113,6 +113,7 @@
 	let compatibleInputKeys = $derived(
 		new Set(compatibleInputs.map((endpoint) => portAnchorKey(endpoint.symbolId, 'in', endpoint.port)))
 	);
+	let feedbackIds = $derived(feedbackLinkIds(composition));
 
 	let edges = $derived.by(() => {
 		const bySymbol = new Map(laidOut.symbols.map((symbol) => [symbol.id, symbol]));
@@ -125,6 +126,7 @@
 			toColor: string;
 			label: string;
 			invalid: boolean;
+			feedback: boolean;
 		}[] = [];
 		for (const link of composition.links) {
 			const fromSymbol = bySymbol.get(link.fromSymbolId);
@@ -148,7 +150,8 @@
 				fromColor: KIND_COLOR[fromSymbol.kind],
 				toColor: KIND_COLOR[toSymbol.kind],
 				label: `${fromPort?.label ?? (link.fromPort || 'output')} → ${toPort?.label ?? (link.toPort || 'input')}`,
-				invalid: invalidLinkIds.has(link.id)
+				invalid: invalidLinkIds.has(link.id),
+				feedback: feedbackIds.has(link.id)
 			});
 		}
 		return result;
@@ -393,17 +396,18 @@
 			</defs>
 
 			{#each edges as edge (edge.id)}
-				<path class="wire-shadow" d={linkPath(edge.from, edge.to)} vector-effect="non-scaling-stroke" />
+				<path class="wire-shadow" d={edge.feedback ? feedbackLinkPath(edge.from, edge.to) : linkPath(edge.from, edge.to)} vector-effect="non-scaling-stroke" />
 				<path
 					class="wire"
 					class:selected={selectedLinkId === edge.linkId}
 					class:invalid={edge.invalid}
-					d={linkPath(edge.from, edge.to)}
+					class:feedback={edge.feedback}
+					d={edge.feedback ? feedbackLinkPath(edge.from, edge.to) : linkPath(edge.from, edge.to)}
 					stroke={`url(#wire-${edge.id})`}
 					vector-effect="non-scaling-stroke"
 					tabindex={0}
 					role="button"
-					aria-label={`Connection, ${edge.label}. Press Delete to remove.`}
+					aria-label={`${edge.feedback ? 'Feedback connection' : 'Connection'}, ${edge.label}. Press Delete to remove.`}
 					onclick={(event) => {
 						event.stopPropagation();
 						onselectlink(edge.linkId);
@@ -510,6 +514,9 @@
 	}
 	.wire.invalid {
 		stroke: var(--status-critical);
+	}
+	.wire.feedback {
+		stroke-dasharray: 4 3;
 	}
 	/* A dark underlay keeps a bright wire legible where it crosses the dot
 	   grid, without dimming the wire itself. */

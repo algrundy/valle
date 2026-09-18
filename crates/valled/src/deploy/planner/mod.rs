@@ -1,6 +1,7 @@
 mod aux;
+mod routes;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -29,6 +30,7 @@ pub fn compile(
     for world in &manifest.worlds {
         let deployment_id = Uuid::now_v7();
         let mut runners = Vec::<(TramPlan, ReplicaPolicy)>::new();
+        let mut bound = BTreeMap::<&str, &SystemManifest>::new();
         for declared in &world.systems {
             let system = manifest
                 .systems
@@ -40,6 +42,7 @@ pub fn compile(
                 "system `{}` version does not match its world binding",
                 system.id
             );
+            bound.insert(system.id.as_str(), system);
             let candidate = runner(world, system, deployment_id)?;
             system.runtime.validate(system.runtime_lane)?;
             let replicas = system.runtime.replicas.clone();
@@ -68,6 +71,11 @@ pub fn compile(
             "world `{}` contains no executable installations",
             world.id
         );
+
+        // Routes resolve against grouped runners, so a route's target subject
+        // names the runner that will actually be deployed. This must stay
+        // ahead of `deployed_runner`, which serializes and hashes the plan.
+        routes::attach(world, &bound, deployment_id, &mut runners)?;
 
         let runners = runners
             .into_iter()

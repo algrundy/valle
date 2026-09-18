@@ -11,6 +11,7 @@
 //! to the same source, and the same source always digests the same way.
 
 mod aux;
+mod feedback;
 mod lower;
 mod manifest;
 mod proto;

@@ -29,10 +29,57 @@ pub struct TramPlan {
     #[serde(default, alias = "ecs_systems")]
     pub systems: Vec<SystemExecutionPlan>,
 
+    /// Outbound event routes this runner is authorized to dispatch on.
+    /// Empty for every plan pinned before event-driven routing existed, and
+    /// for any runner whose world declares no route out of its systems.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<OutboundRoute>,
+
     pub transport: TransportPlan,
     pub security: SecurityPlan,
     pub audit: AuditPlan,
     pub worker: WorkerPlan,
+}
+
+/// One pinned outbound route: where this runner's output for a given
+/// contract is delivered, and under which delivery mode.
+///
+/// The target subject is derived by Valled from the deployment id and the
+/// resolved target runner; it is pinned here so a message envelope can never
+/// choose its own destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboundRoute {
+    /// The authored, world-unique route id.
+    pub route_id: String,
+    /// The binding on *this* runner whose output this route carries.
+    pub source_binding_id: String,
+    /// The contract carried, emitted by the source and accepted by the target.
+    pub contract: ContractId,
+    /// The binding that receives the message, on `target_tram_id`.
+    pub target_binding_id: String,
+    /// The runner hosting `target_binding_id`. May be this same runner when
+    /// source and target share a pooled runner.
+    pub target_tram_id: String,
+    /// The target runner's deployment-scoped `.runs` subject.
+    pub target_subject: String,
+    pub delivery: RouteDelivery,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteDelivery {
+    Direct,
+    Dedupe,
+}
+
+impl OutboundRoute {
+    fn validate(&self) -> anyhow::Result<()> {
+        validate_token("route id", &self.route_id)?;
+        validate_token("route source binding id", &self.source_binding_id)?;
+        validate_token("route target binding id", &self.target_binding_id)?;
+        validate_token("route target tram id", &self.target_tram_id)?;
+        validate_token("route target subject", &self.target_subject)
+    }
 }
 
 /// The lifecycle lane selected for a pinned runner plan.
@@ -104,6 +151,33 @@ impl TramPlan {
                 seen.contains(system.binding_id.as_str()),
                 "system execution plan references an unknown runner binding `{}`",
                 system.binding_id
+            );
+        }
+
+        let mut route_ids = BTreeSet::new();
+        for route in &self.routes {
+            route.validate()?;
+            anyhow::ensure!(
+                route_ids.insert(route.route_id.as_str()),
+                "duplicate outbound route id `{}`",
+                route.route_id
+            );
+            // Dispatch authority is bounded by this runner: a route may only
+            // name a binding this plan actually hosts, and only a contract
+            // that binding is authorized to emit.
+            let source = self.binding(&route.source_binding_id).map_err(|_| {
+                anyhow::anyhow!(
+                    "outbound route `{}` names binding `{}`, which this runner does not host",
+                    route.route_id,
+                    route.source_binding_id
+                )
+            })?;
+            anyhow::ensure!(
+                source.emits.contains(&route.contract),
+                "outbound route `{}` carries contract `{}`, which binding `{}` does not emit",
+                route.route_id,
+                route.contract.as_str(),
+                route.source_binding_id
             );
         }
 

@@ -333,6 +333,8 @@ pub fn tram_with_scope(
         tram_id: "extract".into(),
         bindings,
         systems: vec![],
+        // Phase 1 attaches routes in Valled only; vworker does not dispatch yet.
+        routes: vec![],
         transport: TransportPlan {
             input: InputTransport::Local,
             output: OutputTransport::Stdout,
