@@ -1,8 +1,11 @@
-//! Shared policy for a future durable feedback router.
+//! Durable fetch deduplication plus the original per-chain feedback policy.
 //!
-//! This crate does not yet consume results or dispatch work. The outbox must
-//! atomically claim a dedupe key and enqueue the next job before acknowledging
-//! the source result; policy alone cannot make feedback delivery safe.
+//! `fetch` keys span runs; `DedupeKey` below deliberately remains chain-scoped.
+//! PostgreSQL claims and outbox writes are atomic. Delivery is at least once.
+
+pub mod fetch;
+pub mod nats;
+pub mod postgres;
 
 use anyhow::{Result, ensure};
 use valle_core::objects::ContentDigest;

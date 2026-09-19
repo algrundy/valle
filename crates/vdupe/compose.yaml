@@ -1,0 +1,27 @@
+# Isolated local development services. Compatible with docker/podman compose.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: vdupe
+      POSTGRES_DB: vdupe
+      POSTGRES_PASSWORD: ${VDUPE_POSTGRES_PASSWORD:-vdupe-local-dev-only}
+    ports:
+      - "127.0.0.1:5438:5432"
+    volumes:
+      - vdupe-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vdupe -d vdupe"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  nats:
+    image: nats:2.11-alpine
+    command: ["--jetstream", "--store_dir", "/data", "--auth", "${VDUPE_NATS_TOKEN:-vdupe-local-dev-only}"]
+    ports:
+      - "127.0.0.1:4228:4222"
+    volumes:
+      - vdupe-jetstream:/data
+volumes:
+  vdupe-postgres:
+  vdupe-jetstream:

@@ -259,3 +259,18 @@ button { color: inherit; }
 	.chart-selection { align-items: flex-start; flex-wrap: wrap; }
 	.chart-selection p { width: 100%; margin-left: 0; }
 }
+
+/* Keep every workspace reachable on compact screens. */
+@media (min-width: 761px) and (max-width: 1040px) {
+ .nav-item:not(.active) { display: flex; }
+ .nav-item { justify-content:center; font-size:0; }
+ .nav-item span { font-size:18px; }
+}
+@media (max-width:760px) {
+ .rail { display:flex; flex-direction:row; align-items:center; padding:8px 12px; border-right:0; border-bottom:1px solid var(--line); overflow-x:auto; }
+ .brand { padding:0 12px 0 0; }
+ .rail nav { display:flex; gap:4px; }
+ .nav-item,.nav-item:not(.active),.nav-item.active { display:flex; font-size:11px; white-space:nowrap; padding:8px; }
+ .nav-item span,.nav-item.active span { font-size:14px; }
+ .rail .space-card,.rail .profile,.rail .nav-label { display:none; }
+}

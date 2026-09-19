@@ -8,9 +8,10 @@
 
 	const nav = [
 		{ href: '/worlds', label: 'Worlds', icon: '◈' },
-		{ href: '/build', label: 'Build', icon: '▣' },
+		{ href: '/upload', label: 'Sources', icon: '↥' },
+		{ href: '/build', label: 'Pipeline', icon: '▣' },
 		{ href: '/facts', label: 'Facts', icon: '◇' },
-		{ href: '/search', label: 'Search', icon: '⌕' },
+		{ href: '/search', label: 'Explore', icon: '⌕' },
 		{ href: '/runs', label: 'Runs', icon: '↻' }
 	];
 
@@ -51,6 +52,8 @@
 			{/each}
 		</nav>
 
+		<div class="investigation-shortcut"><p class="nav-label">Investigation preview</p><a href="/search">◈ &nbsp; YZY launch study</a><small>Synthetic data · local drafts</small></div>
+
 		<div class="profile">
 			<span class="avatar">OP</span>
 			<span><b>Operator</b><small>Local session</small></span>
@@ -61,3 +64,7 @@
 		{@render children()}
 	</div>
 </div>
+
+<style>
+.investigation-shortcut{margin-top:30px;padding:0 10px}.investigation-shortcut .nav-label{margin-left:0;font-size:9px}.investigation-shortcut a{display:block;text-decoration:none;color:#b5c3db;font-size:12px;margin:13px 0 6px}.investigation-shortcut small{color:var(--muted-low);font-size:10px}@media(max-width:1040px){.investigation-shortcut{display:none}}
+</style>

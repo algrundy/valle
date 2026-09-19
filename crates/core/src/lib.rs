@@ -13,6 +13,7 @@ pub mod world;
 // Source-compatible bridge for callers using the earlier implementation term.
 #[doc(hidden)]
 pub use world as ecs;
+pub mod facts;
 pub mod jobs;
 pub mod objects;
 pub mod plans;

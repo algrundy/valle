@@ -850,6 +850,7 @@ dependencies = [
  "base64",
  "blake3",
  "bytes",
+ "chrono",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -5343,7 +5344,17 @@ name = "vdupe"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-nats 0.44.2",
+ "blake3",
+ "clap",
  "core",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
