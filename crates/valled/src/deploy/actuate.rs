@@ -62,6 +62,21 @@ impl Deployer {
         manifest: &ValangManifest,
     ) -> anyhow::Result<Vec<DeploymentPlan>> {
         let mut deployments = planner::compile(manifest_digest, manifest, &self.config)?;
+        // Route plans are useful to compile and inspect now, but no running
+        // vworker dispatches them yet. Reject before publishing any plan or
+        // staging a candidate; healthy pods would otherwise silently drop
+        // every authored next hop.
+        for deployment in &deployments {
+            anyhow::ensure!(
+                deployment
+                    .runners
+                    .iter()
+                    .all(|runner| runner.plan.routes.is_empty()),
+                "world `{}` declares event routes, but routed deployment is unavailable until \
+                 vworker dispatch and VDupe are implemented",
+                deployment.world_id
+            );
+        }
         planner::attach_native_services(manifest, &mut deployments, &self.native_services)?;
         match &self.service_security {
             Some(security) => security.configure(&mut deployments).await?,

@@ -81,11 +81,33 @@ pub fn attach(
             route.from
         );
         anyhow::ensure!(
+            source
+                .writes
+                .iter()
+                .filter(|reference| reference.name == contract_name)
+                .all(|reference| reference.version.is_none()),
+            "route `{}` cannot use versioned `{contract_name}` writes from source system `{}`; \
+             the runtime cannot distinguish contract versions",
+            route.id,
+            route.from
+        );
+        anyhow::ensure!(
             target
                 .reads
                 .iter()
                 .any(|reference| reference.name == contract_name),
             "route `{}` carries `{contract_name}`, which target system `{}` does not read",
+            route.id,
+            route.to
+        );
+        anyhow::ensure!(
+            target
+                .reads
+                .iter()
+                .filter(|reference| reference.name == contract_name)
+                .all(|reference| reference.version.is_none()),
+            "route `{}` cannot use versioned `{contract_name}` reads from target system `{}`; \
+             the runtime cannot distinguish contract versions",
             route.id,
             route.to
         );

@@ -914,6 +914,27 @@ fn invalid_routes_are_rejected() -> anyhow::Result<()> {
 }
 
 #[test]
+fn routes_reject_versioned_endpoint_contracts() -> anyhow::Result<()> {
+    let route = " routes: [{id: r, from: target, to: extractor, contract: document}]";
+    let baseline = routed_source("network", "documents", route);
+    for source in [
+        baseline.replacen("writes: [document]", "writes: [document@1.0.0]", 1),
+        baseline.replacen("reads: [document]", "reads: [document@2.0.0]", 1),
+        baseline.replacen(
+            "writes: [document]",
+            "writes: [document, document@1.0.0]",
+            1,
+        ),
+    ] {
+        let manifest = valang::compile(&source, CompileOptions::system(LanguageProfile::Valle))?;
+        let error = planner::compile("digest", &manifest, &config())
+            .expect_err("a routed contract cannot collapse versioned endpoint references");
+        assert!(error.to_string().contains("versioned"), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_route_cannot_cross_a_world_boundary() -> anyhow::Result<()> {
     let source = r#"
 system target {
