@@ -1,5 +1,8 @@
 # Remaining Services and Security TODO
 
+For the seed-data investigation and proposed Vux workflow, see
+[YZY investigation TODO](YZY-INVESTIGATION-TODO.md).
+
 ## K3s actuator follow-up
 
 - [ ] Encode world and runner identifiers into Kubernetes-safe label values.
