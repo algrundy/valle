@@ -3,6 +3,47 @@
 For the seed-data investigation and proposed Vux workflow, see
 [YZY investigation TODO](YZY-INVESTIGATION-TODO.md).
 
+## Acquisition follow-up: pages, downloads, and uploads
+
+The existing page-capture path is the first working slice of external acquisition.
+Keep HTTP fetching as one source path for HTML, API responses, and downloadable
+files; add uploads as another source path. Both should produce durable evidence
+references that downstream extraction and Vux can consume.
+
+- [ ] Run `crates/vproxy/scripts/e2e.sh` and retain a known-good receipt. Verify
+  that two submissions for one observation cause one origin fetch and one WARC
+  receipt, while a later observation produces another capture. Use this as the
+  regression checkpoint before broadening the contracts.
+- [ ] Generalize `PageFetchJob` / `PageWork` into an HTTP fetch contract without
+  breaking the existing page producer. Let the configured capture policy accept
+  HTML and permitted downloadable media types; preserve the URL, response
+  headers, content type, byte count, digest, and redirect chain. Do not route a
+  response into a separate pipeline solely because its path ends in `.pdf` or
+  `.csv`.
+- [ ] Make large downloads bounded end to end. Vproxy already streams into
+  staging, but Vnet currently loads the staged body and assembles the WARC
+  record in memory. Stream verification and evidence writing, set explicit size
+  and time limits, and keep large payloads out of in-memory Parquet batches.
+- [ ] Add an authenticated upload admission path. Stage uploaded bytes with a
+  size and SHA-256 digest, record submitter, investigation/namespace, filename
+  and declared media type, and verify the committed object before issuing a
+  receipt. Do not invent an HTTP response for a user-uploaded file.
+- [ ] Define one versioned evidence/artifact receipt for HTTP captures and
+  uploads, with a source-specific reference alongside shared object location,
+  digest, media type, size, provenance, and commit time. Keep extraction and
+  Vux consumers dependent on that receipt rather than on a page-only payload.
+- [ ] Keep deduplication tied to source semantics: HTTP work is unique within
+  an observation window, while identical upload bytes may share storage without
+  erasing distinct submissions or their provenance. Test retries, conflicting
+  bytes, interrupted transfers, and repeat observations.
+- [ ] Prove one HTML page, one downloadable file, and one upload through receipt
+  lookup and downstream extraction. Show each source and its evidence state in
+  Vux before adding more acquisition types.
+
+**Done when:** all three inputs yield inspectable, durable evidence receipts;
+large downloads stay within configured memory bounds; retries neither duplicate
+logical work nor hide a later observation or distinct upload.
+
 ## K3s actuator follow-up
 
 - [ ] Encode world and runner identifiers into Kubernetes-safe label values.
