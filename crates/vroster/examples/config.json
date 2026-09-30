@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "deployment_id": "00000000-0000-0000-0000-000000000001",
+  "namespace": "yeezy-investigation",
+  "batch_size": 100,
+  "poll_interval_seconds": 15,
+  "routes": {
+    "solana-discovery": { "subject": "valle.yeezy.target.solana_discovery" }
+  }
+}

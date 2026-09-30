@@ -1,0 +1,7 @@
+{
+  "route_id": "solana-discovery",
+  "target_key": "replace-with-wallet-address",
+  "payload": { "address": "replace-with-wallet-address", "limit": 1000 },
+  "enabled": true,
+  "repeat_every_seconds": 3600
+}

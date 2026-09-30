@@ -5422,6 +5422,24 @@ name = "vproxy"
 version = "0.1.0"
 
 [[package]]
+name = "vroster"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-nats 0.44.2",
+ "blake3",
+ "chrono",
+ "clap",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid 1.23.4",
+]
+
+[[package]]
 name = "vworker"
 version = "0.1.0"
 dependencies = [
