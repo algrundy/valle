@@ -1,0 +1,6 @@
+[env]
+# pingora-openssl (vproxy) force-enables openssl's `vendored` feature, which
+# needs a full Perl toolchain (FindBin, IPC::Cmd) to build OpenSSL from source.
+# Link the system OpenSSL instead (install openssl-devel / libssl-dev).
+# Remove this line to build Pingora's vendored OpenSSL.
+OPENSSL_NO_VENDOR = "1"

@@ -1,0 +1,27 @@
+{
+  "namespace": "yzy-investigation",
+  "dataset_revision": "pages-v1",
+  "scope": { "visibility": "public" },
+  "input_subject": "valle.yzy.page.submit",
+  "work_subject": "valle.yzy.page.work",
+  "receipt_subject": "valle.yzy.vnet.receipt",
+  "failure_subject": "valle.yzy.page.failure",
+  "dead_letter_subject": "valle.yzy.page.dlq",
+  "consumer_name": "vdupe-pages",
+  "producers": {
+    "deno-simple": {
+      "key_file": "/run/secrets/vdupe-producer-deno-simple.key",
+      "targets": ["sec-edgar"],
+      "user_agent_profiles": ["sec-declared"],
+      "capture_policies": ["html-evidence"],
+      "templates": [{ "id": "fetch-page", "revision": 1 }]
+    },
+    "vroster-pages": {
+      "key_file": "/run/secrets/vdupe-producer-vroster.key",
+      "targets": ["sec-edgar", "example-api"],
+      "user_agent_profiles": ["sec-declared", "api-client"],
+      "capture_policies": ["html-evidence", "json-evidence"],
+      "templates": [{ "id": "fetch-page", "revision": 1 }]
+    }
+  }
+}

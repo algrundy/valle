@@ -1,0 +1,42 @@
+# Local dependencies for the Vdupe -> Vproxy -> Vnet page-capture path.
+# Compatible with docker/podman compose. Credentials are local placeholders only.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: vdupe
+      POSTGRES_DB: vdupe
+      POSTGRES_PASSWORD: ${VCAPTURE_POSTGRES_PASSWORD:-vcapture-local-dev-only}
+    ports:
+      - "127.0.0.1:5439:5432"
+    volumes:
+      - vcapture-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vdupe -d vdupe"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  nats:
+    image: nats:2.11-alpine
+    command: ["--jetstream", "--store_dir", "/data", "--auth", "${VCAPTURE_NATS_TOKEN:-vcapture-local-dev-only}"]
+    ports:
+      - "127.0.0.1:4229:4222"
+    volumes:
+      - vcapture-jetstream:/data
+  # quay.io/minio and docker.io/minio no longer serve anonymous pulls; the
+  # Chainguard build is the same server. Create buckets after start-up with
+  # crates/vproxy/scripts/e2e.sh (a SigV4-signed curl, no `mc` image needed).
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: vcapture
+      MINIO_ROOT_PASSWORD: ${VCAPTURE_MINIO_PASSWORD:-vcapture-local-dev-only}
+    ports:
+      - "127.0.0.1:9010:9000"
+    volumes:
+      - vcapture-minio:/data
+volumes:
+  vcapture-postgres:
+  vcapture-jetstream:
+  vcapture-minio:

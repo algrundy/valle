@@ -38,6 +38,9 @@ impl FetchStore {
     pub fn from_pool(pool: PgPool) -> Self {
         Self { pool }
     }
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
     pub async fn migrate(&self) -> Result<()> {
         sqlx::migrate!("./migrations").run(&self.pool).await?;
         Ok(())

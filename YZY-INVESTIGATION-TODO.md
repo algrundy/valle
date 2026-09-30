@@ -13,9 +13,9 @@ rows. Do not make the first useful run depend on every production feature.
 | --- | --- | --- |
 | Vux | Sources, field inference, fact mapping, pipeline preview, spatial search and provenance UI | These investigation surfaces use fixtures/local storage. Upload is capped at 2 MB; only 100 preview rows persist. Real ingestion, execution and query APIs must replace the mocks. |
 | sact Vtrace | Bounded `POST /v1/traces`, paged Solana RPC, Carbon SPL Token decoding, deterministic transfer fact IDs, direct ClickHouse sink, partial receipts with `next_cursor` | `/v1/invoke` returns not implemented; RPC fetches happen inside the address walk; no durable cross-trace fetch gate. Raw evidence retention and restart checkpoints need wiring. |
-| vdupe | PostgreSQL fetch ledger/outbox, JetStream adapters, completion/retry, authority-pinned request and output contracts | Connect actual producers and workers. This dedupes finalized fetch jobs, not arbitrary address scans or fact inserts. General feedback routing remains a separate unfinished feature. |
-| vproxy | Binary placeholder | Implement the actual egress/capture service and its worker contract. |
-| vnet | Capture assembly, WARC response records inside Parquet, object-store writer and harvester | Ingest is an ordinary NATS subscription, without durable capture acknowledgement/replay. The `check` command validates configuration rather than live connectivity. |
+| vdupe | PostgreSQL fetch ledger/outbox, JetStream adapters, completion/retry, authority-pinned request and output contracts; separate observation-scoped **page** admission with HMAC-authenticated producers and receipt-only completion | Connect actual Solana producers and workers. This dedupes finalized fetch jobs, not arbitrary address scans or fact inserts. General feedback routing remains a separate unfinished feature. |
+| vproxy | Pingora 0.9 egress + JetStream capture worker: operator-pinned target aliases, pinned-IP SSRF/rebinding checks, per-hop redirect policy, TLS verification, credential aliases, limits/backoff, staged bodies + create-once manifests, capture references for vnet ([README](crates/vproxy/README.md)) | Browser-side/intercepted capture; Vroster → page-job adapter; orphan staging sweeper. |
+| vnet | Durable JetStream consumer: verifies staged bytes, deterministic validated WARC/1.1 records in Parquet, create-once capture-ID index, durable receipts, replay/conflict handling, live `check` ([README](crates/vnet/README.md)) | Bounded evidence retrieval API for Vux; unindexed-row compaction. |
 | Deno | Source/resource HTTP scripts and browser/flow scripts | No finished template/job runtime. Simple source fetches currently accept GET/HEAD; JSON APIs need POST/body support. Container recipes and worker paths need repair. |
 | Deployment | Vworker native-service lane and resource machinery | Valle Core currently lists MinIO, PostgreSQL and ClickHouse resource kinds; add the Solana RPC/approved HTTP resource path. Pin the Vtrace invocation contract. |
 
@@ -141,37 +141,43 @@ must cover worker redelivery beyond JetStream's duplicate window.
 
 ### vproxy
 
-- [ ] Implement configuration, readiness and the HTTP proxy/egress contract.
+- [x] Implement configuration, readiness and the HTTP proxy/egress contract.
   Pin permitted target systems/provider aliases and enforce redirect rules,
   connection/body limits, timeouts, concurrency and provider retry/backoff.
-- [ ] Agree the HTTPS capture model before promising response-body capture.
-  CONNECT tunneling alone cannot inspect encrypted bodies. Prefer explicit
-  client-side capture for simple APIs; choose and test a locally trusted capture
-  CA or browser-side response capture where browser evidence requires it.
-- [ ] Define capture begin/chunk/end/error messages and a durable capture receipt.
-  Carry capture/job/session IDs, safe request metadata, sequence, final digest,
-  timestamps and completeness. Use binary-friendly payloads, not JSON byte arrays.
-- [ ] Strip internal routing headers before upstream requests. Resolve logical
+  (Pingora egress on a private socket; see `crates/vproxy/README.md`.)
+- [x] Agree the HTTPS capture model before promising response-body capture.
+  v1: vproxy itself makes the HTTPS request and captures the decrypted
+  response; it does not tunnel CONNECT.
+- [ ] Browser evidence: choose and test browser-side response capture or a
+  locally trusted capture CA. CONNECT tunneling alone cannot inspect bodies.
+- [x] Define the capture transport and a durable capture receipt. Chosen:
+  immutable staged objects + a small versioned `CaptureRef` published after
+  commit (no JSON byte arrays, no chunk reassembly), and vnet's
+  `CaptureReceipt` (`crates/vcapture/README.md`).
+- [x] Strip internal routing headers before upstream requests. Resolve logical
   credential aliases locally and exclude tokens/API keys from stored URLs,
   headers and logs. A selected user-agent is allowed policy, not an unrestricted
   override of authority or credential headers.
-- [ ] Backpressure or fail visibly when capture storage is unavailable; returning
+- [x] Backpressure or fail visibly when capture storage is unavailable; returning
   HTTP 200 upstream is not proof that evidence was persisted.
 
 ### vnet
 
-- [ ] Replace the current ephemeral NATS subscription with durable ingestion and
+- [x] Replace the current ephemeral NATS subscription with durable ingestion and
   an explicit ACK/receipt boundary. Use bounded JetStream chunks or immutable
   staged objects plus reference envelopes; finalize this contract with vproxy.
-- [ ] Make incomplete capture state recoverable. Handle duplicate/reordered
-  chunks, missing final markers, size limits, total concurrent-buffer limits,
-  abandoned captures and graceful shutdown. Quarantine corrupt captures.
-- [ ] Commit object bytes and their capture manifest/index before reporting
+- [x] Make incomplete capture state recoverable. Staged objects remove chunk
+  reassembly; size/buffer limits, graceful shutdown and corrupt-capture
+  quarantine are implemented.
+- [ ] Sweep orphaned staged bodies and unindexed Parquet rows (unreachable
+  through the index, but they consume storage).
+- [x] Commit object bytes and their capture manifest/index before reporting
   durable success. Give a repeated capture ID stable semantics so replay cannot
   silently create another logical capture in a random Parquet file.
-- [ ] Return a lookup reference containing object digest, Parquet row/record
-  location and capture ID. Implement bounded evidence retrieval for Vux.
-- [ ] Finish real NATS/object-store readiness checks and write/read verification.
+- [x] Return a lookup reference containing object digest, Parquet row/record
+  location and capture ID (the receipt and index entry).
+- [ ] Implement bounded evidence retrieval for Vux.
+- [x] Finish real NATS/object-store readiness checks and write/read verification.
   Test interrupted upload, retry, hash mismatch and restart before ACK.
 
 ### Deno workers

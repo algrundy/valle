@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "namespace": "yzy-investigation",
+  "nats": {
+    "url": "tls://nats.internal:4222",
+    "credentials_file": "/run/secrets/vproxy.creds",
+    "work_subject": "valle.yzy.page.work",
+    "capture_subject": "valle.yzy.vnet.capture",
+    "failure_subject": "valle.yzy.page.failure",
+    "consumer_name": "vproxy",
+    "ack_wait_seconds": 60,
+    "max_ack_pending": 512
+  },
+  "staging": { "url": "s3://valle-capture-staging", "prefix": "yzy" },
+  "listen": {
+    "uds_path": "/run/vproxy/egress.sock",
+    "readiness_addr": "127.0.0.1:9180"
+  },
+  "limits": {
+    "max_in_flight": 128,
+    "memory_budget_bytes": 268435456,
+    "buffer_bytes_per_capture": 5242880,
+    "drain_seconds": 30,
+    "dependency_pause_seconds": 5,
+    "pingora_threads": 4,
+    "upstream_keepalive_pool_size": 256
+  },
+  "targets": {
+    "sec-edgar": {
+      "scheme": "https",
+      "host": "www.sec.gov",
+      "port": 443,
+      "redirect_hosts": [],
+      "allowed_path_prefixes": ["/cgi-bin/browse-edgar", "/Archives/edgar/data/"],
+      "allowed_methods": ["GET", "HEAD"],
+      "max_redirects": 3,
+      "max_concurrency": 4,
+      "rate_limit": { "requests_per_second": 8.0, "burst": 8 },
+      "timeouts": {
+        "dns_ms": 2000,
+        "connect_ms": 3000,
+        "tls_ms": 5000,
+        "header_ms": 15000,
+        "idle_ms": 15000,
+        "total_ms": 120000
+      }
+    },
+    "example-api": {
+      "scheme": "https",
+      "host": "api.example.org",
+      "port": 443,
+      "redirect_hosts": ["cdn.example.org"],
+      "allowed_path_prefixes": ["/v1/public/"],
+      "allowed_methods": ["GET"],
+      "max_redirects": 2,
+      "credential": "example-api-key",
+      "max_concurrency": 16,
+      "rate_limit": { "requests_per_second": 20.0, "burst": 40 },
+      "timeouts": {
+        "dns_ms": 2000,
+        "connect_ms": 3000,
+        "tls_ms": 5000,
+        "header_ms": 10000,
+        "idle_ms": 10000,
+        "total_ms": 60000
+      }
+    }
+  },
+  "user_agent_profiles": {
+    "sec-declared": {
+      "user_agent": "Valle Research research-contact@example.org",
+      "accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+      "accept_encoding": "gzip"
+    },
+    "api-client": {
+      "user_agent": "ValleResearch/1.0 (+https://example.org/contact)",
+      "accept": "application/json"
+    }
+  },
+  "capture_policies": {
+    "html-evidence": {
+      "max_response_bytes": 20971520,
+      "capture_statuses": ["200-299", "404", "410"],
+      "content_types": ["text/html", "application/xhtml+xml", "text/plain"],
+      "follow_redirects": true,
+      "max_attempts": 6,
+      "retry_after_cap_seconds": 600,
+      "backoff_base_ms": 1000
+    },
+    "json-evidence": {
+      "max_response_bytes": 5242880,
+      "capture_statuses": ["200-299"],
+      "content_types": ["application/json"],
+      "follow_redirects": false,
+      "max_attempts": 6,
+      "retry_after_cap_seconds": 600,
+      "backoff_base_ms": 1000
+    }
+  },
+  "credentials": {
+    "example-api-key": {
+      "header": "authorization",
+      "prefix": "Bearer ",
+      "value_file": "/run/secrets/example-api-key"
+    }
+  },
+  "templates": [
+    {
+      "schema_version": 1,
+      "template": { "id": "fetch-page", "revision": 1 },
+      "limits": {
+        "max_steps": 1,
+        "max_fetches": 4,
+        "max_total_bytes": 20971520,
+        "max_duration_ms": 120000
+      },
+      "steps": [{ "op": "fetch_page" }]
+    }
+  ]
+}

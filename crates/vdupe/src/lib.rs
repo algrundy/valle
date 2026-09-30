@@ -5,6 +5,9 @@
 
 pub mod fetch;
 pub mod nats;
+pub mod page;
+pub mod page_nats;
+pub mod page_store;
 pub mod postgres;
 
 use anyhow::{Result, ensure};

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "producer_id": "deno-simple",
+  "jobs": [
+    {
+      "schema_version": 1,
+      "target": "sec-edgar",
+      "method": "GET",
+      "path": "/cgi-bin/browse-edgar?action=getcurrent&type=8-K",
+      "user_agent_profile": "sec-declared",
+      "capture_policy": "html-evidence",
+      "observation_key": "edgar-current-8k@2026-09-30T14:00:00Z",
+      "instruction": { "id": "fetch-page", "revision": 1 },
+      "producer_ref": "deno-run-0192"
+    }
+  ]
+}

@@ -2,5 +2,47 @@
 name = "vproxy"
 version = "0.1.0"
 edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "Policy-bound Pingora egress that executes admitted page fetches and stages capture evidence"
 
 [dependencies]
+anyhow = "1"
+async-nats = "0.50"
+async-trait = "0.1"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = "0.3"
+hex = "0.4"
+http = "1"
+http-body-util = "0.1"
+httpdate = "1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+ipnet = { version = "2", features = ["serde"] }
+object_store = { version = "0.14", features = ["aws"] }
+# Pinned exactly: the ProxyHttp filter signatures and PeerOptions fields used in
+# src/egress.rs were verified against this release.
+pingora = { version = "=0.9.0", features = ["proxy", "openssl"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "tracing-log"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "v7"] }
+vcapture = { path = "../vcapture" }
+
+[dev-dependencies]
+arrow-array = "58"
+blake3 = "1"
+parquet = { version = "58", features = ["arrow"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres"] }
+valle_core = { package = "core", path = "../core" }
+vdupe = { path = "../vdupe" }
+vnet = { path = "../vnet" }
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
