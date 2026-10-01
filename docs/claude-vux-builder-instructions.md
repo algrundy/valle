@@ -1,5 +1,7 @@
 # Claude implementation brief: connect Vux to the real builder contract
 
+Historical brief: Vux now lives in the sibling `../vux` repository.
+
 ## Objective
 
 Finish the Vux builder against VAPI `ComposerService`, make graph editing truly
@@ -16,13 +18,13 @@ and save/reopen/validate/deploy the same composition.
 - `crates/vapi/proto/valle/v1/composer.proto`
 - `crates/core/src/components.rs`
 - `crates/vapi/src/catalog.rs`
-- `vux/src/lib/api/composer.ts`
-- `vux/src/lib/builder/model.ts`
-- `vux/src/lib/builder/Canvas.svelte`
-- `vux/src/lib/builder/SymbolNode.svelte`
-- `vux/src/lib/builder/Inspector.svelte`
-- `vux/src/routes/build/[world]/+page.svelte`
-- `vux/src/routes/facts/+page.svelte`
+- `../vux/src/lib/api/composer.ts`
+- `../vux/src/lib/builder/model.ts`
+- `../vux/src/lib/builder/Canvas.svelte`
+- `../vux/src/lib/builder/SymbolNode.svelte`
+- `../vux/src/lib/builder/Inspector.svelte`
+- `../vux/src/routes/build/[world]/+page.svelte`
+- `../vux/src/routes/facts/+page.svelte`
 - `docs/vapi-todo.md`
 
 Preserve the black-dominant neon appearance and current glyph vocabulary.
@@ -42,7 +44,7 @@ Preserve the black-dominant neon appearance and current glyph vocabulary.
 ## Step 1 — make catalog loading live and honest
 
 1. Remove production use of `FALLBACK_CATALOG` from
-   `vux/src/lib/api/composer.ts`.
+   `../vux/src/lib/api/composer.ts`.
 2. Make `loadCatalog` return a discriminated result: ready with entries and
    catalog digest, or unavailable with a safe reason. Do not return fake entries.
 3. Keep fixtures only in explicit tests/demo mode. Demo mode must be visibly
