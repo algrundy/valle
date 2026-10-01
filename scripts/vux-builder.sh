@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 valle_root=$(CDPATH= cd -- "$script_dir/.." && pwd)
-vux_root="$valle_root/vux"
+vux_root=${VUX_ROOT:-"$valle_root/../vux"}
 state_dir=${VUX_BUILDER_STATE_DIR:-"$valle_root/.local-vux-builder"}
 mode=${1:-demo}
 
@@ -52,6 +52,7 @@ wait_for_url() {
 }
 
 ensure_frontend_dependencies() {
+  [[ -f "$vux_root/package.json" ]] || die "Vux repository missing at $vux_root (set VUX_ROOT if it lives elsewhere)"
   require_command npm
   if [[ ! -d "$vux_root/node_modules" ]]; then
     say "Installing Vux dependencies"

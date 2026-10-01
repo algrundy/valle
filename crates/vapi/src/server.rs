@@ -63,6 +63,7 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
         .allow_origin([
             HeaderValue::from_static("http://localhost:5173"),
             HeaderValue::from_static("http://127.0.0.1:5173"),
+            HeaderValue::from_static("vux://app"),
         ])
         .allow_methods([Method::POST])
         .allow_headers([

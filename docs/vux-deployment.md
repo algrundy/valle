@@ -54,7 +54,7 @@ environment. The worker build still requires Valle and Vact as sibling repos.
 4. Start Vux:
 
    ```bash
-   cd vux
+   cd ../vux
    npm run dev -- --host 127.0.0.1
    ```
 
@@ -120,7 +120,7 @@ From the repository root:
 ```bash
 cargo test -p vapi
 cargo test -p valang -p valled --lib
-cd vux
+cd ../vux
 npm test
 npm run check
 npm run build

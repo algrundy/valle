@@ -343,7 +343,7 @@ cargo run --locked -p vapi
 Then start Vux:
 
 ```bash
-cd /home/smackman/flatfoot-intelligence/valle/vux
+cd /home/smackman/flatfoot-intelligence/vux
 npm run dev -- --host 127.0.0.1
 ```
 
