@@ -1,7 +1,21 @@
+use chrono::Utc;
 use uuid::Uuid;
-use valle_core::{jobs::Job, plans::TramPlan, releases::ComponentRelease};
+use valle_core::{
+    components::ComponentType,
+    context::DataScope,
+    jobs::{Job, NativeServiceTarget},
+    plans::{InputTransport, TramPlan},
+    releases::ComponentRelease,
+    services::TransformRef,
+    transport::WorkEnvelope,
+};
 
-use crate::proto::{domain::ScheduleRequest, error::ControlPlaneError};
+use crate::proto::{
+    domain::{DispatchJob, ScheduleRequest},
+    error::ControlPlaneError,
+    security::NativeServiceRuntime,
+    transform::TransformBindingAuthority,
+};
 
 pub fn validate_subject_segment(label: &str, value: &str) -> Result<(), ControlPlaneError> {
     if value.is_empty()
@@ -47,7 +61,8 @@ pub fn build_authorized_job(
         idempotency_key: request.idempotency_key.clone(),
         execution: request.execution.clone(),
         binding_id: binding.id.clone(),
-        descriptor_ref: release.descriptor_ref.clone(),
+        descriptor_ref: Some(release.descriptor_ref.clone()),
+        native_service: None,
         inputs: request.inputs.clone(),
         attempt: 0,
     };
@@ -56,4 +71,129 @@ pub fn build_authorized_job(
         .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
 
     Ok(job)
+}
+
+/// The service-lane counterpart: the job targets the native service the
+/// promoted deployment resolved for this binding, and — for a transform
+/// binding — the exact catalog revision Valled pinned. There is no WASM
+/// descriptor to reference, so none is invented.
+pub fn build_service_job(
+    service_plan: &TramPlan,
+    request: &ScheduleRequest,
+    dispatch_id: Uuid,
+    native: &NativeServiceRuntime,
+    transform: Option<(&TransformBindingAuthority, TransformRef)>,
+) -> Result<Job, ControlPlaneError> {
+    let invalid = |error: anyhow::Error| ControlPlaneError::Invalid(error.to_string());
+    let binding = service_plan.binding(&request.system_id).map_err(invalid)?;
+    if binding.component_type != ComponentType::Service {
+        return Err(ControlPlaneError::Invalid(format!(
+            "binding `{}` is not a service binding",
+            binding.id
+        )));
+    }
+    binding
+        .authorize_native_service_descriptor(&native.descriptor)
+        .map_err(invalid)?;
+    for input in &request.inputs {
+        if !binding.accepts.contains(&input.contract) {
+            return Err(ControlPlaneError::Invalid(format!(
+                "binding `{}` does not accept input contract `{}`",
+                binding.id,
+                input.contract.as_str()
+            )));
+        }
+    }
+
+    let transform = match transform {
+        Some((authority, reference)) => {
+            if authority.binding_id != binding.id {
+                return Err(ControlPlaneError::Invalid(
+                    "transform authority belongs to another binding".into(),
+                ));
+            }
+            if request.inputs.len() != 1 || request.inputs[0].contract != authority.input_contract {
+                return Err(ControlPlaneError::Invalid(format!(
+                    "transform binding `{}` requires exactly one `{}` input",
+                    binding.id,
+                    authority.input_contract.as_str()
+                )));
+            }
+            Some(reference)
+        }
+        None => None,
+    };
+
+    let job = Job {
+        schema_version: 2,
+        id: dispatch_id.to_string(),
+        idempotency_key: request.idempotency_key.clone(),
+        execution: request.execution.clone(),
+        binding_id: binding.id.clone(),
+        descriptor_ref: None,
+        native_service: Some(NativeServiceTarget {
+            service_id: native.descriptor.service_id.clone(),
+            version: native.descriptor.version.clone(),
+            image: native.descriptor.image.clone(),
+            transform,
+        }),
+        inputs: request.inputs.clone(),
+        attempt: 0,
+    };
+    job.validate().map_err(invalid)?;
+    Ok(job)
+}
+
+/// Wraps an authorized job for the runner's own input subject.
+pub fn dispatch(
+    plan: &TramPlan,
+    dispatch_id: Uuid,
+    job: Job,
+) -> Result<DispatchJob, ControlPlaneError> {
+    let subject = match &plan.transport.input {
+        InputTransport::Nats { subject, .. } => subject.clone(),
+        InputTransport::Local => {
+            return Err(ControlPlaneError::Invalid(
+                "scheduled tram cannot use local input".into(),
+            ));
+        }
+    };
+    Ok(DispatchJob {
+        dispatch_id,
+        subject,
+        envelope: WorkEnvelope {
+            schema_version: 1,
+            system_id: plan.system_id.clone(),
+            tram_id: plan.tram_id.clone(),
+            job,
+        },
+        created_at: Utc::now(),
+    })
+}
+
+/// The idempotency scope for a request: one per tenant, so two tenants
+/// choosing the same key never collide.
+pub fn idempotency_scope(scope: &DataScope) -> String {
+    match scope {
+        DataScope::Public => "public".into(),
+        DataScope::Private { tenant } => format!("tenant:{}", tenant.tenant_id().as_str()),
+    }
+}
+
+/// What a replay must repeat exactly. Execution and trace ids, and the
+/// tenant's authorization revision, are excluded: a client retrying the same
+/// work may legitimately carry new ones.
+pub fn transform_request_digest(
+    request: &ScheduleRequest,
+    transform_id: &str,
+) -> Result<String, ControlPlaneError> {
+    let bytes = serde_json::to_vec(&(
+        "valled.transform-job.v1",
+        &request.world_id,
+        &request.system_id,
+        transform_id,
+        idempotency_scope(&request.execution.scope),
+        &request.inputs,
+    ))?;
+    Ok(blake3::hash(&bytes).to_hex().to_string())
 }

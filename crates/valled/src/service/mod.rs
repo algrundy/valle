@@ -2,17 +2,20 @@ pub mod aux;
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use uuid::Uuid;
-use valle_core::{plans::InputTransport, releases::ComponentRelease, transport::WorkEnvelope};
+use valle_core::{components::ComponentType, releases::ComponentRelease};
 
 use crate::{
-    data::pgsql::postgres::PostgresRepository,
+    data::pgsql::{pgpieces::jobs::TransformJobSelection, postgres::PostgresRepository},
     proto::{
         domain::{DispatchJob, ScheduleRequest},
         error::ControlPlaneError,
+        transform::native_transform_binding,
     },
-    service::aux::{build_authorized_job, validate_subject_segment},
+    service::aux::{
+        build_authorized_job, build_service_job, dispatch, idempotency_scope,
+        transform_request_digest, validate_subject_segment,
+    },
 };
 
 pub struct ControlPlane {
@@ -68,6 +71,16 @@ impl ControlPlane {
             .binding(&request.system_id)
             .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
 
+        if binding.component_type == ComponentType::Service {
+            return self.schedule_service(request).await;
+        }
+        if request.transform_id.is_some() {
+            return Err(ControlPlaneError::Invalid(format!(
+                "system `{}` is not a transform service and cannot select a transform",
+                request.system_id
+            )));
+        }
+
         let release = self
             .repository
             .resolve_release(
@@ -78,28 +91,73 @@ impl ControlPlane {
 
         let dispatch_id = Uuid::now_v7();
         let job = build_authorized_job(&component_plan, &request, dispatch_id, &release)?;
-
-        let dispatch = DispatchJob {
-            dispatch_id,
-            subject: match &component_plan.transport.input {
-                InputTransport::Nats { subject, .. } => subject.clone(),
-                InputTransport::Local => {
-                    return Err(ControlPlaneError::Invalid(
-                        "scheduled tram cannot use local input".into(),
-                    ));
-                }
-            },
-            envelope: WorkEnvelope {
-                schema_version: 1,
-                system_id: component_plan.system_id.clone(),
-                tram_id: component_plan.tram_id.clone(),
-                job,
-            },
-            created_at: Utc::now(),
-        };
+        let dispatch = dispatch(&component_plan, dispatch_id, job)?;
 
         self.repository.enqueue_job(&dispatch).await?;
         Ok(dispatch)
+    }
+
+    /// The service lane: authority is the native service the promoted
+    /// deployment pinned for this binding. A transform service additionally
+    /// resolves the requested transform inside the binding's namespace and
+    /// pins its active revision's exact digest, atomically with the job.
+    async fn schedule_service(
+        &self,
+        request: ScheduleRequest,
+    ) -> Result<DispatchJob, ControlPlaneError> {
+        let service = self
+            .repository
+            .resolve_active_native_service(&request.world_id, &request.system_id)
+            .await?;
+        let transform_binding = native_transform_binding(
+            &request.world_id,
+            &service.runner_id,
+            &service.native,
+            &request.system_id,
+        )
+        .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
+
+        let dispatch_id = Uuid::now_v7();
+        match (transform_binding, request.transform_id.as_deref()) {
+            (None, None) => {
+                let job =
+                    build_service_job(&service.plan, &request, dispatch_id, &service.native, None)?;
+                let dispatch = dispatch(&service.plan, dispatch_id, job)?;
+                self.repository.enqueue_job(&dispatch).await?;
+                Ok(dispatch)
+            }
+            (None, Some(_)) => Err(ControlPlaneError::Invalid(format!(
+                "service `{}` does not run catalog transforms",
+                request.system_id
+            ))),
+            (Some(_), None) => Err(ControlPlaneError::Invalid(format!(
+                "transform service `{}` requires a transform id",
+                request.system_id
+            ))),
+            (Some(authority), Some(transform_id)) => {
+                valle_core::services::validate_transform_id(transform_id)
+                    .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
+                let selection = TransformJobSelection {
+                    binding: &authority,
+                    transform_id,
+                    scope_key: idempotency_scope(&request.execution.scope),
+                    idempotency_key: &request.idempotency_key,
+                    request_digest: transform_request_digest(&request, transform_id)?,
+                };
+                self.repository
+                    .enqueue_transform_job(selection, |record| {
+                        let job = build_service_job(
+                            &service.plan,
+                            &request,
+                            dispatch_id,
+                            &service.native,
+                            Some((&authority, record.reference.clone())),
+                        )?;
+                        dispatch(&service.plan, dispatch_id, job)
+                    })
+                    .await
+            }
+        }
     }
 }
 
@@ -240,6 +298,7 @@ mod tests {
             system_id: "valle.csv-to-json".into(),
             inputs: vec![],
             idempotency_key: "csv-test-1".into(),
+            transform_id: None,
         })
     }
 
@@ -254,6 +313,7 @@ mod tests {
             system_id: "s".into(),
             inputs: vec![],
             idempotency_key: "i".into(),
+            transform_id: None,
         };
     }
 
@@ -276,7 +336,8 @@ mod tests {
 
         let job = build_authorized_job(&plan, &request, Uuid::nil(), &release)?;
         assert_eq!(job.binding_id, "valle.csv-to-json");
-        assert_eq!(job.descriptor_ref, release.descriptor_ref);
+        assert_eq!(job.descriptor_ref, Some(release.descriptor_ref));
+        assert!(job.native_service.is_none());
         Ok(())
     }
 

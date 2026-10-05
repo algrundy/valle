@@ -4,7 +4,7 @@ use clap::Parser as _;
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::watch;
 use valled::{
-    cli::{Cli, Command, ReleaseCommand},
+    cli::{Cli, Command, ReleaseCommand, TransformCommand},
     daemon::{VDaemon, config::VDaemonConfig},
     data::pgsql::postgres::PostgresRepository,
     deploy::{
@@ -42,6 +42,15 @@ async fn main() -> anyhow::Result<()> {
             valled::cli::release::activate(&args).await
         }
         Some(Command::Schedule(args)) => valled::cli::schedule::run(&args).await,
+        Some(Command::Transform(TransformCommand::Register(args))) => {
+            valled::cli::transform::register(&args).await
+        }
+        Some(Command::Transform(TransformCommand::Activate(args))) => {
+            valled::cli::transform::activate(&args).await
+        }
+        Some(Command::Transform(TransformCommand::Show(args))) => {
+            valled::cli::transform::show(&args).await
+        }
         Some(Command::Acceptance(args)) => valled::cli::accept::run(&args).await,
         Some(Command::Undeploy(args)) => valled::cli::undeploy::run(&args).await,
         Some(Command::Reconcile(args)) => valled::cli::reconcile::run(&args).await,
@@ -75,7 +84,10 @@ async fn run_daemon() -> anyhow::Result<()> {
     let batch_size = environment_i64("VALLED_CLAIM_BATCH", 32)?;
     let activation_timeout =
         Duration::from_secs(environment_u64("VALLED_ACTIVATION_TIMEOUT_SECONDS", 60)?);
-    let mut deployer = Deployer::new(DeploymentConfig::from_environment()?)?;
+    // Transform bindings are checked against the catalog before any plan is
+    // published; the same repository rechecks them at promotion.
+    let mut deployer = Deployer::new(DeploymentConfig::from_environment()?)?
+        .with_transform_catalog(Arc::new(repository.clone()));
     if let Some(security) = service_security_from_environment()? {
         deployer = deployer.with_service_security(security);
     }

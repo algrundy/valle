@@ -8,7 +8,10 @@ use valang::ValangManifest;
 use crate::{
     data::pgsql::{
         manifest::aux::{finish_promotion, mark_submission_deploying, validate_deployments},
-        pgpieces::{deploy::insert_candidate_deployment, system_plans::activate_system_plans},
+        pgpieces::{
+            deploy::insert_candidate_deployment, system_plans::activate_system_plans,
+            transforms::preflight_deployment_transforms,
+        },
         postgres::PostgresRepository,
         queries::{
             insert::{
@@ -153,6 +156,11 @@ impl PostgresRepository {
             .execute(&mut **transaction)
             .await?;
 
+        // The catalog may have moved since this candidate was published.
+        // Recheck inside the promotion transaction: a failure here rolls the
+        // whole promotion back, and the previous revision stays active.
+        preflight_deployment_transforms(transaction, deployment).await?;
+
         if let Some(active_id) = sqlx::query_scalar::<_, Uuid>(SELECT_ACTIVE_DEPLOYMENT_FOR_WORLD)
             .bind(&deployment.world_id)
             .fetch_optional(&mut **transaction)
@@ -182,12 +190,13 @@ impl PostgresRepository {
     /// Aborts every candidate revision named in `deployments`: never touches
     /// the world's current active revision, removes the candidate's runtime
     /// resources, and leaves the candidate row as a permanent `failed`
-    /// record rather than deleting it.
+    /// record rather than deleting it. With no actuator nothing was started,
+    /// so there is nothing to clean up.
     pub async fn abort_manifest_deployments(
         &self,
         submission_id: Uuid,
         digest: &str,
-        actuator: &dyn RuntimeActuator,
+        actuator: Option<&dyn RuntimeActuator>,
         deployments: &[DeploymentPlan],
         reason: &str,
     ) -> Result<(), ControlPlaneError> {
@@ -198,8 +207,12 @@ impl PostgresRepository {
                 .execute(&self.pool)
                 .await?;
 
-            match actuator.cleanup(deployment).await {
-                Ok(_) => {
+            let cleanup = match actuator {
+                Some(actuator) => actuator.cleanup(deployment).await.map(|_| ()),
+                None => Ok(()),
+            };
+            match cleanup {
+                Ok(()) => {
                     sqlx::query(STOP_DEPLOYMENT_WORKERS)
                         .bind(deployment.deployment_id)
                         .execute(&self.pool)

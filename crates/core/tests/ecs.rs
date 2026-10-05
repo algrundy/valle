@@ -185,7 +185,8 @@ fn vact_system_input_carries_snapshots_not_query_ast() -> anyhow::Result<()> {
         idempotency_key: "run-9-at-1".into(),
         execution: ExecutionContext::public("execution-9", "trace-9"),
         binding_id: "advance".into(),
-        descriptor_ref: descriptor,
+        descriptor_ref: Some(descriptor),
+        native_service: None,
         inputs: vec![TypedObjectRef {
             contract: ContractId::declared(SYSTEM_INPUT_CONTRACT)?,
             object: snapshot,

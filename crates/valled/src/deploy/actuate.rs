@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use object_store::{
     ObjectStore, PutMode, PutOptions, PutPayload, aws::AmazonS3Builder, path::Path,
 };
@@ -7,13 +8,25 @@ use valang::ValangManifest;
 use valle_core::services::{NativeServiceDescriptor, ServiceResourceKind};
 
 use crate::deploy::{planner, security::service::provider::ServiceSecurity};
-use crate::proto::deploy::{DeploymentConfig, DeploymentPlan};
+use crate::proto::{
+    deploy::{DeploymentConfig, DeploymentPlan},
+    transform::{TransformBindingAuthority, deployment_transform_bindings},
+};
+
+/// Confirms each transform binding has something it can run before a
+/// deployment that carries it is published. Implemented by the PostgreSQL
+/// catalog; injected so planning stays free of database access.
+#[async_trait]
+pub trait TransformCatalogPreflight: Send + Sync {
+    async fn preflight(&self, bindings: &[TransformBindingAuthority]) -> anyhow::Result<()>;
+}
 
 pub struct Deployer {
     config: DeploymentConfig,
     plans: Arc<dyn ObjectStore>,
     service_security: Option<Arc<ServiceSecurity>>,
     native_services: Vec<NativeServiceDescriptor>,
+    transform_catalog: Option<Arc<dyn TransformCatalogPreflight>>,
 }
 
 impl Deployer {
@@ -37,7 +50,15 @@ impl Deployer {
             plans,
             service_security: None,
             native_services: Vec::new(),
+            transform_catalog: None,
         }
+    }
+
+    /// Installs the transform catalog consulted before publication. Without
+    /// one, any deployment carrying a transform binding is refused.
+    pub fn with_transform_catalog(mut self, catalog: Arc<dyn TransformCatalogPreflight>) -> Self {
+        self.transform_catalog = Some(catalog);
+        self
     }
 
     /// Installs the immutable native descriptors available to this Valled
@@ -78,6 +99,7 @@ impl Deployer {
             );
         }
         planner::attach_native_services(manifest, &mut deployments, &self.native_services)?;
+        self.preflight_transforms(&deployments).await?;
         match &self.service_security {
             Some(security) => security.configure(&mut deployments).await?,
             // Nothing below this point can supply a credential, so a service
@@ -107,6 +129,29 @@ impl Deployer {
             publish_immutable(self.plans.as_ref(), &key, &bytes).await?;
         }
         Ok(deployments)
+    }
+
+    /// Every transform binding must have an active, contract-compatible
+    /// transform in its namespace before anything is published or staged. The
+    /// deployment pins the namespace and contracts, never a digest: which
+    /// revision runs is resolved per job.
+    async fn preflight_transforms(&self, deployments: &[DeploymentPlan]) -> anyhow::Result<()> {
+        let mut bindings = Vec::new();
+        for deployment in deployments {
+            bindings.extend(deployment_transform_bindings(deployment)?);
+        }
+        if bindings.is_empty() {
+            return Ok(());
+        }
+        let catalog = self.transform_catalog.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "world `{}` declares transform binding `{}`, but no transform catalog is \
+                 configured",
+                bindings[0].world_id,
+                bindings[0].binding_id
+            )
+        })?;
+        catalog.preflight(&bindings).await
     }
 }
 

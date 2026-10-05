@@ -4934,6 +4934,19 @@ checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
 [[package]]
 name = "snoop"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-nats 0.44.2",
+ "axum",
+ "chrono",
+ "clap",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid 1.23.4",
+]
 
 [[package]]
 name = "socket2"

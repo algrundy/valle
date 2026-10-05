@@ -8,6 +8,7 @@ pub mod release;
 pub mod schedule;
 pub mod status;
 pub mod submit;
+pub mod transform;
 pub mod undeploy;
 
 use std::path::PathBuf;
@@ -43,6 +44,9 @@ pub enum Command {
     Release(ReleaseCommand),
     /// Schedule one unit of initial work against a deployed system.
     Schedule(ScheduleArgs),
+    /// Register, activate, and inspect operator-owned transform definitions.
+    #[command(subcommand)]
+    Transform(TransformCommand),
     /// Run the end-to-end acceptance check against a live stack.
     Acceptance(AcceptanceArgs),
     /// Stop a deployed world and remove its runtime instances, updating PostgreSQL.
@@ -83,6 +87,66 @@ pub struct ReleaseActivateArgs {
     /// PostgreSQL connection string.
     #[arg(long, env = "DATABASE_URL", default_value = submit::DEFAULT_DATABASE_URL)]
     pub database_url: String,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TransformCommand {
+    /// Store one immutable JSON definition revision in a namespace.
+    Register(TransformRegisterArgs),
+    /// Point a transform id at one registered revision.
+    Activate(TransformActivateArgs),
+    /// Print the revision a transform id currently resolves to.
+    Show(TransformShowArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct TransformNamespaceArgs {
+    /// Tenant that owns the catalog namespace.
+    #[arg(long, value_name = "TENANT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub tenant_id: String,
+    /// Space within the tenant; a binding is authorized for one space.
+    #[arg(long, value_name = "SPACE", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub space_id: String,
+    /// PostgreSQL connection string.
+    #[arg(long, env = "DATABASE_URL", default_value = submit::DEFAULT_DATABASE_URL)]
+    pub database_url: String,
+}
+
+#[derive(Debug, Args)]
+pub struct TransformRegisterArgs {
+    /// Path to a JSON transform definition; its exact bytes are stored.
+    #[arg(long, value_name = "PATH")]
+    pub file: PathBuf,
+    #[command(flatten)]
+    pub namespace: TransformNamespaceArgs,
+    /// Also make this revision the active one for its transform id.
+    #[arg(long)]
+    pub activate: bool,
+    /// Operator identity recorded with the change.
+    #[arg(long, env = "VALLED_OPERATOR", default_value = "valled-cli")]
+    pub operator: String,
+}
+
+#[derive(Debug, Args)]
+pub struct TransformActivateArgs {
+    #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub transform_id: String,
+    /// A revision already registered for this transform id.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub revision: u32,
+    #[command(flatten)]
+    pub namespace: TransformNamespaceArgs,
+    /// Operator identity recorded with the change.
+    #[arg(long, env = "VALLED_OPERATOR", default_value = "valled-cli")]
+    pub operator: String,
+}
+
+#[derive(Debug, Args)]
+pub struct TransformShowArgs {
+    #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub transform_id: String,
+    #[command(flatten)]
+    pub namespace: TransformNamespaceArgs,
 }
 
 #[derive(Debug, Args)]

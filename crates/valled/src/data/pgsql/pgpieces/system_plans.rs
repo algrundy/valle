@@ -1,24 +1,51 @@
 use sqlx::{PgTransaction, Row};
-use valle_core::plans::TramPlan;
+use uuid::Uuid;
+use valle_core::plans::{RuntimeLane, TramPlan};
 
 use crate::{
     data::pgsql::{
         postgres::PostgresRepository,
-        queries::{insert::UPSERT_ACTIVE_SYSTEM_PLAN, select::SELECT_ACTIVE_SYSTEM_PLAN},
+        queries::{
+            insert::UPSERT_ACTIVE_SYSTEM_PLAN,
+            select::{SELECT_ACTIVE_DEPLOYMENT_FOR_SYSTEM, SELECT_ACTIVE_SYSTEM_PLAN},
+        },
     },
-    proto::{deploy::DeploymentPlan, error::ControlPlaneError},
+    proto::{deploy::DeploymentPlan, error::ControlPlaneError, security::NativeServiceRuntime},
 };
 
 /// Stores the immutable runner authority for each system bound to a world.
+///
+/// A pooled system runner names its schedulable systems in `plan.systems`.
+/// A resident service runner has no system execution plans at all — its one
+/// binding *is* the schedulable installation — so that binding is promoted
+/// instead. Without it, a promoted service could never be scheduled.
 pub async fn activate_system_plans(
     transaction: &mut PgTransaction<'_>,
     deployment: &DeploymentPlan,
 ) -> Result<(), ControlPlaneError> {
     for runner in &deployment.runners {
-        for system in &runner.plan.systems {
+        let lane = runner
+            .plan
+            .runtime_lane()
+            .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
+        let binding_ids = match lane {
+            RuntimeLane::System => runner
+                .plan
+                .systems
+                .iter()
+                .map(|system| system.binding_id.as_str())
+                .collect::<Vec<_>>(),
+            RuntimeLane::Service => runner
+                .plan
+                .bindings
+                .iter()
+                .map(|binding| binding.id.as_str())
+                .collect(),
+        };
+        for binding_id in binding_ids {
             sqlx::query(UPSERT_ACTIVE_SYSTEM_PLAN)
                 .bind(&runner.plan.system_id)
-                .bind(&system.binding_id)
+                .bind(binding_id)
                 .bind(runner.object.digest().hex())
                 .bind(sqlx::types::Json(&runner.plan))
                 .bind(deployment.deployment_id)
@@ -27,6 +54,16 @@ pub async fn activate_system_plans(
         }
     }
     Ok(())
+}
+
+/// The native service a promoted service binding runs, read from the exact
+/// deployment revision that installed the binding's scheduling authority.
+#[derive(Debug, Clone)]
+pub struct ActiveNativeService {
+    pub deployment_id: Uuid,
+    pub runner_id: String,
+    pub plan: TramPlan,
+    pub native: NativeServiceRuntime,
 }
 
 impl PostgresRepository {
@@ -46,5 +83,61 @@ impl PostgresRepository {
             ))
         })?;
         Ok(row.try_get::<sqlx::types::Json<TramPlan>, _>("plan")?.0)
+    }
+
+    /// Resolves a service binding's native-service authority from the
+    /// promoted deployment. This is the service lane's counterpart to
+    /// `resolve_release`: there is no WASM component release to look up.
+    pub async fn resolve_active_native_service(
+        &self,
+        world_id: &str,
+        system_id: &str,
+    ) -> Result<ActiveNativeService, ControlPlaneError> {
+        let row = sqlx::query(SELECT_ACTIVE_DEPLOYMENT_FOR_SYSTEM)
+            .bind(world_id)
+            .bind(system_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| {
+                ControlPlaneError::Invalid(format!(
+                    "no promoted deployment for world `{world_id}` system `{system_id}`"
+                ))
+            })?;
+        let plan_digest: String = row.try_get("plan_digest")?;
+        let deployment_id: Uuid = row.try_get("id")?;
+        let deployment = row
+            .try_get::<sqlx::types::Json<DeploymentPlan>, _>("deployment_plan")?
+            .0;
+        let runner = deployment
+            .runners
+            .iter()
+            .find(|runner| {
+                runner.object.digest().hex() == plan_digest
+                    && runner.plan.binding(system_id).is_ok()
+            })
+            .ok_or_else(|| {
+                ControlPlaneError::Invalid(format!(
+                    "promoted deployment `{deployment_id}` has no runner for system `{system_id}`"
+                ))
+            })?;
+        let binding = runner
+            .plan
+            .binding(system_id)
+            .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
+        let native = runner
+            .service
+            .as_ref()
+            .ok_or_else(|| {
+                ControlPlaneError::Invalid(format!("system `{system_id}` is not a service runner"))
+            })?
+            .native_for(binding)
+            .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?
+            .clone();
+        Ok(ActiveNativeService {
+            deployment_id,
+            runner_id: runner.plan.tram_id.clone(),
+            plan: runner.plan.clone(),
+            native,
+        })
     }
 }

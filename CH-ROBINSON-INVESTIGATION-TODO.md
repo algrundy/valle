@@ -1,0 +1,51 @@
+# C.H. Robinson investigation — first working slice
+
+1 October 2026. This replaces YZY as the first investigation to make visible in Vux; the YZY plan remains a later test case. The subject is the civil case *Stevens Trucking Co. et al. v. C.H. Robinson et al.*, E.D. Tex. 2:26-cv-00869, filed 23 September 2026. The complaint alleges misconduct; the defendants' responses are separate sources. This project records what each source says and what independent records support. It does not turn an allegation, an NER match, or a current carrier snapshot into proof of historical conduct.
+
+## First button-to-result demo
+
+Import one public case document and one public carrier record into a local Vux investigation. Press **Extract sample**. See source text, entity mentions, candidate claims, errors, and a run timeline. Accept or reject one candidate. Query it in a table/map, open its exact source location, and reopen the investigation after restarting Vux. The UI must distinguish **alleged by plaintiff**, **denied by defendant**, **recorded by agency**, and **analyst assessment**.
+
+- [ ] Pick a tiny source set: complaint/docket, C.H. Robinson's public response, and 2–3 FMCSA carrier records relevant to a specific allegation. Save source URL, retrieval time, digest, media type, and the document version. Obtain the actual complaint before parsing detailed allegations from news summaries.
+- [ ] Choose 5–10 testable statements in those sources. Write down the expected subject, predicate, object/value, speaker, date, and source span by hand; this is the acceptance fixture for extraction, not a conclusion that the statements are true.
+- [ ] Make Vux import these files into a durable local Inbox and show each with its provenance. Existing Vux panes and sample data are presentation scaffolding; the Rust sidecar and DuckDB project store described in `vux/docs/investigation-workflow.md` still need implementation.
+
+## Extraction and transforms
+
+- [ ] Reuse Sact's Vextract for bounded CSV, HTML, Markdown and text. Add only the document format needed by the selected case source: likely PDF text/layout extraction, with page numbers and stable text spans; OCR is a separate fallback for scanned pages. Keep the original bytes immutable and keep normalized text as a derived object.
+- [ ] Locate the earlier ONNX NER implementation/model, verify its license, label set, tokenizer, runtime, CPU performance, and input/output contract. It was not found in the current Valle/Sact/Vact repositories. Wrap it as a reusable text-in/mentions-out service only after a local sample proves the model useful. NER finds mentions; it does not establish entity identity or whether a claim is true.
+- [ ] Add configurable transforms for this corpus: normalize organization names, dates, USDOT/MC identifiers, case citations, and exact amounts; map extracted fields/text patterns to candidate relations. Version each transform and retain its input, output, diagnostics, and source span. Keep case-specific rules in recipes/config rather than new components.
+- [ ] Add a small entity-resolution step: link mentions to candidate organizations/carriers by authoritative identifiers first, surface names second. Show ambiguous matches for review. Preserve the original mention even when its identity is unresolved.
+- [ ] Produce candidate claims with `asserted_by`, stance/type (allegation, denial, agency record, analyst inference), subject, predicate, object/value, relevant event date, and source span. A sentence about a carrier is not yet a fact about that carrier.
+
+## Durable data and confidence
+
+- [ ] Pick one canonical fact/candidate schema before writing. `valle/sql/newsch/facts.sql` matches `valle/crates/core/src/facts.rs`; the older `valle/sql/schema/006_facts.sql` has a different shape and even a duplicate `artifact_id`. Reconcile or retire the old schema so services cannot silently write incompatible rows.
+- [ ] Store immutable source artifacts, derived documents/text, mentions, candidate claims, review decisions, accepted facts, and run events with stable IDs. Make source/version and transform/model revision part of derivation identity so replay is idempotent and a corrected interpretation does not erase history.
+- [ ] Separate scores: extraction/model confidence, entity-match confidence, and analyst assessment of a claim. Do not use one percentage as “probability the lawsuit is true.” `OBSERVED_CONFIDENCE = 1.0` means a source was read faithfully, not that its assertion is verified. A direct quote can have high extraction confidence and remain a disputed allegation.
+- [ ] Record `observed_at` (when we saw a source), the source's publication/filing date, and the claim's alleged event period separately. Preserve unknown dates. Never use today's FMCSA status as proof of status when a past load moved.
+- [ ] Implement the smallest write path: durable local DuckDB writes through one Vux sidecar, plus a bounded remote batch path into ClickHouse when connected. Vwriter currently has MinIO uploads, but its ClickHouse/PostgreSQL batch adapters and replay reconciliation are still TODO. Keep credentials and destinations in service bindings.
+- [ ] Expand Vreader's code-owned queries beyond `facts-for-address-v1`: source by ID, mentions/candidates by document, claims by entity, bounded neighbor page, and provenance by claim/fact ID. Parameterize values and bound rows. PostgreSQL can hold operational/review state; ClickHouse is the analytical fact/claim projection. Do not force Vux's local DuckDB project through Vreader.
+
+## Review and visible workflow
+
+- [ ] Show source beside extracted spans and candidate claims. Allow accept, reject, relabel, and link/unlink entity; save reviewer, time, rationale, and prior version. Never make an unreviewed NER edge look established on the graph.
+- [ ] Add a query/result view for one organization or carrier with filters for source, stance, date, review state, and confidence type. Table and spatial graph should page results/neighbors and open a provenance panel with the exact document/page/span and derivation run.
+- [ ] Feed each local or remote stage into a run timeline: admitted, text extracted, NER, transform, candidate produced, review, write, read. Failures need a durable stage, safe error code, and retry path; use Snoop for the distributed path. The user should see where an item stopped.
+- [ ] Add a small public-source write-up view/export only after the source links and disputed-claim labels work. Separate what a filing alleges, what a company says, what a government record reports, and what the investigation infers.
+
+## Demo acceptance
+
+- [ ] One click processes the small public-source set with a visible success/failure timeline.
+- [ ] At least one claim and one rebuttal are queryable as different assertions; each opens its original source location.
+- [ ] One agency record joins to a carrier through a documented identifier, or the UI clearly shows why the match is uncertain.
+- [ ] Restart Vux: sources, decisions, query, and map state remain. Re-run the same input: no duplicate source or candidate rows.
+- [ ] Document the gaps: public FMCSA data can test parts of the narrative, but cannot by itself prove which carrier hauled a particular brokered load, what a broker knew, or historical status at that moment.
+
+## Later, after the first slice
+
+- Wire public-page capture through Vdupe → Vproxy → Vnet and evidence receipts; implement authenticated upload admission for user-saved files. A local Inbox item is not a Valle evidence receipt.
+- Add larger FMCSA bulk imports, historical snapshots where available, docket updates, richer claim comparisons, and remote collaboration only when the small case demonstrates a need.
+- Reuse the same source → extraction → candidate → review → fact → provenance loop for YZY and other investigations.
+
+Sources to begin with: [federal docket](https://dockets.justia.com/docket/texas/txedce/2%3A2026cv00869/249579), [FMCSA open data](https://www.fmcsa.dot.gov/registration/fmcsa-data-dissemination-program), [SAFER snapshot limits](https://safer.fmcsa.dot.gov/FAQ.aspx), and [reporting containing C.H. Robinson's response](https://theloadstar.com/ch-robinson-rejects-racketeering-claims-and-confirms-super-ego-carriers-exit/). Use the original court filing and company statement as sources when obtained; the linked reporting is a lead.

@@ -115,3 +115,20 @@ SET instance_name = EXCLUDED.instance_name,
     last_seen_at = EXCLUDED.last_seen_at,
     last_error = EXCLUDED.last_error
 "#;
+
+// A revision is written once. A conflicting id/revision (or digest) inserts
+// nothing; the caller then compares stored bytes and rejects any difference.
+pub const INSERT_TRANSFORM_REVISION: &str = r#"
+INSERT INTO transform_revisions
+    (tenant_id, space_id, transform_id, revision, digest, definition,
+     input_contract, output_contract, registered_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT DO NOTHING
+"#;
+
+pub const INSERT_TRANSFORM_JOB_SELECTION: &str = r#"
+INSERT INTO transform_job_selections
+    (job_id, world_id, binding_id, scope_key, idempotency_key, request_digest,
+     tenant_id, space_id, transform_id, revision, digest)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+"#;

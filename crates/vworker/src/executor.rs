@@ -237,13 +237,15 @@ impl ComponentExecutor {
         job: &Job,
         binding: &ComponentBinding,
     ) -> Result<AuthorizedComponent, WorkerError> {
+        let descriptor_ref = job
+            .component_descriptor()
+            .map_err(|error| WorkerError::Invalid(error.to_string()))?;
         let descriptor_artifact = self
             .artifacts
-            .resolve_signed(&job.descriptor_ref)
+            .resolve_signed(descriptor_ref)
             .await
             .map_err(|error| WorkerError::Artifact(error.to_string()))?;
-        self.record_object_read(job, &job.descriptor_ref.object)
-            .await?;
+        self.record_object_read(job, &descriptor_ref.object).await?;
         let descriptor_bytes = tokio::fs::read(descriptor_artifact.path())
             .await
             .map_err(|error| WorkerError::Artifact(error.to_string()))?;

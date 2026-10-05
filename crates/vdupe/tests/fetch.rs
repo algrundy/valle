@@ -85,7 +85,7 @@ fn authority_pins_destination_descriptor_and_scope() {
     c.work.tram_id = "elsewhere".into();
     assert!(a.prepare(&c).is_err());
     c = candidate(&a, '3');
-    c.work.job.descriptor_ref.signing_key_id = "untrusted".into();
+    c.work.job.descriptor_ref.as_mut().unwrap().signing_key_id = "untrusted".into();
     assert!(a.prepare(&c).is_err());
     c = candidate(&a, '3');
     c.work.job.execution.deadline_unix_ms = Some(1);

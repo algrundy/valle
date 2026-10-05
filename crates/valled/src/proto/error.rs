@@ -19,6 +19,12 @@ pub enum ControlPlaneError {
         key: String,
         differences: String,
     },
+    #[error("transform unavailable: {0}")]
+    TransformUnavailable(String),
+    #[error(
+        "idempotency key `{key}` was already used for binding `{binding_id}` with different inputs"
+    )]
+    JobIdempotencyConflict { binding_id: String, key: String },
     #[error("serialization failed: {0}")]
     Serialization(#[from] serde_json::Error),
     #[error("Postgres operation failed: {0}")]

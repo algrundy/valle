@@ -22,6 +22,10 @@ pub struct ScheduleRequest {
     pub system_id: String,
     pub inputs: Vec<TypedObjectRef>,
     pub idempotency_key: String,
+    /// For a transform-service binding: which transform id to run. Only an
+    /// id — Valled resolves it inside the binding's authorized namespace and
+    /// pins the active revision's exact digest. Never a definition or SQL.
+    pub transform_id: Option<String>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]

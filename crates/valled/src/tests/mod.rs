@@ -8,3 +8,4 @@ mod runtime_events_test;
 mod staged_activation_test;
 mod submission_test;
 mod systems_test;
+mod transform_catalog_test;
