@@ -157,6 +157,9 @@ pub struct ScheduleArgs {
     /// PostgreSQL connection string.
     #[arg(long, env = "DATABASE_URL", default_value = submit::DEFAULT_DATABASE_URL)]
     pub database_url: String,
+    /// NATS server connection string, used to verify readiness of routed workflows.
+    #[arg(long, env = "NATS_URL", default_value = "nats://127.0.0.1:4222")]
+    pub nats_url: String,
 }
 
 #[derive(Debug, Args)]

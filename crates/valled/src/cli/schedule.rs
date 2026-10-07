@@ -140,7 +140,14 @@ pub async fn run(args: &ScheduleArgs) -> anyhow::Result<()> {
     let request = load_work(&args.file)?.into_request()?;
     let world_id = request.world_id.clone();
     let repository: PostgresRepository = super::connect(&args.database_url).await?;
-    let control = ControlPlane::new(Arc::new(repository));
+    let mut control = ControlPlane::new(Arc::new(repository));
+
+    if let Ok(client) = async_nats::connect(&args.nats_url).await {
+        let js = async_nats::jetstream::new(client);
+        control = control.with_readiness(Arc::new(
+            crate::service::workflow::NatsWorkflowReadiness::new(js),
+        ));
+    }
 
     let dispatch = control.schedule(request).await?;
 

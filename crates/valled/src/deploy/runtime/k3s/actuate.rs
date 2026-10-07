@@ -99,11 +99,11 @@ impl RuntimeActuator for K3sActuator {
     }
 
     async fn ensure_topology(&self, deployment: &DeploymentPlan) -> anyhow::Result<()> {
-        if deployment.runners.iter().any(|r| !r.plan.routes.is_empty()) {
-            self.topology.check_result_stream_retention().await?;
-        }
         for runner in &deployment.runners {
             self.topology.ensure_runner_topology(&runner.plan).await?;
+        }
+        if deployment.runners.iter().any(|r| !r.plan.routes.is_empty()) {
+            self.topology.check_result_stream_retention().await?;
         }
         Ok(())
     }

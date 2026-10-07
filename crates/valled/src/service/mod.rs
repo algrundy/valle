@@ -113,8 +113,14 @@ impl ControlPlane {
             None => None,
         };
         if let Some(plan) = &workflow_plan {
-            if let Some(readiness) = &self.readiness {
-                readiness.check_ready(plan).await?;
+            match &self.readiness {
+                Some(readiness) => readiness.check_ready(plan).await?,
+                None => {
+                    return Err(ControlPlaneError::Conflict(format!(
+                        "world `{}` has routed workflows but no readiness checker is installed; cannot schedule before result consumers are verified ready",
+                        request.world_id
+                    )));
+                }
             }
         }
         let workflow_state = workflow_plan.map(|plan| WorkflowState {
@@ -165,8 +171,14 @@ impl ControlPlane {
             None => None,
         };
         if let Some(plan) = &workflow_plan {
-            if let Some(readiness) = &self.readiness {
-                readiness.check_ready(plan).await?;
+            match &self.readiness {
+                Some(readiness) => readiness.check_ready(plan).await?,
+                None => {
+                    return Err(ControlPlaneError::Conflict(format!(
+                        "world `{}` has routed workflows but no readiness checker is installed; cannot schedule before result consumers are verified ready",
+                        request.world_id
+                    )));
+                }
             }
         }
         let workflow_state = workflow_plan.map(|plan| WorkflowState {

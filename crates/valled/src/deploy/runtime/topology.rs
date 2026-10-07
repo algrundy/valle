@@ -28,6 +28,8 @@ struct StreamSpec {
     name: &'static str,
     subjects: &'static [&'static str],
     retention: RetentionPolicy,
+    discard: async_nats::jetstream::stream::DiscardPolicy,
+    max_age_zero: bool,
 }
 
 const STREAMS: &[StreamSpec] = &[
@@ -35,11 +37,15 @@ const STREAMS: &[StreamSpec] = &[
         name: RUNS_STREAM,
         subjects: &["valle.deployments.*.runners.*.runs"],
         retention: RetentionPolicy::WorkQueue,
+        discard: async_nats::jetstream::stream::DiscardPolicy::New,
+        max_age_zero: true,
     },
     StreamSpec {
         name: COMMANDS_STREAM,
         subjects: &["valle.deployments.*.runners.*.commands"],
         retention: RetentionPolicy::Limits,
+        discard: async_nats::jetstream::stream::DiscardPolicy::New,
+        max_age_zero: true,
     },
     StreamSpec {
         name: DEAD_LETTER_STREAM,
@@ -48,11 +54,15 @@ const STREAMS: &[StreamSpec] = &[
             "valle.deployments.*.runners.*.commands.dead",
         ],
         retention: RetentionPolicy::Limits,
+        discard: async_nats::jetstream::stream::DiscardPolicy::New,
+        max_age_zero: false,
     },
     StreamSpec {
         name: AUDIT_STREAM,
         subjects: &["valle.audit.>"],
         retention: RetentionPolicy::Limits,
+        discard: async_nats::jetstream::stream::DiscardPolicy::Old,
+        max_age_zero: false,
     },
 ];
 
@@ -172,12 +182,13 @@ impl RuntimeTopology {
             }
         };
 
-        let mut source_runners = std::collections::BTreeSet::new();
+        let mut workflow_runners = std::collections::BTreeSet::new();
         for route in &plan.routes {
-            source_runners.insert(route.from_tram_id.as_str());
+            workflow_runners.insert(route.from_tram_id.as_str());
+            workflow_runners.insert(route.to_tram_id.as_str());
         }
 
-        for runner in source_runners {
+        for runner in workflow_runners {
             let consumer_name =
                 valle_core::workflow::workflow_consumer_name(&plan.deployment_id, runner);
             match stream.consumer_info(&consumer_name).await {
@@ -212,11 +223,19 @@ impl RuntimeTopology {
             .map(|subject| (*subject).to_owned())
             .collect::<Vec<_>>();
 
+        let max_age = if spec.max_age_zero {
+            Duration::ZERO
+        } else {
+            self.stream_max_age
+        };
+
         let create_config = async_nats::jetstream::stream::Config {
             name: spec.name.to_owned(),
             subjects: desired_subjects.clone(),
             retention: spec.retention,
-            max_age: self.stream_max_age,
+            discard: spec.discard,
+            max_age,
+            storage: async_nats::jetstream::stream::StorageType::File,
             ..Default::default()
         };
 
@@ -238,14 +257,16 @@ impl RuntimeTopology {
 
         let needs_update = existing.subjects != desired_subjects
             || existing.retention != spec.retention
-            || existing.max_age != self.stream_max_age;
+            || existing.discard != spec.discard
+            || existing.max_age != max_age;
 
         if needs_update {
             // Preserve settings we don't explicitly own.
             let mut updated = existing;
             updated.subjects = desired_subjects;
             updated.retention = spec.retention;
-            updated.max_age = self.stream_max_age;
+            updated.discard = spec.discard;
+            updated.max_age = max_age;
 
             self.jetstream
                 .update_stream(&updated)

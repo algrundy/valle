@@ -183,23 +183,30 @@ pub fn validate_workflow_result(
         !result.job_id.is_empty() && !result.binding_id.is_empty(),
         "result missing job_id or binding_id"
     );
+    let has_outbound = pinned
+        .routes
+        .iter()
+        .any(|r| r.from_binding_id == result.binding_id && r.from_tram_id == result.tram_id);
+    let is_terminal = pinned
+        .routes
+        .iter()
+        .any(|r| r.to_binding_id == result.binding_id && r.to_tram_id == result.tram_id);
     ensure!(
-        pinned
-            .routes
-            .iter()
-            .any(|r| r.from_binding_id == result.binding_id && r.from_tram_id == result.tram_id),
-        "result binding has no outbound routes from this runner"
+        has_outbound || is_terminal,
+        "result runner and binding are not part of this workflow plan"
     );
-    ensure!(
-        result.outputs.iter().any(|out| {
-            pinned.routes.iter().any(|r| {
-                r.from_binding_id == result.binding_id
-                    && r.from_tram_id == result.tram_id
-                    && r.contract == out.contract
-            })
-        }),
-        "none of the emitted outputs match an active route contract for this binding"
-    );
+    if has_outbound {
+        ensure!(
+            result.outputs.iter().any(|out| {
+                pinned.routes.iter().any(|r| {
+                    r.from_binding_id == result.binding_id
+                        && r.from_tram_id == result.tram_id
+                        && r.contract == out.contract
+                })
+            }),
+            "none of the emitted outputs match an active route contract for this binding"
+        );
+    }
     Ok(())
 }
 
@@ -382,13 +389,14 @@ pub async fn verify_workflow_streams_and_consumers(
         "result stream must retain unconsumed results without silent loss"
     );
 
-    let mut source_runners = std::collections::BTreeSet::new();
+    let mut workflow_runners = std::collections::BTreeSet::new();
     for route in &plan.routes {
-        source_runners.insert(route.from_tram_id.as_str());
+        workflow_runners.insert(route.from_tram_id.as_str());
+        workflow_runners.insert(route.to_tram_id.as_str());
     }
 
     let mut consumer_names = Vec::new();
-    for runner in source_runners {
+    for runner in workflow_runners {
         let consumer_name = workflow_consumer_name(&plan.deployment_id, runner);
         let filter_subject = source_commands_subject(&plan.deployment_id, runner);
 
@@ -424,13 +432,14 @@ pub async fn run_workflow_engine(
     let commands_stream_name = js.stream_by_subject(&first_subject).await?;
     let commands_stream = js.get_stream(&commands_stream_name).await?;
 
-    let mut source_runners = std::collections::BTreeSet::new();
+    let mut workflow_runners = std::collections::BTreeSet::new();
     for route in &plan.routes {
-        source_runners.insert(route.from_tram_id.clone());
+        workflow_runners.insert(route.from_tram_id.clone());
+        workflow_runners.insert(route.to_tram_id.clone());
     }
 
     let mut consumer_handles = Vec::new();
-    for runner in source_runners {
+    for runner in workflow_runners {
         let store = store.clone();
         let js = js.clone();
         let plan = plan.clone();
@@ -744,5 +753,54 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn terminal_runner_result_is_validated_and_planned() {
+        let (plan, _) = fixture();
+        let execution = ExecutionContext::public("execution-terminal", "trace-terminal");
+        let terminal_contract = ContractId::declared("terminal.summary").unwrap();
+        let terminal_result = ResultEnvelope {
+            schema_version: 1,
+            system_id: "investigation".into(),
+            tram_id: "ner".into(),
+            job_id: "ner-job-1".into(),
+            execution_id: execution.execution_id.clone(),
+            trace_id: execution.trace_id.clone(),
+            binding_id: "ner".into(),
+            outputs: vec![PublishedOutput {
+                contract: terminal_contract,
+                object: ObjectRef::immutable(
+                    "minio",
+                    "evidence",
+                    "blobs/ner.json",
+                    ContentDigest::blake3("c".repeat(64)).unwrap(),
+                    25,
+                    "application/json",
+                )
+                .unwrap(),
+                emitted_records: 1,
+            }],
+            execution: Some(execution),
+            workflow: Some(WorkflowState {
+                plan: plan.clone(),
+                trail: vec![WorkflowCompletion {
+                    job_id: "source-job".into(),
+                    binding_id: "extract".into(),
+                    output_index: 0,
+                    contract: ContractId::declared("extracted.text").unwrap(),
+                }],
+            }),
+        };
+
+        // Terminal runner (has inbound route, no outbound routes) must be accepted
+        assert!(validate_workflow_result(&terminal_result, &plan, "ner").is_ok());
+
+        // Plan result for terminal runner produces no downstream dispatches
+        let dispatches = plan_result(&terminal_result, &plan).expect("plan_result succeeds for terminal runner");
+        assert!(dispatches.is_empty());
+
+        // Non-workflow runner should be rejected
+        assert!(validate_workflow_result(&terminal_result, &plan, "unknown-runner").is_err());
     }
 }

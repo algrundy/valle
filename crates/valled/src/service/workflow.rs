@@ -146,13 +146,21 @@ impl WorkflowReadinessCheck for NatsWorkflowReadiness {
                 "result stream has Interest retention which allows silent message loss".into(),
             ));
         }
-
-        let mut source_runners = std::collections::BTreeSet::new();
-        for route in &plan.routes {
-            source_runners.insert(route.from_tram_id.as_str());
+        if info.config.discard != async_nats::jetstream::stream::DiscardPolicy::New
+            && !info.config.max_age.is_zero()
+        {
+            return Err(ControlPlaneError::Conflict(
+                "result stream does not retain unconsumed results without silent loss".into(),
+            ));
         }
 
-        for runner in source_runners {
+        let mut workflow_runners = std::collections::BTreeSet::new();
+        for route in &plan.routes {
+            workflow_runners.insert(route.from_tram_id.as_str());
+            workflow_runners.insert(route.to_tram_id.as_str());
+        }
+
+        for runner in workflow_runners {
             let consumer_name =
                 valle_core::workflow::workflow_consumer_name(&plan.deployment_id, runner);
             if let Err(e) = stream.consumer_info(&consumer_name).await {
