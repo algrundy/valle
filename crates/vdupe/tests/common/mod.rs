@@ -81,6 +81,7 @@ pub fn candidate(a: &Authority, signature: char) -> FetchCandidate {
                 native_service: None,
                 inputs: vec![input],
                 attempt: 0,
+                workflow: None,
             },
         },
     }
@@ -105,5 +106,7 @@ pub fn result(a: &Authority, job: &str) -> ResultEnvelope {
             object: object(ContentDigest::blake3("b".repeat(64)).unwrap(), 10),
             emitted_records: 1,
         }],
+        execution: None,
+        workflow: None,
     }
 }

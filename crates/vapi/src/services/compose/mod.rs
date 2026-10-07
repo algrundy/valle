@@ -38,9 +38,9 @@ use crate::{
     AppState, catalog,
     proto::{
         Catalog, CatalogEntry, CommitCompositionRequest, CommitIntent, CommitReceipt,
-        CompositionDocument, CompositionPlan, GetCatalogRequest, LoadCompositionRequest,
-        PlanCompositionRequest, SaveCompositionRequest, SaveCompositionResponse,
-        composer_service_server::ComposerService,
+        CompositionDocument, CompositionPlan, GetCatalogRequest, ListDeployedSystemsRequest,
+        ListDeployedSystemsResponse, LoadCompositionRequest, PlanCompositionRequest,
+        SaveCompositionRequest, SaveCompositionResponse, composer_service_server::ComposerService,
     },
     vgate::{ComponentMap, VgateClient},
 };
@@ -261,20 +261,24 @@ impl ComposerService for ComposerApi {
         );
         let submitted = self
             .inbox()?
-            .submit(&valled::proto::domain::NewSubmission {
-                id: uuid::Uuid::new_v4(),
-                source: source.source,
-                source_digest: source.source_digest,
-                profile: "valle".into(),
-                author_plane: "system".into(),
-                tenant_id: Some(composition.space_id),
-                submitted_by: "vapi-composer".into(),
-                idempotency_key: format!(
-                    "{}:{}",
-                    blake3::hash(namespace.as_bytes()).to_hex(),
-                    request.request_key
-                ),
-            })
+            .submit_composition(
+                &valled::proto::domain::NewSubmission {
+                    id: uuid::Uuid::new_v4(),
+                    source: source.source,
+                    source_digest: source.source_digest,
+                    profile: "valle".into(),
+                    author_plane: "system".into(),
+                    tenant_id: Some(composition.space_id),
+                    submitted_by: "vapi-composer".into(),
+                    idempotency_key: format!(
+                        "{}:{}",
+                        blake3::hash(namespace.as_bytes()).to_hex(),
+                        request.request_key
+                    ),
+                },
+                &lowered.world_id,
+                &blake3::hash(namespace.as_bytes()).to_hex().to_string(),
+            )
             .await?;
 
         Ok(Response::new(CommitReceipt {
@@ -307,7 +311,7 @@ impl ComposerService for ComposerApi {
         Ok(Response::new(crate::proto::CompositionSubmission {
             submission_id: status.submission_id.to_string(),
             status: status.status,
-            source_digest: status.source_digest,
+            source_digest: status.source_digest.clone(),
             diagnostic: status
                 .diagnostics
                 .as_ref()
@@ -336,8 +340,51 @@ impl ComposerService for ComposerApi {
                             last_error: runner.last_error.unwrap_or_default(),
                         })
                         .collect(),
+                    activation_state: String::new(),
+                    source_digest: status.source_digest.clone(),
                 })
                 .collect(),
         }))
+    }
+
+    async fn list_deployed_systems(
+        &self,
+        request: Request<ListDeployedSystemsRequest>,
+    ) -> Result<Response<ListDeployedSystemsResponse>, Status> {
+        let space_id = request.into_inner().space_id;
+        if space_id.trim().is_empty() {
+            return Err(Status::invalid_argument("a space id is required"));
+        }
+        let deployments = self
+            .inbox()?
+            .running_deployments(&space_id)
+            .await?
+            .into_iter()
+            .map(|row| crate::proto::CompositionDeployment {
+                deployment_id: row.deployment.deployment_id.to_string(),
+                world_id: row.deployment.system_id,
+                status: row.deployment.status,
+                revision: row.deployment.revision as u64,
+                rollback_of: row
+                    .deployment
+                    .rollback_of
+                    .map(|id| id.to_string())
+                    .unwrap_or_default(),
+                activation_state: row.activation_state,
+                source_digest: row.source_digest,
+                runners: row
+                    .deployment
+                    .runners
+                    .into_iter()
+                    .map(|runner| crate::proto::CompositionRunner {
+                        runner_id: runner.runner_id,
+                        lane: runner.runner_kind,
+                        status: runner.status,
+                        last_error: runner.last_error.unwrap_or_default(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        Ok(Response::new(ListDeployedSystemsResponse { deployments }))
     }
 }

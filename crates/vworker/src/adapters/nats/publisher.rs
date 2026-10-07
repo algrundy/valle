@@ -98,6 +98,8 @@ impl NatsResultPublisher {
             trace_id: job.execution.trace_id.clone(),
             binding_id: job.binding_id.clone(),
             outputs,
+            execution: job.workflow.as_ref().map(|_| job.execution.clone()),
+            workflow: job.workflow.clone(),
         };
         let mut headers = async_nats::HeaderMap::new();
         headers.insert("Nats-Msg-Id", format!("{}:result", job.id));

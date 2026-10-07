@@ -4,7 +4,10 @@
 use super::{ComposerApi, submission_tests::request};
 use crate::{
     AppState,
-    proto::{GetCompositionSubmissionRequest, composer_service_server::ComposerService},
+    proto::{
+        GetCompositionSubmissionRequest, ListDeployedSystemsRequest,
+        composer_service_server::ComposerService,
+    },
 };
 use object_store::{ObjectStoreExt, memory::InMemory, path::Path};
 use sqlx::ConnectOptions;
@@ -25,6 +28,39 @@ use valled::{
 };
 
 struct FailingActuator;
+
+#[sqlx::test(migrations = "../valled/migrations")]
+#[ignore = "requires DATABASE_URL with permission to create an isolated test database"]
+async fn two_clients_share_one_pending_composition_submission(pool: sqlx::PgPool) {
+    let repository = PostgresRepository::new(pool);
+    let first_api = ComposerApi::new(AppState::default()).with_inbox(Arc::new(repository.clone()));
+    let second_api = ComposerApi::new(AppState::default()).with_inbox(Arc::new(repository));
+    let first = first_api
+        .commit_composition(Request::new(request()))
+        .await
+        .unwrap()
+        .into_inner();
+    let mut other_request = request();
+    other_request.request_key = "second-client".into();
+    let second = second_api
+        .commit_composition(Request::new(other_request))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(second.replayed);
+    assert_eq!(first.submission_id, second.submission_id);
+    let listing = second_api
+        .list_deployed_systems(Request::new(ListDeployedSystemsRequest {
+            space_id: "sec-research".into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        listing.deployments.is_empty(),
+        "an inbox receipt is not a deployment"
+    );
+}
 
 #[tonic::async_trait]
 impl RuntimeActuator for FailingActuator {

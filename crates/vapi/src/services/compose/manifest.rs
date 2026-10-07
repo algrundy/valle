@@ -95,6 +95,7 @@ pub fn resolve_with_components(
         paths: paths_of(composition),
         units: units_of(composition, components),
         summary: Some(summary),
+        world_id: lowering.world_id,
     }
 }
 

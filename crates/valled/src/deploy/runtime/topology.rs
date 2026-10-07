@@ -43,7 +43,10 @@ const STREAMS: &[StreamSpec] = &[
     },
     StreamSpec {
         name: DEAD_LETTER_STREAM,
-        subjects: &["valle.deployments.*.runners.*.runs.dead"],
+        subjects: &[
+            "valle.deployments.*.runners.*.runs.dead",
+            "valle.deployments.*.runners.*.commands.dead",
+        ],
         retention: RetentionPolicy::Limits,
     },
     StreamSpec {
@@ -132,6 +135,60 @@ impl RuntimeTopology {
             )
         })?;
         Ok(())
+    }
+
+    pub async fn check_result_stream_retention(&self) -> anyhow::Result<()> {
+        let mut stream = match self.jetstream.get_stream(COMMANDS_STREAM).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                anyhow::bail!("could not inspect stream `{COMMANDS_STREAM}`: {error}");
+            }
+        };
+
+        let info = stream.info().await.map_err(|error| {
+            anyhow::anyhow!("could not inspect stream info for `{COMMANDS_STREAM}`: {error}")
+        })?;
+
+        anyhow::ensure!(
+            info.config.retention != RetentionPolicy::Interest,
+            "result stream `{COMMANDS_STREAM}` must not use Interest retention (would drop backlogs)"
+        );
+        anyhow::ensure!(
+            info.config.discard == async_nats::jetstream::stream::DiscardPolicy::New
+                || info.config.max_age.is_zero(),
+            "result stream `{COMMANDS_STREAM}` must retain unconsumed results without silent loss"
+        );
+        Ok(())
+    }
+
+    pub async fn check_result_consumers_ready(
+        &self,
+        plan: &valle_core::workflow::WorkflowPlan,
+    ) -> anyhow::Result<bool> {
+        let stream = match self.jetstream.get_stream(COMMANDS_STREAM).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                anyhow::bail!("could not inspect stream `{COMMANDS_STREAM}`: {error}");
+            }
+        };
+
+        let mut source_runners = std::collections::BTreeSet::new();
+        for route in &plan.routes {
+            source_runners.insert(route.from_tram_id.as_str());
+        }
+
+        for runner in source_runners {
+            let consumer_name =
+                valle_core::workflow::workflow_consumer_name(&plan.deployment_id, runner);
+            match stream.consumer_info(&consumer_name).await {
+                Ok(_) => {}
+                Err(error) if consumer_info_not_found(&error) => return Ok(false),
+                Err(error) => {
+                    anyhow::bail!("could not inspect consumer `{consumer_name}`: {error}");
+                }
+            }
+        }
+        Ok(true)
     }
 
     async fn ensure_streams(
@@ -239,6 +296,20 @@ impl RuntimeTopology {
                 }
                 Err(error) => {
                     anyhow::bail!("could not delete consumer `{consumer}`: {error}");
+                }
+            }
+        }
+
+        if let Ok(cmd_stream) = self.jetstream.get_stream(COMMANDS_STREAM).await {
+            for runner in &deployment.runners {
+                let consumer_name = valle_core::workflow::workflow_consumer_name(
+                    &deployment.deployment_id.to_string(),
+                    &runner.plan.tram_id,
+                );
+                match cmd_stream.delete_consumer(&consumer_name).await {
+                    Ok(_) => consumers_removed.push(consumer_name),
+                    Err(error) if consumer_does_not_exist(&error) => {}
+                    Err(_) => {}
                 }
             }
         }

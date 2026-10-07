@@ -1,11 +1,18 @@
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
 use async_nats::jetstream::{self, stream};
 use clap::{Parser, Subcommand};
+use valle_core::{
+    components::ContractId,
+    context::{DataScope, TenantContext, TenantId},
+    transport::ResultEnvelope,
+    workflow::WorkflowPlan,
+};
 use vroster::{config::RosterConfig, model::TargetInput, store::RosterStore};
 
 #[derive(Parser)]
@@ -45,8 +52,31 @@ enum Command {
     Status,
     /// Claim and publish at most one batch per route.
     PollOnce,
-    /// Poll at the configured cadence until SIGTERM or Ctrl-C.
-    Serve,
+    /// Preview the next worker envelopes from a stored result JSON file.
+    PlanResult { plan: PathBuf, result: PathBuf },
+    /// Persist one result and its next jobs, then relay them to JetStream.
+    QueueResult { plan: PathBuf, result: PathBuf },
+    /// Retry unpublished workflow jobs for one pinned deployment.
+    RelayWorkflow { plan: PathBuf },
+    /// Poll targets and optionally run workflow engine until SIGTERM or Ctrl-C.
+    Serve {
+        #[arg(long, env = "VROSTER_WORKFLOW_PLAN")]
+        workflow_plan: Option<PathBuf>,
+    },
+    /// Run continuous workflow result consumption and relay for one pinned plan.
+    ServeWorkflow {
+        #[arg(long, env = "VROSTER_WORKFLOW_PLAN")]
+        plan: PathBuf,
+    },
+    /// Retrieve committed outputs from the catalog by contract and scope.
+    LookupOutputs {
+        #[arg(long)]
+        contract: String,
+        #[arg(long)]
+        tenant_id: Option<String>,
+        #[arg(long, default_value_t = 10)]
+        limit: u32,
+    },
 }
 
 #[tokio::main]
@@ -75,7 +105,11 @@ async fn main() -> Result<()> {
             println!("{id}");
         }
         Command::Status => {
-            let status = open_store(&args).await?.status(&config.namespace).await?;
+            let store = open_store(&args).await?;
+            let mut status = store.status(&config.namespace).await?;
+            status["workflow"] = store
+                .workflow_status(&config.deployment_id.to_string())
+                .await?;
             println!("{}", serde_json::to_string_pretty(&status)?);
         }
         Command::InitStreams => {
@@ -104,12 +138,111 @@ async fn main() -> Result<()> {
                 serde_json::to_string_pretty(&store.status(&config.namespace).await?)?
             );
         }
-        Command::Serve => {
+        Command::PlanResult { plan, result } => {
+            let plan = load_workflow_plan(plan).await?;
+            let result = load_workflow_result(result).await?;
+            let jobs = vroster::workflow::plan_result(&result, &plan)?;
+            println!("{}", serde_json::to_string_pretty(&jobs)?);
+        }
+        Command::QueueResult { plan, result } => {
+            let plan = load_workflow_plan(plan).await?;
+            let result = load_workflow_result(result).await?;
+            let store = open_store(&args).await?;
+            let queued = store.record_workflow_result(&result, &plan).await?;
+            let js = connect_nats(&args).await?;
+            verify_workflow_streams(&js, &plan).await?;
+            let published = store.relay_workflow(&plan, config.batch_size, &js).await?;
+            println!(
+                "{}",
+                serde_json::json!({"queued":queued,"published":published})
+            );
+        }
+        Command::RelayWorkflow { plan } => {
+            let plan = load_workflow_plan(plan).await?;
+            let js = connect_nats(&args).await?;
+            verify_workflow_streams(&js, &plan).await?;
+            let published = open_store(&args)
+                .await?
+                .relay_workflow(&plan, config.batch_size, &js)
+                .await?;
+            println!("{}", serde_json::json!({"published":published}));
+        }
+        Command::Serve { workflow_plan } => {
             let store = open_store(&args).await?;
             let js = connect_nats(&args).await?;
             verify_streams(&js, &config).await?;
-            serve(&store, &js, &config).await?;
+            let plan = if let Some(path) = workflow_plan {
+                Some(load_workflow_plan(path).await?)
+            } else {
+                None
+            };
+            serve(&store, &js, &config, plan.as_ref()).await?;
         }
+        Command::ServeWorkflow { plan } => {
+            let plan = load_workflow_plan(plan).await?;
+            let store = open_store(&args).await?;
+            let js = connect_nats(&args).await?;
+            serve_workflow_only(&store, &js, &plan, config.batch_size).await?;
+        }
+        Command::LookupOutputs {
+            contract,
+            tenant_id,
+            limit,
+        } => {
+            let store = open_store(&args).await?;
+            let contract_id = ContractId::declared(contract)?;
+            let scope = match tenant_id {
+                Some(id) => DataScope::Private {
+                    tenant: Arc::new(TenantContext::authenticated(
+                        TenantId::authenticated(id)?,
+                        "default",
+                        1,
+                    )?),
+                },
+                None => DataScope::Public,
+            };
+            let records = store.lookup_outputs(&contract_id, &scope, *limit).await?;
+            println!("{}", serde_json::to_string_pretty(&records)?);
+        }
+    }
+    Ok(())
+}
+
+async fn load_workflow_plan(path: &Path) -> Result<WorkflowPlan> {
+    ensure!(
+        tokio::fs::metadata(path).await?.len() <= 256 * 1024,
+        "workflow plan file too large"
+    );
+    let plan: WorkflowPlan = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+    plan.validate()?;
+    Ok(plan)
+}
+
+async fn load_workflow_result(path: &Path) -> Result<ResultEnvelope> {
+    ensure!(
+        tokio::fs::metadata(path).await?.len() <= 900_000,
+        "result file too large"
+    );
+    Ok(serde_json::from_slice(&tokio::fs::read(path).await?)?)
+}
+
+async fn verify_workflow_streams(js: &jetstream::Context, plan: &WorkflowPlan) -> Result<()> {
+    for route in &plan.routes {
+        let name = js.stream_by_subject(&route.to_subject).await?;
+        let stream = js.get_stream(name).await?;
+        let cfg = &stream.cached_info().config;
+        ensure!(
+            cfg.storage == stream::StorageType::File,
+            "workflow stream must be file-backed"
+        );
+        ensure!(
+            cfg.retention == stream::RetentionPolicy::WorkQueue,
+            "workflow stream must be a work queue"
+        );
+        ensure!(
+            cfg.max_age.is_zero() && cfg.discard == stream::DiscardPolicy::New,
+            "workflow stream must retain pending work without expiry or discard-old eviction"
+        );
     }
     Ok(())
 }
@@ -211,20 +344,74 @@ async fn tick(store: &RosterStore, js: &jetstream::Context, config: &RosterConfi
     Ok(())
 }
 
-async fn serve(store: &RosterStore, js: &jetstream::Context, config: &RosterConfig) -> Result<()> {
+async fn serve(
+    store: &RosterStore,
+    js: &jetstream::Context,
+    config: &RosterConfig,
+    workflow_plan: Option<&WorkflowPlan>,
+) -> Result<()> {
     store.ping().await?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut workflow_task = None;
+    if let Some(plan) = workflow_plan {
+        let store = store.clone();
+        let js = js.clone();
+        let plan = plan.clone();
+        let rx = shutdown_rx.clone();
+        let batch_size = config.batch_size;
+        workflow_task = Some(tokio::spawn(async move {
+            vroster::workflow::run_workflow_engine(store, js, plan, batch_size, rx).await
+        }));
+    }
+
     let mut ticker = tokio::time::interval(Duration::from_secs(config.poll_interval_seconds));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let stop = shutdown();
     tokio::pin!(stop);
     loop {
         tokio::select! {
-            result = &mut stop => { result?; break; }
+            result = &mut stop => {
+                result?;
+                shutdown_tx.send(true).ok();
+                break;
+            }
             _ = ticker.tick() => {
                 if let Err(error) = tick(store, js, config).await {
                     tracing::warn!(%error, "target poll failed; retrying on next tick");
                 }
             }
+        }
+    }
+    if let Some(task) = workflow_task {
+        task.await??;
+    }
+    Ok(())
+}
+
+async fn serve_workflow_only(
+    store: &RosterStore,
+    js: &jetstream::Context,
+    plan: &WorkflowPlan,
+    batch_size: u32,
+) -> Result<()> {
+    store.ping().await?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let stop = shutdown();
+    tokio::pin!(stop);
+    let engine = vroster::workflow::run_workflow_engine(
+        store.clone(),
+        js.clone(),
+        plan.clone(),
+        batch_size,
+        shutdown_rx,
+    );
+    tokio::select! {
+        result = &mut stop => {
+            result?;
+            shutdown_tx.send(true).ok();
+        }
+        res = engine => {
+            res?;
         }
     }
     Ok(())

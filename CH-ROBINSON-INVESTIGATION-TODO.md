@@ -1,5 +1,13 @@
 # C.H. Robinson investigation — first working slice
 
+The [source map](CH-ROBINSON-SOURCE-MAP.md) lists the documents, official data, and search channels for this investigation, with a small first packet to collect before adding connectors.
+
+## Current deployment checkpoint (6 October 2026)
+
+Vextract, Vner, Vtransform, Vwriter, and Vreader already have Sact service crates. Vextract handles bounded text/HTML/CSV/TSV, and Vner has a pinned ONNX implementation. Vtransform is still a scaffold: its native invocation returns `501 not_implemented`, so it cannot yet produce CH Robinson candidate claims. PDF extraction and the Vextract-to-Vner text-segment handoff are also missing.
+
+Vux's live composition builder now asks VAPI for running deployments in its space, shows revisions and runner health, and prevents deploying a world that is already active. VAPI/Valled enforce the same guard atomically across clients. The desktop workbench links to the CH Robinson live builder; its existing pipeline pane remains a labeled simulation. VAPI's catalog currently projects VGate's signed WASM component releases, while these Sact services are native containers. They need a real native-service catalog/deployment descriptor path before the builder can place them; inventing WASM releases for them would be misleading. No complete investigation pipeline has been deployed. The next concrete service slice is a source-backed text-segment adapter between Vextract and Vner, followed by a working transform execution path.
+
 1 October 2026. This replaces YZY as the first investigation to make visible in Vux; the YZY plan remains a later test case. The subject is the civil case *Stevens Trucking Co. et al. v. C.H. Robinson et al.*, E.D. Tex. 2:26-cv-00869, filed 23 September 2026. The complaint alleges misconduct; the defendants' responses are separate sources. This project records what each source says and what independent records support. It does not turn an allegation, an NER match, or a current carrier snapshot into proof of historical conduct.
 
 ## First button-to-result demo
@@ -13,7 +21,8 @@ Import one public case document and one public carrier record into a local Vux i
 ## Extraction and transforms
 
 - [ ] Reuse Sact's Vextract for bounded CSV, HTML, Markdown and text. Add only the document format needed by the selected case source: likely PDF text/layout extraction, with page numbers and stable text spans; OCR is a separate fallback for scanned pages. Keep the original bytes immutable and keep normalized text as a derived object.
-- [ ] Locate the earlier ONNX NER implementation/model, verify its license, label set, tokenizer, runtime, CPU performance, and input/output contract. It was not found in the current Valle/Sact/Vact repositories. Wrap it as a reusable text-in/mentions-out service only after a local sample proves the model useful. NER finds mentions; it does not establish entity identity or whether a claim is true.
+- [x] Port the earlier ONNX NER path into Sact's Vner with a pinned, Apache-2.0 DistilBERT model and a text-segments-in/mentions-out contract. Its local sample exercises actual inference. NER finds mentions; it does not establish entity identity or whether a claim is true.
+- [ ] Measure Vner's CPU throughput and accuracy on the selected CH Robinson documents, including the way it handles freight-company names.
 - [ ] Add configurable transforms for this corpus: normalize organization names, dates, USDOT/MC identifiers, case citations, and exact amounts; map extracted fields/text patterns to candidate relations. Version each transform and retain its input, output, diagnostics, and source span. Keep case-specific rules in recipes/config rather than new components.
 - [ ] Add a small entity-resolution step: link mentions to candidate organizations/carriers by authoritative identifiers first, surface names second. Show ambiguous matches for review. Preserve the original mention even when its identity is unresolved.
 - [ ] Produce candidate claims with `asserted_by`, stance/type (allegation, denial, agency record, analyst inference), subject, predicate, object/value, relevant event date, and source span. A sentence about a carrier is not yet a fact about that carrier.

@@ -55,6 +55,8 @@ service ComposerService {
   // plus a durable submission identity. Acceptance is not runtime readiness.
   rpc CommitComposition(CommitCompositionRequest) returns (CommitReceipt);
   rpc GetCompositionSubmission(GetCompositionSubmissionRequest) returns (CompositionSubmission);
+  // Current running systems in a space, including their runtime observations.
+  rpc ListDeployedSystems(ListDeployedSystemsRequest) returns (ListDeployedSystemsResponse);
 }
 
 // ---------------------------------------------------------------------------
@@ -295,6 +297,8 @@ message CompositionPlan {
   repeated PlanUnit units = 6;
 
   PlanSummary summary = 7;
+  // Stable runtime identity, used to compare this plan with live deployments.
+  string world_id = 8;
 }
 
 message PlanPath {
@@ -412,7 +416,12 @@ message CompositionDeployment {
   // Empty for an ordinary deployment; identifies the historical deployment
   // whose immutable plan was copied to produce a rollback revision.
   string rollback_of = 6;
+  string activation_state = 7;
+  string source_digest = 8;
 }
+
+message ListDeployedSystemsRequest { string space_id = 1; }
+message ListDeployedSystemsResponse { repeated CompositionDeployment deployments = 1; }
 
 message CompositionRunner {
   string runner_id = 1;

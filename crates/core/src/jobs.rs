@@ -5,6 +5,7 @@ use crate::{
     context::ExecutionContext,
     objects::{ObjectRef, SignedObjectRef, validate_token},
     services::{OciImageReference, TransformRef},
+    workflow::WorkflowState,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +38,9 @@ pub struct Job {
 
     pub inputs: Vec<TypedObjectRef>,
     pub attempt: u32,
+    /// Deployment-pinned route map and the branch's completed trail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<WorkflowState>,
 }
 
 /// What a job invokes. Exactly one exists for a valid job.
@@ -65,6 +69,14 @@ impl Job {
         }
 
         anyhow::ensure!(!self.inputs.is_empty(), "job has no inputs");
+
+        if let Some(workflow) = &self.workflow {
+            workflow.validate()?;
+            anyhow::ensure!(
+                workflow.trail.len() < workflow.plan.max_hops as usize,
+                "workflow hop limit reached"
+            );
+        }
 
         Ok(())
     }

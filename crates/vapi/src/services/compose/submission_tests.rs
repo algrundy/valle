@@ -47,7 +47,12 @@ fn status_selects_the_latest_deployment_per_world_even_if_history_is_unordered()
 
 #[tonic::async_trait]
 impl SubmissionInbox for TestInbox {
-    async fn submit(&self, row: &NewSubmission) -> Result<SubmissionReceipt, Status> {
+    async fn submit_composition(
+        &self,
+        row: &NewSubmission,
+        _world_id: &str,
+        key_prefix: &str,
+    ) -> Result<SubmissionReceipt, Status> {
         if self.unavailable {
             return Err(Status::unavailable("test database unavailable"));
         }
@@ -58,6 +63,22 @@ impl SubmissionInbox for TestInbox {
         {
             if existing.source_digest != row.source_digest {
                 return Err(Status::already_exists("different source"));
+            }
+            return Ok(SubmissionReceipt {
+                submission_id: existing.id,
+                status: "pending".into(),
+                source_digest: existing.source_digest.clone(),
+                outcome: SubmissionOutcome::Replayed,
+            });
+        }
+        if let Some(existing) = rows.iter().find(|old| {
+            old.tenant_id == row.tenant_id
+                && old.idempotency_key.starts_with(&format!("{key_prefix}:"))
+        }) {
+            if existing.source_digest != row.source_digest {
+                return Err(Status::already_exists(
+                    "a submission for this world is in progress",
+                ));
             }
             return Ok(SubmissionReceipt {
                 submission_id: existing.id,
@@ -81,6 +102,12 @@ impl SubmissionInbox for TestInbox {
             .unwrap()
             .clone()
             .filter(|row| row.submission_id == id))
+    }
+    async fn running_deployments(
+        &self,
+        _space_id: &str,
+    ) -> Result<Vec<valled::proto::domain::RunningDeploymentStatus>, Status> {
+        Ok(vec![])
     }
 }
 
@@ -198,6 +225,27 @@ async fn changed_source_conflicts_but_another_space_has_its_own_identity() {
     let rows = inbox.rows.lock().unwrap();
     assert_ne!(rows[0].source_digest, rows[1].source_digest);
     assert_ne!(rows[0].idempotency_key, rows[1].idempotency_key);
+}
+
+#[tokio::test]
+async fn a_second_request_key_reuses_the_unfinished_world_submission() {
+    let inbox = Arc::new(TestInbox::default());
+    let api = ComposerApi::new(AppState::default()).with_inbox(inbox.clone());
+    let first = api
+        .commit_composition(Request::new(request()))
+        .await
+        .unwrap()
+        .into_inner();
+    let mut second_request = request();
+    second_request.request_key = "another-window".into();
+    let second = api
+        .commit_composition(Request::new(second_request))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(second.replayed);
+    assert_eq!(first.submission_id, second.submission_id);
+    assert_eq!(inbox.rows.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

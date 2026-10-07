@@ -7,7 +7,10 @@ use crate::{
         postgres::PostgresRepository,
         queries::{
             insert::UPSERT_ACTIVE_SYSTEM_PLAN,
-            select::{SELECT_ACTIVE_DEPLOYMENT_FOR_SYSTEM, SELECT_ACTIVE_SYSTEM_PLAN},
+            select::{
+                SELECT_ACTIVE_DEPLOYMENT_FOR_SYSTEM, SELECT_ACTIVE_DEPLOYMENT_PLAN_FOR_WORLD,
+                SELECT_ACTIVE_SYSTEM_PLAN,
+            },
         },
     },
     proto::{deploy::DeploymentPlan, error::ControlPlaneError, security::NativeServiceRuntime},
@@ -139,5 +142,23 @@ impl PostgresRepository {
             plan: runner.plan.clone(),
             native,
         })
+    }
+
+    /// Resolves the active deployment plan for a world, if one is currently active.
+    pub async fn resolve_active_deployment_plan(
+        &self,
+        world_id: &str,
+    ) -> Result<Option<DeploymentPlan>, ControlPlaneError> {
+        let row = sqlx::query(SELECT_ACTIVE_DEPLOYMENT_PLAN_FOR_WORLD)
+            .bind(world_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let plan = row
+            .try_get::<sqlx::types::Json<DeploymentPlan>, _>("deployment_plan")?
+            .0;
+        Ok(Some(plan))
     }
 }

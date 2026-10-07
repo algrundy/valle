@@ -129,6 +129,14 @@ pub struct SubmissionDeploymentStatus {
     pub runners: Vec<SubmissionRunnerStatus>,
 }
 
+/// A running deployment visible to a space, with its activation state.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RunningDeploymentStatus {
+    pub deployment: SubmissionDeploymentStatus,
+    pub activation_state: String,
+    pub source_digest: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SubmissionRunnerStatus {
     pub runner_id: String,

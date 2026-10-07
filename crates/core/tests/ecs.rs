@@ -192,6 +192,7 @@ fn vact_system_input_carries_snapshots_not_query_ast() -> anyhow::Result<()> {
             object: snapshot,
         }],
         attempt: 0,
+        workflow: None,
     };
     job.validate()?;
     assert_eq!(job.inputs[0].contract.as_str(), SYSTEM_INPUT_CONTRACT);

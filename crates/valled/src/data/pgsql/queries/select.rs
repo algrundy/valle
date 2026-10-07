@@ -67,6 +67,11 @@ SELECT id FROM system_deployments
 WHERE system_id = $1 AND activation_state = 'active'
 "#;
 
+pub const SELECT_ACTIVE_DEPLOYMENT_PLAN_FOR_WORLD: &str = r#"
+SELECT deployment_plan FROM system_deployments
+WHERE system_id = $1 AND activation_state = 'active'
+"#;
+
 pub const SELECT_DRAINING_DEPLOYMENTS: &str = r#"
 SELECT id, system_id, desired_state, status, deployment_plan, runtime_error, created_at
 FROM system_deployments

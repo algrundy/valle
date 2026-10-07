@@ -8,6 +8,7 @@ use valle_core::{
     releases::ComponentRelease,
     services::TransformRef,
     transport::WorkEnvelope,
+    workflow::WorkflowState,
 };
 
 use crate::proto::{
@@ -40,6 +41,7 @@ pub fn build_authorized_job(
     request: &ScheduleRequest,
     dispatch_id: Uuid,
     release: &ComponentRelease,
+    workflow: Option<WorkflowState>,
 ) -> Result<Job, ControlPlaneError> {
     release
         .validate()
@@ -65,6 +67,7 @@ pub fn build_authorized_job(
         native_service: None,
         inputs: request.inputs.clone(),
         attempt: 0,
+        workflow,
     };
 
     job.validate()
@@ -83,6 +86,7 @@ pub fn build_service_job(
     dispatch_id: Uuid,
     native: &NativeServiceRuntime,
     transform: Option<(&TransformBindingAuthority, TransformRef)>,
+    workflow: Option<WorkflowState>,
 ) -> Result<Job, ControlPlaneError> {
     let invalid = |error: anyhow::Error| ControlPlaneError::Invalid(error.to_string());
     let binding = service_plan.binding(&request.system_id).map_err(invalid)?;
@@ -139,6 +143,7 @@ pub fn build_service_job(
         }),
         inputs: request.inputs.clone(),
         attempt: 0,
+        workflow,
     };
     job.validate().map_err(invalid)?;
     Ok(job)

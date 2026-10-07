@@ -1,9 +1,12 @@
 pub mod aux;
+pub mod workflow;
 
 use std::sync::Arc;
 
 use uuid::Uuid;
-use valle_core::{components::ComponentType, releases::ComponentRelease};
+use valle_core::{
+    components::ComponentType, releases::ComponentRelease, workflow::WorkflowState,
+};
 
 use crate::{
     data::pgsql::{pgpieces::jobs::TransformJobSelection, postgres::PostgresRepository},
@@ -12,19 +15,31 @@ use crate::{
         error::ControlPlaneError,
         transform::native_transform_binding,
     },
-    service::aux::{
-        build_authorized_job, build_service_job, dispatch, idempotency_scope,
-        transform_request_digest, validate_subject_segment,
+    service::{
+        aux::{
+            build_authorized_job, build_service_job, dispatch, idempotency_scope,
+            transform_request_digest, validate_subject_segment,
+        },
+        workflow::WorkflowReadinessCheck,
     },
 };
 
 pub struct ControlPlane {
     repository: Arc<PostgresRepository>,
+    readiness: Option<Arc<dyn WorkflowReadinessCheck>>,
 }
 
 impl ControlPlane {
     pub fn new(repository: Arc<PostgresRepository>) -> Self {
-        Self { repository }
+        Self {
+            repository,
+            readiness: None,
+        }
+    }
+
+    pub fn with_readiness(mut self, readiness: Arc<dyn WorkflowReadinessCheck>) -> Self {
+        self.readiness = Some(readiness);
+        self
     }
 
     /// Read access to the same repository, for admin surfaces that need to
@@ -89,8 +104,32 @@ impl ControlPlane {
             )
             .await?;
 
+        let active_dep = self
+            .repository
+            .resolve_active_deployment_plan(&request.world_id)
+            .await?;
+        let workflow_plan = match &active_dep {
+            Some(dep) => workflow::build_workflow_plan(&self.repository, dep).await?,
+            None => None,
+        };
+        if let Some(plan) = &workflow_plan {
+            if let Some(readiness) = &self.readiness {
+                readiness.check_ready(plan).await?;
+            }
+        }
+        let workflow_state = workflow_plan.map(|plan| WorkflowState {
+            plan,
+            trail: Vec::new(),
+        });
+
         let dispatch_id = Uuid::now_v7();
-        let job = build_authorized_job(&component_plan, &request, dispatch_id, &release)?;
+        let job = build_authorized_job(
+            &component_plan,
+            &request,
+            dispatch_id,
+            &release,
+            workflow_state,
+        )?;
         let dispatch = dispatch(&component_plan, dispatch_id, job)?;
 
         self.repository.enqueue_job(&dispatch).await?;
@@ -117,11 +156,35 @@ impl ControlPlane {
         )
         .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
 
+        let active_dep = self
+            .repository
+            .resolve_active_deployment_plan(&request.world_id)
+            .await?;
+        let workflow_plan = match &active_dep {
+            Some(dep) => workflow::build_workflow_plan(&self.repository, dep).await?,
+            None => None,
+        };
+        if let Some(plan) = &workflow_plan {
+            if let Some(readiness) = &self.readiness {
+                readiness.check_ready(plan).await?;
+            }
+        }
+        let workflow_state = workflow_plan.map(|plan| WorkflowState {
+            plan,
+            trail: Vec::new(),
+        });
+
         let dispatch_id = Uuid::now_v7();
         match (transform_binding, request.transform_id.as_deref()) {
             (None, None) => {
-                let job =
-                    build_service_job(&service.plan, &request, dispatch_id, &service.native, None)?;
+                let job = build_service_job(
+                    &service.plan,
+                    &request,
+                    dispatch_id,
+                    &service.native,
+                    None,
+                    workflow_state,
+                )?;
                 let dispatch = dispatch(&service.plan, dispatch_id, job)?;
                 self.repository.enqueue_job(&dispatch).await?;
                 Ok(dispatch)
@@ -152,6 +215,7 @@ impl ControlPlane {
                             dispatch_id,
                             &service.native,
                             Some((&authority, record.reference.clone())),
+                            workflow_state,
                         )?;
                         dispatch(&service.plan, dispatch_id, job)
                     })
@@ -334,10 +398,62 @@ mod tests {
         }];
         let release = release(BTreeSet::new())?;
 
-        let job = build_authorized_job(&plan, &request, Uuid::nil(), &release)?;
+        let job = build_authorized_job(&plan, &request, Uuid::nil(), &release, None)?;
         assert_eq!(job.binding_id, "valle.csv-to-json");
         assert_eq!(job.descriptor_ref, Some(release.descriptor_ref));
         assert!(job.native_service.is_none());
+        assert!(job.workflow.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_job_with_workflow_carries_pinned_plan_and_empty_trail() -> anyhow::Result<()> {
+        let plan = component_plan()?;
+        let mut request = request()?;
+        request.inputs = vec![valle_core::jobs::TypedObjectRef {
+            contract: ContractId::declared("document.csv")?,
+            object: ObjectRef::immutable(
+                "local",
+                "dev",
+                "companies.csv",
+                ContentDigest::blake3("c".repeat(64))?,
+                10,
+                "text/csv",
+            )?,
+        }];
+        let release = release(BTreeSet::new())?;
+
+        let workflow_plan = valle_core::workflow::WorkflowPlan {
+            schema_version: 1,
+            deployment_id: "dep-1".into(),
+            world_id: "csv-transform".into(),
+            max_hops: 4,
+            routes: vec![valle_core::workflow::WorkflowRoute {
+                id: "r1".into(),
+                from_binding_id: "valle.csv-to-json".into(),
+                from_tram_id: "csv".into(),
+                contract: ContractId::declared("records.csv.json")?,
+                to_binding_id: "valle.sink".into(),
+                to_tram_id: "sink".into(),
+                to_subject: "valle.deployments.dep1.runners.sink.runs".into(),
+                descriptor_ref: Some(release.descriptor_ref.clone()),
+                native_service: None,
+            }],
+        };
+        let workflow_state = Some(WorkflowState {
+            plan: workflow_plan.clone(),
+            trail: Vec::new(),
+        });
+
+        let job = build_authorized_job(&plan, &request, Uuid::nil(), &release, workflow_state)?;
+        assert_eq!(job.binding_id, "valle.csv-to-json");
+        assert_eq!(
+            job.workflow,
+            Some(WorkflowState {
+                plan: workflow_plan,
+                trail: Vec::new(),
+            })
+        );
         Ok(())
     }
 
@@ -348,7 +464,7 @@ mod tests {
         request.system_id = "does-not-exist".into();
         let release = release(BTreeSet::new())?;
 
-        let error = build_authorized_job(&plan, &request, Uuid::nil(), &release)
+        let error = build_authorized_job(&plan, &request, Uuid::nil(), &release, None)
             .expect_err("unknown binding must be rejected");
         assert!(error.to_string().contains("unknown component binding id"));
         Ok(())
@@ -363,7 +479,7 @@ mod tests {
         // has no capability field to widen it with.
         let release = release(BTreeSet::from([HostCapability::HttpApprovedSource]))?;
 
-        let error = build_authorized_job(&plan, &request, Uuid::nil(), &release)
+        let error = build_authorized_job(&plan, &request, Uuid::nil(), &release, None)
             .expect_err("ungranted capability must be rejected");
         assert!(error.to_string().contains("capability"));
         Ok(())

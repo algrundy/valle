@@ -35,6 +35,7 @@ pub fn failed_plan(diagnostics: Vec<Diagnostic>, components: &ComponentMap) -> C
         paths: vec![],
         units: vec![],
         summary: Some(PlanSummary::default()),
+        world_id: String::new(),
     }
 }
 

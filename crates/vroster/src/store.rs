@@ -2,6 +2,7 @@ use std::{str::FromStr, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use sqlx::{
     PgPool, Row,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -11,7 +12,31 @@ use uuid::Uuid;
 use crate::{
     config::RosterSettings,
     model::{TargetBatch, TargetInput, TargetJob},
+    workflow::plan_result,
 };
+use valle_core::{
+    components::ContractId,
+    context::DataScope,
+    objects::{ContentDigest, DigestAlgorithm, ObjectRef},
+    transport::ResultEnvelope,
+    workflow::WorkflowPlan,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogOutputRecord {
+    pub deployment_id: String,
+    pub source_job_id: String,
+    pub output_index: u32,
+    pub world_id: String,
+    pub contract: ContractId,
+    pub object: ObjectRef,
+    pub emitted_records: u64,
+    pub execution_id: String,
+    pub trace_id: String,
+    pub scope_visibility: String,
+    pub tenant_id: Option<String>,
+    pub created_at: chrono::DateTime<Utc>,
+}
 
 #[derive(Clone)]
 pub struct RosterStore {
@@ -39,6 +64,178 @@ impl RosterStore {
     pub async fn ping(&self) -> Result<()> {
         sqlx::query("SELECT 1").execute(&self.pool).await?;
         Ok(())
+    }
+
+    /// Persist a routed completion and every next job atomically. The result
+    /// consumer may ACK only after this returns. Publication is a separate
+    /// outbox relay, so broker outages do not lose the completed transition.
+    pub async fn record_workflow_result(
+        &self,
+        result: &ResultEnvelope,
+        pinned: &WorkflowPlan,
+    ) -> Result<usize> {
+        let dispatches = plan_result(result, pinned)?;
+        let result_value = serde_json::to_value(result)?;
+        let digest = blake3::hash(&serde_json::to_vec(result)?)
+            .to_hex()
+            .to_string();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO vroster_workflow_receipts (deployment_id, source_job_id, result_digest, result) \
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+        )
+        .bind(&pinned.deployment_id)
+        .bind(&result.job_id)
+        .bind(&digest)
+        .bind(&result_value)
+        .execute(&mut *tx)
+        .await?;
+        let stored: String = sqlx::query_scalar(
+            "SELECT result_digest FROM vroster_workflow_receipts \
+             WHERE deployment_id=$1 AND source_job_id=$2 FOR UPDATE",
+        )
+        .bind(&pinned.deployment_id)
+        .bind(&result.job_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        ensure!(stored == digest, "conflicting replay for workflow result");
+        for dispatch in &dispatches {
+            let envelope = serde_json::to_value(&dispatch.envelope)?;
+            sqlx::query(
+                "INSERT INTO vroster_workflow_outbox \
+                 (dispatch_id, deployment_id, source_job_id, route_id, output_index, subject, envelope) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+            )
+            .bind(&dispatch.dispatch_id)
+            .bind(&pinned.deployment_id)
+            .bind(&result.job_id)
+            .bind(&dispatch.route_id)
+            .bind(i32::try_from(dispatch.output_index)?)
+            .bind(&dispatch.subject)
+            .bind(&envelope)
+            .execute(&mut *tx)
+            .await?;
+            let stored: (String, serde_json::Value) = sqlx::query_as(
+                "SELECT subject, envelope FROM vroster_workflow_outbox WHERE dispatch_id=$1",
+            )
+            .bind(&dispatch.dispatch_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            ensure!(
+                stored.0 == dispatch.subject && stored.1 == envelope,
+                "conflicting replay for workflow dispatch"
+            );
+        }
+
+        let (scope_vis, tenant_id) = match result.execution.as_ref().map(|e| &e.scope) {
+            Some(DataScope::Private { tenant }) => ("tenant", Some(tenant.tenant_id().as_str())),
+            _ => ("public", None),
+        };
+        for (index, output) in result.outputs.iter().enumerate() {
+            let output_index = i32::try_from(index)?;
+            let algo = match output.object.digest().algorithm() {
+                DigestAlgorithm::Blake3 => "blake3",
+                DigestAlgorithm::Sha256 => "sha256",
+            };
+            sqlx::query(
+                "INSERT INTO vroster_output_catalog \
+                 (deployment_id, source_job_id, output_index, world_id, contract, \
+                  object_store_id, object_bucket, object_key, object_digest_algo, object_digest_hex, \
+                  object_size_bytes, object_media_type, emitted_records, \
+                  execution_id, trace_id, scope_visibility, tenant_id) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) \
+                 ON CONFLICT (deployment_id, source_job_id, output_index) DO NOTHING",
+            )
+            .bind(&pinned.deployment_id)
+            .bind(&result.job_id)
+            .bind(output_index)
+            .bind(&pinned.world_id)
+            .bind(output.contract.as_str())
+            .bind(output.object.store_id())
+            .bind(output.object.bucket())
+            .bind(output.object.object_key())
+            .bind(algo)
+            .bind(output.object.digest().hex())
+            .bind(output.object.size_bytes() as i64)
+            .bind(output.object.media_type())
+            .bind(output.emitted_records as i64)
+            .bind(&result.execution_id)
+            .bind(&result.trace_id)
+            .bind(scope_vis)
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await?;
+
+            let stored_digest: String = sqlx::query_scalar(
+                "SELECT object_digest_hex FROM vroster_output_catalog \
+                 WHERE deployment_id=$1 AND source_job_id=$2 AND output_index=$3",
+            )
+            .bind(&pinned.deployment_id)
+            .bind(&result.job_id)
+            .bind(output_index)
+            .fetch_one(&mut *tx)
+            .await?;
+            ensure!(
+                stored_digest == output.object.digest().hex(),
+                "conflicting replay for catalog output"
+            );
+        }
+
+        tx.commit().await?;
+        Ok(dispatches.len())
+    }
+
+    /// Replay-safe relay. A lost broker ACK can republish the same stable ID;
+    /// target jobs remain idempotent by their deterministic job ID.
+    pub async fn relay_workflow(
+        &self,
+        pinned: &WorkflowPlan,
+        limit: u32,
+        js: &async_nats::jetstream::Context,
+    ) -> Result<usize> {
+        ensure!((1..=100).contains(&limit), "invalid workflow relay limit");
+        let mut sent = 0;
+        for _ in 0..limit {
+            let mut tx = self.pool.begin().await?;
+            let row = sqlx::query(
+                "SELECT dispatch_id, subject, envelope FROM vroster_workflow_outbox \
+                 WHERE deployment_id=$1 AND published_at IS NULL \
+                 ORDER BY created_at, dispatch_id FOR UPDATE SKIP LOCKED LIMIT 1",
+            )
+            .bind(&pinned.deployment_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(row) = row else { break };
+            let id: String = row.try_get("dispatch_id")?;
+            let subject: String = row.try_get("subject")?;
+            let envelope: serde_json::Value = row.try_get("envelope")?;
+            ensure!(
+                pinned
+                    .routes
+                    .iter()
+                    .any(|route| route.to_subject == subject),
+                "pending workflow dispatch has an unpinned destination"
+            );
+            let payload = serde_json::to_vec(&envelope)?;
+            ensure!(
+                payload.len() <= 900_000,
+                "workflow envelope exceeds broker limit"
+            );
+            let mut headers = async_nats::HeaderMap::new();
+            headers.insert("Nats-Msg-Id", id.as_str());
+            js.publish_with_headers(subject, headers, payload.into())
+                .await?
+                .await?;
+            sqlx::query(
+                "UPDATE vroster_workflow_outbox SET published_at=now() WHERE dispatch_id=$1",
+            )
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            sent += 1;
+        }
+        Ok(sent)
     }
 
     pub async fn upsert(
@@ -218,5 +415,128 @@ impl RosterStore {
         Ok(
             serde_json::json!({"namespace":namespace,"targets":total,"due":due,"pending_outbox":pending}),
         )
+    }
+
+    pub async fn workflow_status(&self, deployment_id: &str) -> Result<serde_json::Value> {
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM vroster_workflow_receipts WHERE deployment_id=$1",
+        )
+        .bind(deployment_id)
+        .fetch_one(&self.pool)
+        .await?;
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM vroster_workflow_outbox \
+             WHERE deployment_id=$1 AND published_at IS NULL",
+        )
+        .bind(deployment_id)
+        .fetch_one(&self.pool)
+        .await?;
+        let published: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM vroster_workflow_outbox \
+             WHERE deployment_id=$1 AND published_at IS NOT NULL",
+        )
+        .bind(deployment_id)
+        .fetch_one(&self.pool)
+        .await?;
+        let catalog_outputs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM vroster_output_catalog WHERE deployment_id=$1",
+        )
+        .bind(deployment_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(serde_json::json!({
+            "receipts": receipts,
+            "pending": pending,
+            "published": published,
+            "catalog_outputs": catalog_outputs,
+        }))
+    }
+
+    /// Authorization-filtered output catalog lookup: queries committed outputs
+    /// matching the given contract and data scope. A private tenant scope only
+    /// sees outputs emitted in that exact tenant's execution context.
+    pub async fn lookup_outputs(
+        &self,
+        contract: &ContractId,
+        scope: &DataScope,
+        limit: u32,
+    ) -> Result<Vec<CatalogOutputRecord>> {
+        ensure!((1..=1000).contains(&limit), "limit must be 1..=1000");
+        let (scope_vis, tenant_id) = match scope {
+            DataScope::Private { tenant } => ("tenant", Some(tenant.tenant_id().as_str())),
+            DataScope::Public => ("public", None),
+        };
+        let rows = if let Some(tenant) = tenant_id {
+            sqlx::query(
+                "SELECT deployment_id, source_job_id, output_index, world_id, contract, \
+                        object_store_id, object_bucket, object_key, object_digest_algo, object_digest_hex, \
+                        object_size_bytes, object_media_type, emitted_records, \
+                        execution_id, trace_id, scope_visibility, tenant_id, created_at \
+                 FROM vroster_output_catalog \
+                 WHERE contract = $1 AND scope_visibility = $2 AND tenant_id = $3 \
+                 ORDER BY created_at DESC, deployment_id, source_job_id, output_index \
+                 LIMIT $4",
+            )
+            .bind(contract.as_str())
+            .bind(scope_vis)
+            .bind(tenant)
+            .bind(limit as i64)
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT deployment_id, source_job_id, output_index, world_id, contract, \
+                        object_store_id, object_bucket, object_key, object_digest_algo, object_digest_hex, \
+                        object_size_bytes, object_media_type, emitted_records, \
+                        execution_id, trace_id, scope_visibility, tenant_id, created_at \
+                 FROM vroster_output_catalog \
+                 WHERE contract = $1 AND scope_visibility = $2 \
+                 ORDER BY created_at DESC, deployment_id, source_job_id, output_index \
+                 LIMIT $3",
+            )
+            .bind(contract.as_str())
+            .bind(scope_vis)
+            .bind(limit as i64)
+            .fetch_all(&self.pool)
+            .await?
+        };
+
+        let mut records = Vec::with_capacity(rows.len());
+        for row in rows {
+            let digest_algo: String = row.try_get("object_digest_algo")?;
+            let digest_hex: String = row.try_get("object_digest_hex")?;
+            let digest = match digest_algo.as_str() {
+                "blake3" => ContentDigest::blake3(digest_hex)?,
+                "sha256" => ContentDigest::sha256(digest_hex)?,
+                other => anyhow::bail!("unsupported digest algorithm: {other}"),
+            };
+            let object_size: i64 = row.try_get("object_size_bytes")?;
+            let object = ObjectRef::immutable(
+                row.try_get::<String, _>("object_store_id")?,
+                row.try_get::<String, _>("object_bucket")?,
+                row.try_get::<String, _>("object_key")?,
+                digest,
+                object_size as u64,
+                row.try_get::<String, _>("object_media_type")?,
+            )?;
+            let contract_str: String = row.try_get("contract")?;
+            let emitted_records: i64 = row.try_get("emitted_records")?;
+            let output_index: i32 = row.try_get("output_index")?;
+            records.push(CatalogOutputRecord {
+                deployment_id: row.try_get("deployment_id")?,
+                source_job_id: row.try_get("source_job_id")?,
+                output_index: output_index as u32,
+                world_id: row.try_get("world_id")?,
+                contract: ContractId::declared(&contract_str)?,
+                object,
+                emitted_records: emitted_records as u64,
+                execution_id: row.try_get("execution_id")?,
+                trace_id: row.try_get("trace_id")?,
+                scope_visibility: row.try_get("scope_visibility")?,
+                tenant_id: row.try_get("tenant_id")?,
+                created_at: row.try_get("created_at")?,
+            });
+        }
+        Ok(records)
     }
 }

@@ -5,7 +5,10 @@ use object_store::{
     ObjectStore, PutMode, PutOptions, PutPayload, aws::AmazonS3Builder, path::Path,
 };
 use valang::ValangManifest;
-use valle_core::services::{NativeServiceDescriptor, ServiceResourceKind};
+use valle_core::{
+    plans::RouteDelivery,
+    services::{NativeServiceDescriptor, ServiceResourceKind},
+};
 
 use crate::deploy::{planner, security::service::provider::ServiceSecurity};
 use crate::proto::{
@@ -83,20 +86,21 @@ impl Deployer {
         manifest: &ValangManifest,
     ) -> anyhow::Result<Vec<DeploymentPlan>> {
         let mut deployments = planner::compile(manifest_digest, manifest, &self.config)?;
-        // Route plans are useful to compile and inspect now, but no running
-        // vworker dispatches them yet. Reject before publishing any plan or
-        // staging a candidate; healthy pods would otherwise silently drop
-        // every authored next hop.
+        // Route plans are dispatched by Vroster once a worker produces an
+        // output. Allow direct acyclic routes; keep dedupe routes and cycles
+        // blocked until the Vdupe admission path is implemented.
         for deployment in &deployments {
-            anyhow::ensure!(
-                deployment
-                    .runners
-                    .iter()
-                    .all(|runner| runner.plan.routes.is_empty()),
-                "world `{}` declares event routes, but routed deployment is unavailable until \
-                 vworker dispatch and VDupe are implemented",
-                deployment.world_id
-            );
+            for runner in &deployment.runners {
+                for route in &runner.plan.routes {
+                    anyhow::ensure!(
+                        route.delivery == RouteDelivery::Direct,
+                        "world `{}` declares route `{}` with dedupe delivery; dedupe routes \
+                         are blocked until Vdupe admission is implemented",
+                        deployment.world_id,
+                        route.route_id
+                    );
+                }
+            }
         }
         planner::attach_native_services(manifest, &mut deployments, &self.native_services)?;
         self.preflight_transforms(&deployments).await?;

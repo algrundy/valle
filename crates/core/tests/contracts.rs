@@ -142,6 +142,7 @@ fn job() -> anyhow::Result<Job> {
             )?,
         }],
         attempt: 0,
+        workflow: None,
     })
 }
 

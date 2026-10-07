@@ -19,6 +19,8 @@ pub enum ControlPlaneError {
         key: String,
         differences: String,
     },
+    #[error("world `{world_id}` already has an active deployment or an unfinished submission")]
+    WorldAlreadyDeployed { world_id: String },
     #[error("transform unavailable: {0}")]
     TransformUnavailable(String),
     #[error(
@@ -31,4 +33,6 @@ pub enum ControlPlaneError {
     Postgres(#[from] sqlx::Error),
     #[error("message publication failed: {0}")]
     Publication(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
 }

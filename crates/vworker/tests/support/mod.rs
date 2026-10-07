@@ -333,7 +333,7 @@ pub fn tram_with_scope(
         tram_id: "extract".into(),
         bindings,
         systems: vec![],
-        // Phase 1 attaches routes in Valled only; vworker does not dispatch yet.
+        // Routes are dispatched by Vroster from worker outputs; vworker does not dispatch directly.
         routes: vec![],
         transport: TransportPlan {
             input: InputTransport::Local,
@@ -411,6 +411,7 @@ pub fn job(binding_id: &str, descriptor_object: ObjectRef) -> anyhow::Result<Job
             object: object("companies.csv", "text/csv")?,
         }],
         attempt: 0,
+        workflow: None,
     })
 }
 
@@ -438,6 +439,7 @@ pub fn service_job(binding_id: &str) -> anyhow::Result<Job> {
             object: object("companies.csv", "text/csv")?,
         }],
         attempt: 0,
+        workflow: None,
     })
 }
 

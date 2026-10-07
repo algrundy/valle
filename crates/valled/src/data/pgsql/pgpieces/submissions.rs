@@ -17,8 +17,8 @@ use crate::{
     },
     proto::{
         domain::{
-            NewSubmission, SubmissionDeploymentStatus, SubmissionOutcome, SubmissionReceipt,
-            SubmissionRunnerStatus, SubmissionStatus, ValangSubmission,
+            NewSubmission, RunningDeploymentStatus, SubmissionDeploymentStatus, SubmissionOutcome,
+            SubmissionReceipt, SubmissionRunnerStatus, SubmissionStatus, ValangSubmission,
         },
         error::ControlPlaneError,
     },
@@ -79,7 +79,160 @@ struct RunnerRow {
     last_error: Option<String>,
 }
 
+#[derive(sqlx::FromRow)]
+struct RunningDeploymentRow {
+    id: Uuid,
+    system_id: String,
+    revision: i64,
+    rollback_of: Option<Uuid>,
+    status: String,
+    created_at: DateTime<Utc>,
+    activation_state: String,
+    source_digest: String,
+}
+
 impl PostgresRepository {
+    /// Atomically guard one composition's world against a second deployment.
+    /// The advisory lock serializes callers even when they use different
+    /// request keys or reach different Vapi instances.
+    pub async fn submit_composition(
+        &self,
+        new: &NewSubmission,
+        world_id: &str,
+        key_prefix: &str,
+    ) -> Result<SubmissionReceipt, ControlPlaneError> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(world_id)
+            .execute(&mut *transaction)
+            .await?;
+
+        let existing =
+            sqlx::query_as::<_, ExistingSubmissionRow>(SELECT_SUBMISSION_BY_IDEMPOTENCY_KEY)
+                .bind(&new.submitted_by)
+                .bind(&new.idempotency_key)
+                .fetch_optional(&mut *transaction)
+                .await?;
+        if let Some(row) = existing {
+            if row.source_digest != new.source_digest
+                || row.profile != new.profile
+                || row.author_plane != new.author_plane
+                || row.tenant_id != new.tenant_id
+            {
+                return Err(ControlPlaneError::IdempotencyConflict {
+                    submitted_by: new.submitted_by.clone(),
+                    key: new.idempotency_key.clone(),
+                    differences: "submission data".into(),
+                });
+            }
+            return Ok(SubmissionReceipt {
+                submission_id: row.id,
+                status: row.status,
+                source_digest: row.source_digest,
+                outcome: SubmissionOutcome::Replayed,
+            });
+        }
+
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM system_deployments WHERE tenant_id = $1 AND system_id = $2 AND desired_state = 'running' AND activation_state IN ('candidate', 'active', 'draining') AND status NOT IN ('failed', 'stopped'))",
+        )
+        .bind(&new.tenant_id)
+        .bind(world_id)
+        .fetch_one(&mut *transaction)
+        .await?;
+        if active {
+            return Err(ControlPlaneError::WorldAlreadyDeployed {
+                world_id: world_id.into(),
+            });
+        }
+
+        let in_flight = sqlx::query_as::<_, ReceiptRow>(
+            "SELECT s.id, s.status, s.source_digest FROM virlang_submissions s WHERE s.tenant_id = $1 AND s.submitted_by = 'vapi-composer' AND s.idempotency_key LIKE $2 AND (s.status IN ('pending', 'compiling', 'deploying') OR (s.status = 'compiled' AND (NOT EXISTS (SELECT 1 FROM system_deployments d WHERE d.manifest_digest = s.manifest_digest) OR EXISTS (SELECT 1 FROM system_deployments d WHERE d.manifest_digest = s.manifest_digest AND d.desired_state = 'running' AND d.status NOT IN ('failed', 'stopped'))))) ORDER BY s.created_at DESC LIMIT 1",
+        )
+        .bind(&new.tenant_id)
+        .bind(format!("{key_prefix}:%"))
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if let Some(row) = in_flight {
+            if row.source_digest != new.source_digest {
+                return Err(ControlPlaneError::WorldAlreadyDeployed {
+                    world_id: world_id.into(),
+                });
+            }
+            return Ok(SubmissionReceipt {
+                submission_id: row.id,
+                status: row.status,
+                source_digest: row.source_digest,
+                outcome: SubmissionOutcome::Replayed,
+            });
+        }
+
+        let row = sqlx::query_as::<_, ReceiptRow>(INSERT_SUBMISSION)
+            .bind(new.id)
+            .bind(&new.source)
+            .bind(&new.source_digest)
+            .bind(&new.profile)
+            .bind(&new.author_plane)
+            .bind(&new.tenant_id)
+            .bind(&new.submitted_by)
+            .bind(&new.idempotency_key)
+            .fetch_one(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(SubmissionReceipt {
+            submission_id: row.id,
+            status: row.status,
+            source_digest: row.source_digest,
+            outcome: SubmissionOutcome::Created,
+        })
+    }
+
+    pub async fn running_deployments(
+        &self,
+        space_id: &str,
+    ) -> Result<Vec<RunningDeploymentStatus>, ControlPlaneError> {
+        let rows = sqlx::query_as::<_, RunningDeploymentRow>(
+            "SELECT d.id, d.system_id, d.revision, d.rollback_of, d.status, d.created_at, d.activation_state, m.source_digest FROM system_deployments d JOIN system_manifests m ON m.digest = d.manifest_digest WHERE d.tenant_id = $1 AND d.desired_state = 'running' AND d.activation_state IN ('candidate', 'active', 'draining') ORDER BY d.system_id, d.revision DESC",
+        )
+        .bind(space_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut deployments = Vec::with_capacity(rows.len());
+        for row in rows {
+            let runners = sqlx::query_as::<_, RunnerRow>(
+                "SELECT deployment_id, worker_id, worker_kind, plan_bucket, plan_key, plan_digest, status, last_error FROM deployment_workers WHERE deployment_id = $1 ORDER BY worker_id",
+            )
+            .bind(row.id)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|runner| SubmissionRunnerStatus {
+                runner_id: runner.worker_id,
+                runner_kind: runner.worker_kind,
+                status: runner.status,
+                plan_bucket: runner.plan_bucket,
+                plan_key: runner.plan_key,
+                plan_digest: runner.plan_digest,
+                last_error: runner.last_error,
+            })
+            .collect();
+            deployments.push(RunningDeploymentStatus {
+                deployment: SubmissionDeploymentStatus {
+                    deployment_id: row.id,
+                    system_id: row.system_id,
+                    revision: row.revision,
+                    rollback_of: row.rollback_of,
+                    status: row.status,
+                    created_at: row.created_at,
+                    runners,
+                },
+                activation_state: row.activation_state,
+                source_digest: row.source_digest,
+            });
+        }
+        Ok(deployments)
+    }
+
     /// Insert one pending submission, honoring the caller's idempotency key.
     /// A repeated (submitter, key) pair with identical data replays the
     /// original row; the same key with different data conflicts.
