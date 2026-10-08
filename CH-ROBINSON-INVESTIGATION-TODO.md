@@ -2,7 +2,22 @@
 
 The [source map](CH-ROBINSON-SOURCE-MAP.md) lists the documents, official data, and search channels for this investigation, with a small first packet to collect before adding connectors.
 
-## Current deployment checkpoint (6 October 2026)
+## Current checkpoint (8 October 2026)
+
+Vroster is past the routing scaffold: it subscribes to completed worker results, validates them against a pinned workflow plan, records receipts and output references in PostgreSQL, and relays next jobs through a durable outbox. A live CH Robinson run through the complete service chain has **not** been demonstrated. Vroster itself is not a prerequisite for the first local result in Vux.
+
+The original 66-page complaint is now in Vux's local object store as SHA-256 `bafa91f91c16614dbf22f431f4e7c7617b334ac9205db7bfec526fda3e035f4e`. Vux opens the real PDF and stores its title, docket number, and filing date beside the immutable original. Its original download URL and retrieval time remain unknown; the 8 October Vux import time is a different event. Local search indexes metadata, not PDF body text. There are no extracted claims or accepted facts yet.
+
+### Next visible result, in order
+
+- [x] Put the complaint's original bytes in Vux and make its docket metadata searchable.
+- [ ] Extract bounded, page-addressable text from the stored PDF. Keep the PDF and derived text separate; open the exact page in Vux.
+- [ ] Feed text segments to Vner and show mentions with model version and source page. A mention is not a claim or an entity match.
+- [ ] Produce one attributed candidate from the complaint around ¶258: speaker = plaintiffs, stance = allegation, exact span, and unresolved carrier identifiers until checked. Record a review decision, not a confidence score for truth.
+- [ ] Import one historical FMCSA authority record for the two Tutash entities. Compare its dated agency statement with the complaint's allegation in a local table, with both originals one click away.
+- [ ] Persist the candidate, review decision, query, and run events locally. Reopen Vux and confirm they survive. Then use this same packet for a remote Vroster/Vwriter/Vreader test.
+
+The detailed sections below are backlog and acceptance context, not prerequisites for the first local result. The [source map](CH-ROBINSON-SOURCE-MAP.md) owns the broader research list; [Vux's workflow](../vux/docs/investigation-workflow.md) owns the local project direction.
 
 Vextract, Vner, Vtransform, Vwriter, and Vreader already have Sact service crates. Vextract handles bounded text/HTML/CSV/TSV, and Vner has a pinned ONNX implementation. Vtransform is still a scaffold: its native invocation returns `501 not_implemented`, so it cannot yet produce CH Robinson candidate claims. PDF extraction and the Vextract-to-Vner text-segment handoff are also missing.
 
@@ -14,9 +29,7 @@ Vux's live composition builder now asks VAPI for running deployments in its spac
 
 Import one public case document and one public carrier record into a local Vux investigation. Press **Extract sample**. See source text, entity mentions, candidate claims, errors, and a run timeline. Accept or reject one candidate. Query it in a table/map, open its exact source location, and reopen the investigation after restarting Vux. The UI must distinguish **alleged by plaintiff**, **denied by defendant**, **recorded by agency**, and **analyst assessment**.
 
-- [ ] Pick a tiny source set: complaint/docket, C.H. Robinson's public response, and 2–3 FMCSA carrier records relevant to a specific allegation. Save source URL, retrieval time, digest, media type, and the document version. Obtain the actual complaint before parsing detailed allegations from news summaries.
-- [ ] Choose 5–10 testable statements in those sources. Write down the expected subject, predicate, object/value, speaker, date, and source span by hand; this is the acceptance fixture for extraction, not a conclusion that the statements are true.
-- [ ] Make Vux import these files into a durable local Inbox and show each with its provenance. Existing Vux panes and sample data are presentation scaffolding; the Rust sidecar and DuckDB project store described in `vux/docs/investigation-workflow.md` still need implementation.
+The six-item path above replaces the older broad collection checklist. The complaint is already in Vux's durable local Inbox. Start with one historical carrier record and one manually checked statement before expanding to the company response and additional carriers in the [source map](CH-ROBINSON-SOURCE-MAP.md). The Rust sidecar and DuckDB store in [Vux's workflow](../vux/docs/investigation-workflow.md) remain future architecture, not a blocker for seeing this first source.
 
 ## Extraction and transforms
 
@@ -51,10 +64,6 @@ Import one public case document and one public carrier record into a local Vux i
 - [ ] Restart Vux: sources, decisions, query, and map state remain. Re-run the same input: no duplicate source or candidate rows.
 - [ ] Document the gaps: public FMCSA data can test parts of the narrative, but cannot by itself prove which carrier hauled a particular brokered load, what a broker knew, or historical status at that moment.
 
-## Later, after the first slice
-
-- Wire public-page capture through Vdupe → Vproxy → Vnet and evidence receipts; implement authenticated upload admission for user-saved files. A local Inbox item is not a Valle evidence receipt.
-- Add larger FMCSA bulk imports, historical snapshots where available, docket updates, richer claim comparisons, and remote collaboration only when the small case demonstrates a need.
-- Reuse the same source → extraction → candidate → review → fact → provenance loop for YZY and other investigations.
+The broader page-capture and upload work remains in [Valle's acquisition TODO](todo.md). Additional sources and research questions remain in the [source map](CH-ROBINSON-SOURCE-MAP.md); they should enter this working list only when the first packet needs them.
 
 Sources to begin with: [federal docket](https://dockets.justia.com/docket/texas/txedce/2%3A2026cv00869/249579), [FMCSA open data](https://www.fmcsa.dot.gov/registration/fmcsa-data-dissemination-program), [SAFER snapshot limits](https://safer.fmcsa.dot.gov/FAQ.aspx), and [reporting containing C.H. Robinson's response](https://theloadstar.com/ch-robinson-rejects-racketeering-claims-and-confirms-super-ego-carriers-exit/). Use the original court filing and company statement as sources when obtained; the linked reporting is a lead.

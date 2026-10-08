@@ -4,9 +4,10 @@ As of 6 October 2026. This is the source and question list for the *Stevens Truc
 
 ## The first packet: enough to make one investigation work
 
-Collect these before adding another data connector. Check a collection task only after saving its URL or docket ID, retrieval time, original bytes, SHA-256, and a readable copy—not merely finding it in search. The first item records the PDF already on disk; its metadata task remains open.
+Collect these before adding another data connector. Check a collection task only after saving its URL or docket ID, retrieval time, original bytes, SHA-256, and a readable copy—not merely finding it in search. The complaint is also imported into Vux, but its original retrieval time and download URL remain unknown; Vux's later import time is not a substitute.
 
 - [x] Original [66-page complaint](../data/ch-rico/gov.uscourts.txed.249579.1.0.pdf) is on disk; filed 23 September 2026, E.D. Tex. 2:26-cv-00869.
+- [x] Copy the complaint into Vux's local object store. Its SHA-256/object ID is `bafa91f91c16614dbf22f431f4e7c7617b334ac9205db7bfec526fda3e035f4e`; Vux imported it 8 October 2026 at 14:41:17 UTC and records the docket and filing date separately.
 - [ ] Register that complaint as an artifact with docket ID, retrieval time, SHA-256, and page/paragraph references for extracted claims.
 - [ ] [Current docket](https://www.courtlistener.com/?q=%222%3A26-cv-00869%22&type=r) or PACER docket: capture subsequent pleadings and orders, especially answers/motions, rather than relying on the opening complaint. Record which documents are unavailable or paywalled.
 - [ ] C.H. Robinson's direct response to the RICO allegations, if published; otherwise save the [report containing its response](https://theloadstar.com/ch-robinson-rejects-racketeering-claims-and-confirms-super-ego-carriers-exit/) and label it a reported quote. Seek TQL's response too.
