@@ -2,16 +2,7 @@
 > vux@0.0.1 dev
 > vite dev --host 127.0.0.1 --port 5173
 
-svelte.config.js is ignored when options are passed via your Vite config
-5:43:48 PM [vite] (client) Re-optimizing dependencies because vite config has changed
-5:43:48 PM [vite] (ssr) Re-optimizing dependencies because vite config has changed
 
-  VITE v8.2.0  ready in 500 ms
+  VITE v8.2.0  ready in 367 ms
 
   ➜  Local:   http://127.0.0.1:5173/
-5:49:54 PM [vite-plugin-svelte] src/lib/builder/BuilderWorkspace.svelte:67:72 This reference only captures the initial value of `emptyTitle`. Did you mean to reference it inside a derived instead?
-https://svelte.dev/e/state_referenced_locally
-
-[1;31m[404] GET /favicon.ico[0m
-5:49:54 PM [vite-plugin-svelte] src/lib/builder/BuilderWorkspace.svelte:67:72 This reference only captures the initial value of `emptyTitle`. Did you mean to reference it inside a derived instead?
-https://svelte.dev/e/state_referenced_locally
