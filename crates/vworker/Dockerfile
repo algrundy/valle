@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM rust:1.97-bookworm AS builder
+FROM rust:1.98-trixie AS builder
 WORKDIR /build
 
 # The build context is a curated archive containing the sibling `valle` and
@@ -12,7 +12,7 @@ WORKDIR /build/valle
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --locked --release -p vworker
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 \
     && rm -rf /var/lib/apt/lists/* \
