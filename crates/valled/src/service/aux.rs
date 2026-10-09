@@ -185,6 +185,20 @@ pub fn idempotency_scope(scope: &DataScope) -> String {
     }
 }
 
+/// What a replay of an ordinary scheduled job must repeat exactly: the same
+/// target and the same immutable inputs, in the same scope. Execution and
+/// trace ids may differ on a retry and are excluded.
+pub fn scheduled_request_digest(request: &ScheduleRequest) -> Result<String, ControlPlaneError> {
+    let bytes = serde_json::to_vec(&(
+        "valled.scheduled-job.v1",
+        &request.world_id,
+        &request.system_id,
+        idempotency_scope(&request.execution.scope),
+        &request.inputs,
+    ))?;
+    Ok(blake3::hash(&bytes).to_hex().to_string())
+}
+
 /// What a replay must repeat exactly. Execution and trace ids, and the
 /// tenant's authorization revision, are excluded: a client retrying the same
 /// work may legitimately carry new ones.

@@ -203,6 +203,15 @@ WHERE tenant_id = $1 AND space_id = $2
 pub const LOCK_TRANSFORM_JOB_IDEMPOTENCY: &str =
     "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
 
+pub const SELECT_SCHEDULED_JOB: &str = r#"
+SELECT selection.job_id, selection.request_digest,
+       outbox.id AS dispatch_id, outbox.subject, outbox.payload, outbox.created_at
+FROM scheduled_job_idempotency AS selection
+JOIN dispatch_outbox AS outbox ON outbox.job_id = selection.job_id
+WHERE selection.world_id = $1 AND selection.binding_id = $2
+  AND selection.scope_key = $3 AND selection.idempotency_key = $4
+"#;
+
 pub const SELECT_TRANSFORM_JOB_SELECTION: &str = r#"
 SELECT selection.job_id, selection.request_digest,
        outbox.id AS dispatch_id, outbox.subject, outbox.payload, outbox.created_at

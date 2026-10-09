@@ -3,13 +3,16 @@
 //! component that compiles and plans.
 
 pub mod accept;
+pub mod ingress;
 pub mod reconcile;
 pub mod release;
 pub mod schedule;
+pub mod service_key;
 pub mod status;
 pub mod submit;
 pub mod transform;
 pub mod undeploy;
+pub mod workflow;
 
 use std::path::PathBuf;
 
@@ -53,6 +56,22 @@ pub enum Command {
     Undeploy(UndeployArgs),
     /// Reconcile live container state against recorded PostgreSQL status.
     Reconcile(ReconcileArgs),
+    /// Print the pinned workflow plan of a world's active deployment
+    /// (read-only; the exact plan `schedule` embeds and Vroster must load).
+    WorkflowPlan(WorkflowPlanArgs),
+    /// DEVELOPMENT ingress: upload a verified local original to MinIO and
+    /// print its TypedObjectRef, or verify a stored ObjectRef. Not VAPI.
+    #[command(subcommand)]
+    DevIngress(ingress::IngressCommand),
+    /// DEVELOPMENT: generate an age/X25519 service identity for sealing.
+    #[command(subcommand)]
+    ServiceKey(ServiceKeyCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ServiceKeyCommand {
+    /// Write a new private identity (0600) and print its public recipient.
+    Generate(service_key::ServiceKeyArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -233,6 +252,19 @@ pub struct UndeployArgs {
     pub world_id: Option<String>,
     /// Or a specific deployment to undeploy.
     #[arg(long, value_name = "UUID", conflicts_with = "world_id")]
+    pub deployment_id: Option<Uuid>,
+    /// PostgreSQL connection string.
+    #[arg(long, env = "DATABASE_URL", default_value = submit::DEFAULT_DATABASE_URL)]
+    pub database_url: String,
+}
+
+#[derive(Debug, Args)]
+pub struct WorkflowPlanArgs {
+    /// World whose active deployment's plan to print.
+    #[arg(long, value_name = "WORLD_ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub world_id: String,
+    /// Fail unless this is the deployment currently active for the world.
+    #[arg(long, value_name = "UUID")]
     pub deployment_id: Option<Uuid>,
     /// PostgreSQL connection string.
     #[arg(long, env = "DATABASE_URL", default_value = submit::DEFAULT_DATABASE_URL)]

@@ -9,7 +9,10 @@ use valle_core::{
 };
 
 use crate::{
-    data::pgsql::{pgpieces::jobs::TransformJobSelection, postgres::PostgresRepository},
+    data::pgsql::{
+        pgpieces::jobs::{ScheduledJobSelection, TransformJobSelection},
+        postgres::PostgresRepository,
+    },
     proto::{
         domain::{DispatchJob, ScheduleRequest},
         error::ControlPlaneError,
@@ -18,7 +21,7 @@ use crate::{
     service::{
         aux::{
             build_authorized_job, build_service_job, dispatch, idempotency_scope,
-            transform_request_digest, validate_subject_segment,
+            scheduled_request_digest, transform_request_digest, validate_subject_segment,
         },
         workflow::WorkflowReadinessCheck,
     },
@@ -129,17 +132,25 @@ impl ControlPlane {
         });
 
         let dispatch_id = Uuid::now_v7();
-        let job = build_authorized_job(
-            &component_plan,
-            &request,
-            dispatch_id,
-            &release,
-            workflow_state,
-        )?;
-        let dispatch = dispatch(&component_plan, dispatch_id, job)?;
-
-        self.repository.enqueue_job(&dispatch).await?;
-        Ok(dispatch)
+        let selection = ScheduledJobSelection {
+            world_id: &request.world_id,
+            binding_id: &request.system_id,
+            scope_key: idempotency_scope(&request.execution.scope),
+            idempotency_key: &request.idempotency_key,
+            request_digest: scheduled_request_digest(&request)?,
+        };
+        self.repository
+            .enqueue_idempotent_job(selection, || {
+                let job = build_authorized_job(
+                    &component_plan,
+                    &request,
+                    dispatch_id,
+                    &release,
+                    workflow_state,
+                )?;
+                dispatch(&component_plan, dispatch_id, job)
+            })
+            .await
     }
 
     /// The service lane: authority is the native service the promoted
@@ -189,17 +200,26 @@ impl ControlPlane {
         let dispatch_id = Uuid::now_v7();
         match (transform_binding, request.transform_id.as_deref()) {
             (None, None) => {
-                let job = build_service_job(
-                    &service.plan,
-                    &request,
-                    dispatch_id,
-                    &service.native,
-                    None,
-                    workflow_state,
-                )?;
-                let dispatch = dispatch(&service.plan, dispatch_id, job)?;
-                self.repository.enqueue_job(&dispatch).await?;
-                Ok(dispatch)
+                let selection = ScheduledJobSelection {
+                    world_id: &request.world_id,
+                    binding_id: &request.system_id,
+                    scope_key: idempotency_scope(&request.execution.scope),
+                    idempotency_key: &request.idempotency_key,
+                    request_digest: scheduled_request_digest(&request)?,
+                };
+                self.repository
+                    .enqueue_idempotent_job(selection, || {
+                        let job = build_service_job(
+                            &service.plan,
+                            &request,
+                            dispatch_id,
+                            &service.native,
+                            None,
+                            workflow_state,
+                        )?;
+                        dispatch(&service.plan, dispatch_id, job)
+                    })
+                    .await
             }
             (None, Some(_)) => Err(ControlPlaneError::Invalid(format!(
                 "service `{}` does not run catalog transforms",

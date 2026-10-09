@@ -42,7 +42,10 @@ start_forward() {
   local name=$1 port=$2
   local unit="$namespace-$name-forward.service"
   if systemctl --user is-active --quiet "$unit"; then return; fi
-  systemd-run --user --unit="${unit%.service}" --collect -- \
+  systemctl --user reset-failed "$unit" 2>/dev/null || true
+  # kubectl port-forward exits when a stream drops; let systemd bring it back.
+  systemd-run --user --unit="${unit%.service}" --collect \
+    --property=Restart=always --property=RestartSec=1 -- \
     kubectl -n "$namespace" port-forward "service/$name" \
     "$port:$port" --address 127.0.0.1 >/dev/null
   for _ in {1..30}; do
@@ -151,6 +154,13 @@ runtime_secrets() {
   fi
   jq -n --arg key "$VWORKER_DESCRIPTOR_PUBLIC_KEY" '{development:$key}' \
     > "$state/descriptor-keys.json"
+  # The age identity that opens sealed native-service resources. Only the
+  # init container mounts it; Valled receives the public recipient.
+  if [[ ! -f "$state/service-identity.age" ]]; then
+    [[ -x "$valle_root/target/debug/valled" ]] || (cd "$valle_root" && cargo build --locked -p valled)
+    "$valle_root/target/debug/valled" service-key generate \
+      --identity-file "$state/service-identity.age" > "$state/service-recipient.txt"
+  fi
   kc create secret generic valle-minio \
     --from-file=access-key="$state/minio-access-key" \
     --from-file=secret-key="$state/minio-secret-key" \
@@ -158,6 +168,7 @@ runtime_secrets() {
   kc create secret generic valle-worker-runtime \
     --from-file=descriptor-keys-json="$state/descriptor-keys.json" \
     --from-file=service-auth-token="$state/service-auth-token" \
+    --from-file=service-identity="$state/service-identity.age" \
     --dry-run=client -o yaml | kc apply -f -
 }
 
@@ -299,6 +310,8 @@ usage() {
 Usage: scripts/k3s-dev.sh COMMAND
   up            Create the development backing services and host port-forwards
   component     Build/publish CSV WASM, install runtime secrets, register release
+  runtime-secrets  (Re)install MinIO and worker runtime Secrets, incl. service identity
+  forwards      (Re)start the self-restarting host port-forwards
   image         Build Vworker OCI image and save a k3s-importable archive
   import-image  Import that image into k3s containerd (may require sudo)
   run           Run Valled in the foreground (terminal 1)
@@ -311,6 +324,8 @@ HELP
 case ${1:-} in
   up) up ;;
   component) publish_component ;;
+  runtime-secrets) forwards; runtime_secrets ;;
+  forwards) forwards ;;
   image) build_image ;;
   import-image) import_image ;;
   run) run_valled ;;

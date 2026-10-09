@@ -54,6 +54,11 @@ async fn main() -> anyhow::Result<()> {
         Some(Command::Acceptance(args)) => valled::cli::accept::run(&args).await,
         Some(Command::Undeploy(args)) => valled::cli::undeploy::run(&args).await,
         Some(Command::Reconcile(args)) => valled::cli::reconcile::run(&args).await,
+        Some(Command::WorkflowPlan(args)) => valled::cli::workflow::run(&args).await,
+        Some(Command::DevIngress(command)) => valled::cli::ingress::run(&command).await,
+        Some(Command::ServiceKey(valled::cli::ServiceKeyCommand::Generate(args))) => {
+            valled::cli::service_key::generate(&args)
+        }
     }
 }
 

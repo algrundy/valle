@@ -4,6 +4,7 @@
 mod daemon_test;
 mod k3s_test;
 mod reconcile_test;
+mod schedule_idempotency_test;
 mod runtime_events_test;
 mod staged_activation_test;
 mod submission_test;

@@ -1,0 +1,90 @@
+// C.H. Robinson complaint, first live slice: PDF text layer -> prose mentions.
+//
+// Two resident Sact services, one explicit route. Vextract reads an immutable
+// PDF and commits `document-text-v1`; Vroster relays that one output object to
+// Vprose, which commits `prose-observations-v1`. The pattern set is pinned
+// here by digest as a binding input (Vroster forwards exactly one object per
+// route), so every job reads and verifies those exact bytes. Mentions are
+// observations, not facts or entity matches.
+//
+// No credential or endpoint appears here: `connection_id` names a sealed
+// resource Valled encrypts for the pod (VALLED_SERVICE_RESOURCES_FILE).
+// Native service descriptors (digest-pinned images and configuration schemas)
+// are supplied to Valled by scripts/ch-robinson-dev.sh.
+
+system vextract {
+    version: 0.2.0
+    uses: sact.vextract@0.2.0
+    lane: service
+    reads: [document.pdf]
+    writes: [document-text-v1]
+    with: {
+        document_text: {
+            vextract: {
+                space_id: "valle:public"
+                execution_scope: { visibility: public }
+                input_contract: document.pdf
+                output_contract: document-text-v1
+                reader: poppler-pdftotext-layout-v1
+                input: { connection_id: minio-primary, store_id: primary, bucket: valle-evidence, prefix: sources }
+                output: { connection_id: minio-primary, store_id: primary, bucket: valle-evidence, prefix: document-text }
+                limits: {
+                    maximum_input_bytes: 52428800
+                    maximum_pages: 500
+                    maximum_text_chars: 4000000
+                    maximum_output_bytes: 16777216
+                    timeout_seconds: 50
+                }
+            }
+        }
+    }
+}
+
+system vprose {
+    version: 0.2.0
+    uses: sact.vprose@0.2.0
+    lane: service
+    reads: [document-text-v1]
+    writes: [prose-observations-v1]
+    with: {
+        model: { package: en_core_web_sm, version: "3.8.0" }
+        bindings: {
+            vprose: {
+                space_id: "valle:public"
+                execution_scope: { visibility: public }
+                input_contract: document-text-v1
+                pattern_contract: prose-patterns-v1
+                output_contract: prose-observations-v1
+                input: { connection_id: minio-primary, store_id: primary, bucket: valle-evidence, prefix: document-text }
+                pattern_input: { connection_id: minio-primary, store_id: primary, bucket: valle-evidence, prefix: prose-patterns }
+                output: { connection_id: minio-primary, store_id: primary, bucket: valle-evidence, prefix: prose-observations }
+                pinned_patterns: {
+                    contract: prose-patterns-v1
+                    object: {
+                        store_id: primary
+                        bucket: valle-evidence
+                        object_key: "prose-patterns/blake3/600c8d2730bd3de4b56dc18dd2ddae79f311897aff3831f1c33a17c4f0ab8174.json"
+                        digest: { algorithm: blake3, hex: "600c8d2730bd3de4b56dc18dd2ddae79f311897aff3831f1c33a17c4f0ab8174" }
+                        size_bytes: 750
+                        media_type: application/json
+                    }
+                }
+                limits: {
+                    maximum_input_bytes: 8388608
+                    maximum_pattern_bytes: 131072
+                    maximum_output_bytes: 33554432
+                }
+                stages: [structure, spacy_ner, candidate_pairs]
+            }
+        }
+    }
+}
+
+world ch-robinson-complaint {
+    version: 0.2.0
+    scope: public
+    systems: [vextract@0.2.0, vprose@0.2.0]
+    routes: [
+        {id: text-to-prose, from: vextract, to: vprose, contract: document-text-v1, delivery: direct}
+    ]
+}

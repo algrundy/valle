@@ -61,6 +61,10 @@ ON CONFLICT (submitted_by, idempotency_key) DO NOTHING
 RETURNING id, status, source_digest
 "#;
 
+pub const INSERT_SCHEDULED_JOB: &str = "INSERT INTO scheduled_job_idempotency \
+     (job_id, world_id, binding_id, scope_key, idempotency_key, request_digest) \
+     VALUES ($1, $2, $3, $4, $5, $6)";
+
 pub const INSERT_DISPATCH: &str =
     "INSERT INTO dispatch_outbox (id,job_id,subject,payload) VALUES ($1,$2,$3,$4)";
 

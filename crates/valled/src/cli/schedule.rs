@@ -116,6 +116,10 @@ pub struct ScheduleReport {
     pub world_id: String,
     pub binding_id: String,
     pub job_id: String,
+    /// The execution this dispatch belongs to. A replayed idempotency key
+    /// returns the original dispatch, so these may differ from the work file.
+    pub execution_id: String,
+    pub trace_id: String,
     pub inputs: usize,
     /// The exact revision a transform job was pinned to.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -159,6 +163,8 @@ pub async fn run(args: &ScheduleArgs) -> anyhow::Result<()> {
             world_id,
             binding_id: dispatch.envelope.job.binding_id.clone(),
             job_id: dispatch.envelope.job.id.clone(),
+            execution_id: dispatch.envelope.job.execution.execution_id.clone(),
+            trace_id: dispatch.envelope.job.execution.trace_id.clone(),
             inputs: dispatch.envelope.job.inputs.len(),
             transform: dispatch
                 .envelope

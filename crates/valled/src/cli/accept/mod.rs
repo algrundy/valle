@@ -16,8 +16,11 @@ use super::{AcceptanceArgs, schedule};
 use crate::deploy::runtime::{COMMANDS_STREAM, DEAD_LETTER_STREAM};
 
 pub async fn run(args: &AcceptanceArgs) -> anyhow::Result<()> {
-    let work = schedule::load_work(&args.work_file)?;
+    let mut work = schedule::load_work(&args.work_file)?;
     let world_id = work.world_id.clone();
+    // Scheduling is idempotent by key, and an acceptance run must observe a
+    // fresh result, so each run schedules under its own derived key.
+    work.idempotency_key = format!("{}-acceptance-{}", work.idempotency_key, uuid::Uuid::now_v7());
     let request = work.into_request()?;
 
     let jetstream = async_nats::jetstream::new(async_nats::connect(&args.nats_url).await?);

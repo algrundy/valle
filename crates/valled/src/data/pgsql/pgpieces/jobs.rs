@@ -8,8 +8,13 @@ use crate::{
         pgpieces::transforms::active_transform,
         postgres::PostgresRepository,
         queries::{
-            insert::{INSERT_DISPATCH, INSERT_JOB, INSERT_TRANSFORM_JOB_SELECTION},
-            select::{LOCK_TRANSFORM_JOB_IDEMPOTENCY, SELECT_TRANSFORM_JOB_SELECTION},
+            insert::{
+                INSERT_DISPATCH, INSERT_JOB, INSERT_SCHEDULED_JOB, INSERT_TRANSFORM_JOB_SELECTION,
+            },
+            select::{
+                LOCK_TRANSFORM_JOB_IDEMPOTENCY, SELECT_SCHEDULED_JOB,
+                SELECT_TRANSFORM_JOB_SELECTION,
+            },
         },
     },
     proto::{
@@ -32,7 +37,81 @@ pub struct TransformJobSelection<'a> {
     pub request_digest: String,
 }
 
+/// The idempotency scope of an ordinary (non-transform) scheduled job.
+#[derive(Debug, Clone)]
+pub struct ScheduledJobSelection<'a> {
+    pub world_id: &'a str,
+    pub binding_id: &'a str,
+    pub scope_key: String,
+    pub idempotency_key: &'a str,
+    /// Digest of the request fields a replay must repeat exactly.
+    pub request_digest: String,
+}
+
 impl PostgresRepository {
+    /// Enqueues `build()`'s dispatch once per idempotency key. A repeated key
+    /// with the same request returns the original dispatch (same job id, no
+    /// new outbox row); with a different request it is a conflict.
+    pub async fn enqueue_idempotent_job<F>(
+        &self,
+        selection: ScheduledJobSelection<'_>,
+        build: F,
+    ) -> Result<DispatchJob, ControlPlaneError>
+    where
+        F: FnOnce() -> Result<DispatchJob, ControlPlaneError>,
+    {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query(LOCK_TRANSFORM_JOB_IDEMPOTENCY)
+            .bind(format!(
+                "scheduled-job\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+                selection.world_id,
+                selection.binding_id,
+                selection.scope_key,
+                selection.idempotency_key
+            ))
+            .execute(&mut *transaction)
+            .await?;
+        if let Some(row) = sqlx::query(SELECT_SCHEDULED_JOB)
+            .bind(selection.world_id)
+            .bind(selection.binding_id)
+            .bind(&selection.scope_key)
+            .bind(selection.idempotency_key)
+            .fetch_optional(&mut *transaction)
+            .await?
+        {
+            let request_digest: String = row.try_get("request_digest")?;
+            if request_digest != selection.request_digest {
+                return Err(ControlPlaneError::JobIdempotencyConflict {
+                    binding_id: selection.binding_id.to_owned(),
+                    key: selection.idempotency_key.to_owned(),
+                });
+            }
+            let dispatch = DispatchJob {
+                dispatch_id: row.try_get::<Uuid, _>("dispatch_id")?,
+                subject: row.try_get("subject")?,
+                envelope: row
+                    .try_get::<sqlx::types::Json<WorkEnvelope>, _>("payload")?
+                    .0,
+                created_at: row.try_get::<DateTime<Utc>, _>("created_at")?,
+            };
+            transaction.commit().await?;
+            return Ok(dispatch);
+        }
+        let dispatch = build()?;
+        insert_dispatch(&mut transaction, &dispatch).await?;
+        sqlx::query(INSERT_SCHEDULED_JOB)
+            .bind(dispatch.dispatch_id)
+            .bind(selection.world_id)
+            .bind(selection.binding_id)
+            .bind(&selection.scope_key)
+            .bind(selection.idempotency_key)
+            .bind(&selection.request_digest)
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(dispatch)
+    }
+
     pub async fn enqueue_job(&self, job: &DispatchJob) -> Result<(), ControlPlaneError> {
         let mut transaction = self.pool.begin().await?;
         insert_dispatch(&mut transaction, job).await?;
