@@ -25,6 +25,37 @@ FROM virlang_submissions
 WHERE submitted_by = $1 AND idempotency_key = $2
 "#;
 
+pub const SELECT_COMPOSITION_SOURCE_BY_SUBMISSION: &str = r#"
+SELECT space_id, composition_id, revision, content_digest,
+       composition_digest, world_id, catalog_digest
+FROM composition_submissions
+WHERE submission_id = $1
+"#;
+
+pub const SELECT_LATEST_COMPOSITION_SOURCE: &str = r#"
+SELECT space_id, composition_id, revision, content_digest,
+       composition_digest, world_id, catalog_digest
+FROM composition_submissions
+WHERE space_id = $1 AND composition_id = $2
+ORDER BY created_at DESC, revision DESC
+LIMIT 1
+"#;
+
+/// Deployments name a manifest, not a submission. The submission that
+/// produced a deployment is the latest one for that manifest created no
+/// later than the deployment itself.
+pub const SELECT_COMPOSITION_SOURCE_BY_DEPLOYMENT: &str = r#"
+SELECT cs.space_id, cs.composition_id, cs.revision, cs.content_digest,
+       cs.composition_digest, cs.world_id, cs.catalog_digest
+FROM system_deployments d
+JOIN virlang_submissions s
+  ON s.manifest_digest = d.manifest_digest AND s.created_at <= d.created_at
+JOIN composition_submissions cs ON cs.submission_id = s.id
+WHERE d.id = $1
+ORDER BY s.created_at DESC
+LIMIT 1
+"#;
+
 pub const SELECT_SUBMISSION_STATUS: &str = r#"
 SELECT id, status, profile, author_plane, tenant_id, submitted_by,
        source_digest, manifest_digest, diagnostics,

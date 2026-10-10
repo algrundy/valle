@@ -61,6 +61,13 @@ ON CONFLICT (submitted_by, idempotency_key) DO NOTHING
 RETURNING id, status, source_digest
 "#;
 
+pub const INSERT_COMPOSITION_SUBMISSION: &str = r#"
+INSERT INTO composition_submissions
+    (submission_id, space_id, composition_id, revision, content_digest,
+     composition_digest, world_id, catalog_digest)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+"#;
+
 pub const INSERT_SCHEDULED_JOB: &str = "INSERT INTO scheduled_job_idempotency \
      (job_id, world_id, binding_id, scope_key, idempotency_key, request_digest) \
      VALUES ($1, $2, $3, $4, $5, $6)";

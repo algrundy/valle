@@ -24,10 +24,21 @@ Still open from this slice:
 
 - Failure visibility: Valle's `jobs.status` stays `queued` after a dead-letter, and `run` detects failure only by timeout (it saves logs and names the stage). Surface Vworker dead letters per execution.
 - Vroster runs on the host and must be pointed at a re-exported plan after every redeploy; Vux imports from a run export rather than reading Valle directly.
-- Ingress is still the operator script, not VAPI/Vwriter.
+- Vux can now send its stored PDF to VAPI and save a verified `document.pdf` reference. Scheduling and run-result retrieval still use the operator script; Vwriter is not in this path.
 - Ten DB-backed Valled tests fail independently of this work: the `runtime_events_test` fixture has a 62-character digest, and `reconcile_test::undeploy_phased_lifecycle_and_failure_retry` also fails on untouched `HEAD`.
 
 There are still no candidate claims or accepted facts. A mention is not a claim and not an entity match.
+
+### Next session: make this a normal Vux workflow
+
+Use the deployed complaint world as the first target. A native-service catalog and builder-driven deployment can follow; neither is needed to make **Process document** work.
+
+- [ ] Commit the tested Sact and Vux changes from this slice so the working deployment and desktop viewer have a recoverable baseline.
+- [x] Replace development ingress for this PDF path: Vux's **Send PDF to Valle** action calls VAPI, which verifies the original SHA-256, stores the bytes create-only, reads them back, and returns a typed immutable `document.pdf` reference. The original remains local. This first endpoint is limited to 16 MiB and loopback VAPI; the old multipart-shaped calls fail explicitly instead of reporting a fake success. Verified against the deployed complaint input and after restarting Vux.
+- [ ] Add **Process document** to the Vux document pane. Schedule `vextract` on the active complaint world using the returned reference and a stable idempotency key. A second click must return the same execution, not create another job. Keep `scripts/ch-robinson-dev.sh` as a diagnostic/recovery path.
+- [ ] Give Vux one run-status read path keyed by execution ID: admitted, extracting, prose, completed, or failed, with deployment/trace IDs and a safe error code. Reconcile Vworker dead letters so an `ocr_required` failure appears promptly instead of leaving `jobs.status` at `queued` until the script times out.
+- [ ] On completion, resolve Vroster's catalog references, verify the output bytes against their recorded digests, and show the observations in the existing pane automatically. Persist the run and verified result locally so they remain visible after restarting Vux; remove the need to import `run.json` for the normal path.
+- [ ] Test the whole loop from a newly imported PDF in Vux: one click reaches page-linked mentions; restart preserves them; a second click makes no duplicate work; a scanned-page fixture shows a useful `ocr_required` failure and retry path. Only then continue with the ¶258 candidate and historical FMCSA record below.
 
 ### Next visible result, in order
 

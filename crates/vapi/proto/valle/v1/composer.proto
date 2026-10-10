@@ -42,17 +42,20 @@ service ComposerService {
   rpc GetCatalog(GetCatalogRequest) returns (Catalog);
 
   // Open a saved draft: its composition, its canvas layout, its revision.
+  // The latest revision unless the request names an earlier one.
   rpc LoadComposition(LoadCompositionRequest) returns (CompositionDocument);
 
-  // Persist a draft. Refused when `base_revision` is behind the stored one.
+  // Persist a draft as a new immutable revision. Refused when
+  // `base_revision` is behind the stored one.
   rpc SaveComposition(SaveCompositionRequest) returns (SaveCompositionResponse);
 
   // Dry run. Resolves the composition exactly as a commit would and reports
   // what it would create — but writes nothing.
   rpc PlanComposition(PlanCompositionRequest) returns (CompositionPlan);
 
-  // Make it real. Returns the same plan the dry run would have produced,
-  // plus a durable submission identity. Acceptance is not runtime readiness.
+  // Make it real. Deploys a SAVED revision, loaded server-side; returns the
+  // plan of that snapshot plus a durable submission identity. Acceptance is
+  // not runtime readiness.
   rpc CommitComposition(CommitCompositionRequest) returns (CommitReceipt);
   rpc GetCompositionSubmission(GetCompositionSubmissionRequest) returns (CompositionSubmission);
   // Current running systems in a space, including their runtime observations.
@@ -154,10 +157,33 @@ message CompositionDocument {
   Composition composition = 1;
   CanvasLayout layout = 2;
   // Monotonic, server-assigned. Pass it back as `base_revision` to save.
+  // Every revision is immutable once written.
   uint64 revision = 3;
   google.protobuf.Timestamp updated_at = 4;
-  // Present once this composition has been deployed at least once.
+  // Present once a revision of this composition has been submitted for
+  // deployment: the resolved digest of the most recent such submission.
   string deployed_composition_digest = 5;
+  // Digest of `composition` at this revision. Layout is excluded, so a
+  // revision that only moved nodes has the same content digest.
+  string content_digest = 6;
+  // The revision behind `deployed_composition_digest`; zero if none.
+  uint64 deployed_revision = 7;
+  // The newest revision of this composition. Equal to `revision` unless an
+  // earlier revision was requested.
+  uint64 latest_revision = 8;
+}
+
+// Which saved drawing a submission or deployment came from.
+message CompositionSource {
+  string space_id = 1;
+  string composition_id = 2;
+  uint64 revision = 3;
+  // The authored drawing at that revision (layout excluded).
+  string content_digest = 4;
+  // What that revision resolved to and was submitted.
+  string composition_digest = 5;
+  string world_id = 6;
+  string catalog_digest = 7;
 }
 
 // ---------------------------------------------------------------------------
@@ -251,6 +277,8 @@ enum SettingKind {
 message LoadCompositionRequest {
   string space_id = 1;
   string composition_id = 2;
+  // Zero loads the latest revision.
+  uint64 revision = 3;
 }
 
 message SaveCompositionRequest {
@@ -269,6 +297,8 @@ message SaveCompositionResponse {
   // second round trip.
   bool conflict = 3;
   CompositionDocument current = 4;
+  // Digest of the saved composition (layout excluded).
+  string content_digest = 5;
 }
 
 // ---------------------------------------------------------------------------
@@ -368,6 +398,9 @@ enum CommitIntent {
 }
 
 message CommitCompositionRequest {
+  // Optional and never deployed. When present it must equal the saved
+  // revision's composition, so a client cannot deploy something other than
+  // what it shows; the server deploys its own stored snapshot either way.
   Composition composition = 1;
   CommitIntent intent = 2;
   // Idempotency: the same key with the same composition returns the first
@@ -376,6 +409,11 @@ message CommitCompositionRequest {
   // Refuse if the resolved composition does not hash to this. Lets the
   // client commit exactly what it previewed, or fail — never something else.
   string expected_composition_digest = 4;
+  // The saved revision to deploy. Required: an unsaved drawing cannot be
+  // deployed, and later edits never change what this revision deploys.
+  string space_id = 5;
+  string composition_id = 6;
+  uint64 revision = 7;
 }
 
 message CommitReceipt {
@@ -392,6 +430,10 @@ message CommitReceipt {
   bool replayed = 6;
   string submission_id = 7;
   string submission_status = 8;
+  // The saved revision the submission came from. On a replay this is the
+  // original submission's revision, which may be older than the one asked
+  // for when only layout changed in between.
+  CompositionSource source = 9;
 }
 
 message GetCompositionSubmissionRequest {
@@ -405,6 +447,7 @@ message CompositionSubmission {
   string source_digest = 3;
   string diagnostic = 4;
   repeated CompositionDeployment deployments = 5;
+  CompositionSource source = 6;
 }
 
 message CompositionDeployment {
@@ -418,6 +461,8 @@ message CompositionDeployment {
   string rollback_of = 6;
   string activation_state = 7;
   string source_digest = 8;
+  // Set when this deployment came from a saved composer revision.
+  CompositionSource source = 9;
 }
 
 message ListDeployedSystemsRequest { string space_id = 1; }

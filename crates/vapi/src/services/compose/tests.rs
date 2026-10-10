@@ -7,16 +7,18 @@ use super::{
     ComposerApi,
     lower::{lower, lower_with_components},
     manifest::{resolve, resolve_with_components},
+    store::{CompositionStore, MemoryCompositionStore},
+    submission_tests::saved_request,
 };
 use crate::{
     AppState,
     proto::{
-        CommitCompositionRequest, CommitIntent, Composition, Link, PlanCompositionRequest, Symbol,
-        SymbolKind, composer_service_server::ComposerService,
+        Composition, Link, PlanCompositionRequest, Symbol, SymbolKind,
+        composer_service_server::ComposerService,
     },
 };
 
-fn text(text: &str) -> Value {
+pub(super) fn text(text: &str) -> Value {
     Value {
         kind: Some(Kind::StringValue(text.into())),
     }
@@ -30,7 +32,7 @@ fn text_list(items: &[&str]) -> Value {
     }
 }
 
-fn settings(fields: &[(&str, Value)]) -> Struct {
+pub(super) fn settings(fields: &[(&str, Value)]) -> Struct {
     Struct {
         fields: fields
             .iter()
@@ -272,7 +274,11 @@ fn resident_catalog_items_lower_to_the_service_lane() {
 #[tokio::test]
 async fn public_api_plans_commits_and_replays_a_composition() {
     let inbox = std::sync::Arc::new(super::submission_tests::TestInbox::default());
-    let api = ComposerApi::new(AppState::default()).with_inbox(inbox.clone());
+    let store: std::sync::Arc<dyn CompositionStore> =
+        std::sync::Arc::new(MemoryCompositionStore::default());
+    let api = ComposerApi::new(AppState::default())
+        .with_store(store.clone())
+        .with_inbox(inbox.clone());
     let composition = complete_composition();
 
     // Vux first asks Composer what the drawing would become.
@@ -286,13 +292,10 @@ async fn public_api_plans_commits_and_replays_a_composition() {
 
     assert!(plan.deployable, "{:#?}", plan.diagnostics);
 
-    // Vux commits exactly the digest that it just previewed.
-    let request = CommitCompositionRequest {
-        composition: Some(composition.clone()),
-        intent: CommitIntent::Deploy as i32,
-        request_key: "test-deploy-1".into(),
-        expected_composition_digest: plan.composition_digest.clone(),
-    };
+    // Vux saves, then commits that revision with the digest it previewed.
+    let mut request = saved_request(&api, composition.clone()).await;
+    request.request_key = "test-deploy-1".into();
+    assert_eq!(request.expected_composition_digest, plan.composition_digest);
 
     let receipt = api
         .commit_composition(Request::new(request.clone()))
@@ -316,10 +319,17 @@ async fn public_api_plans_commits_and_replays_a_composition() {
 
     let committed_plan = receipt.plan.as_ref().expect("receipt contains plan");
     assert_eq!(committed_plan.composition_digest, plan.composition_digest);
+    let source = receipt.source.as_ref().expect("receipt names its revision");
+    assert_eq!(
+        (source.composition_id.as_str(), source.revision),
+        ("ten-k", 1)
+    );
+    assert_eq!(source.composition_digest, plan.composition_digest);
 
     // A repeated button press with the same key returns the first result.
     // A new API instance has no local receipt cache: durable inbox replay.
     let replay = ComposerApi::new(AppState::default())
+        .with_store(store)
         .with_inbox(inbox)
         .commit_composition(Request::new(request))
         .await
@@ -336,14 +346,12 @@ async fn public_api_plans_commits_and_replays_a_composition() {
 #[tokio::test]
 async fn public_api_rejects_a_digest_that_was_not_previewed() {
     let api = ComposerApi::new(AppState::default());
+    let mut request = saved_request(&api, complete_composition()).await;
+    request.request_key = "wrong-digest".into();
+    request.expected_composition_digest = "not-the-previewed-digest".into();
 
     let receipt = api
-        .commit_composition(Request::new(CommitCompositionRequest {
-            composition: Some(complete_composition()),
-            intent: CommitIntent::Deploy as i32,
-            request_key: "wrong-digest".into(),
-            expected_composition_digest: "not-the-previewed-digest".into(),
-        }))
+        .commit_composition(Request::new(request))
         .await
         .expect("commit request returns a receipt")
         .into_inner();
@@ -356,4 +364,57 @@ async fn public_api_rejects_a_digest_that_was_not_previewed() {
         "{:#?}",
         plan.diagnostics
     );
+}
+
+#[test]
+fn a_symbol_nothing_feeds_takes_its_inputs_from_scheduled_work() {
+    let composition = Composition {
+        composition_version: 1,
+        space_id: "sec-research".into(),
+        composition_id: "lone-extractor".into(),
+        title: "Extract uploaded filings".into(),
+        symbols: vec![symbol(
+            "sym_b",
+            "Extract 10-K",
+            "catalog/filing-extractor",
+            SymbolKind::Extractor,
+        )],
+        links: vec![],
+        settings: None,
+    };
+    let plan = resolve(&composition);
+    assert!(plan.deployable, "{:#?}", plan.diagnostics);
+    assert_eq!(diagnostic_codes(&plan), ["scheduled_input"]);
+    assert_eq!(
+        plan.diagnostics[0].severity,
+        crate::proto::Severity::Info as i32
+    );
+    let source = lower(&composition).unwrap().source;
+    assert!(source.contains("reads: [filing.documents]"), "{source}");
+}
+
+#[test]
+fn a_partly_fed_symbol_still_needs_every_required_input_connected() {
+    let mut composition = complete_composition();
+    composition.symbols.push(symbol(
+        "sym_c",
+        "Review",
+        "catalog/filing-review",
+        SymbolKind::Extractor,
+    ));
+    composition.links.push(Link {
+        id: "link_2".into(),
+        from_symbol_id: "sym_b".into(),
+        to_symbol_id: "sym_c".into(),
+        from_port: "records".into(),
+        to_port: "records".into(),
+    });
+    let plan = resolve(&composition);
+    assert!(!plan.deployable);
+    assert!(
+        diagnostic_codes(&plan).contains(&"unfed_input"),
+        "{:#?}",
+        plan.diagnostics
+    );
+    assert!(!diagnostic_codes(&plan).contains(&"scheduled_input"));
 }

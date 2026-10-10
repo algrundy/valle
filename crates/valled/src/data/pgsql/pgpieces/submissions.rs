@@ -7,18 +7,20 @@ use crate::{
     data::pgsql::{
         postgres::PostgresRepository,
         queries::{
-            insert::INSERT_SUBMISSION,
+            insert::{INSERT_COMPOSITION_SUBMISSION, INSERT_SUBMISSION},
             select::{
-                SELECT_SUBMISSION_BY_IDEMPOTENCY_KEY, SELECT_SUBMISSION_DEPLOYMENTS,
-                SELECT_SUBMISSION_RUNNERS, SELECT_SUBMISSION_STATUS,
+                SELECT_COMPOSITION_SOURCE_BY_DEPLOYMENT, SELECT_COMPOSITION_SOURCE_BY_SUBMISSION,
+                SELECT_LATEST_COMPOSITION_SOURCE, SELECT_SUBMISSION_BY_IDEMPOTENCY_KEY,
+                SELECT_SUBMISSION_DEPLOYMENTS, SELECT_SUBMISSION_RUNNERS, SELECT_SUBMISSION_STATUS,
             },
             update::{CLAIM_SUBMISSIONS, COMPLETE_SUBMISSION, REJECT_SUBMISSION},
         },
     },
     proto::{
         domain::{
-            NewSubmission, RunningDeploymentStatus, SubmissionDeploymentStatus, SubmissionOutcome,
-            SubmissionReceipt, SubmissionRunnerStatus, SubmissionStatus, ValangSubmission,
+            CompositionSource, NewSubmission, RunningDeploymentStatus, SubmissionDeploymentStatus,
+            SubmissionOutcome, SubmissionReceipt, SubmissionRunnerStatus, SubmissionStatus,
+            ValangSubmission,
         },
         error::ControlPlaneError,
     },
@@ -91,15 +93,43 @@ struct RunningDeploymentRow {
     source_digest: String,
 }
 
+#[derive(sqlx::FromRow)]
+struct CompositionSourceRow {
+    space_id: String,
+    composition_id: String,
+    revision: i64,
+    content_digest: String,
+    composition_digest: String,
+    world_id: String,
+    catalog_digest: String,
+}
+
+impl From<CompositionSourceRow> for CompositionSource {
+    fn from(row: CompositionSourceRow) -> Self {
+        Self {
+            space_id: row.space_id,
+            composition_id: row.composition_id,
+            revision: row.revision,
+            content_digest: row.content_digest,
+            composition_digest: row.composition_digest,
+            world_id: row.world_id,
+            catalog_digest: row.catalog_digest,
+        }
+    }
+}
+
 impl PostgresRepository {
     /// Atomically guard one composition's world against a second deployment.
     /// The advisory lock serializes callers even when they use different
-    /// request keys or reach different Vapi instances.
+    /// request keys or reach different Vapi instances. A newly created
+    /// submission records the saved revision it came from in the same
+    /// transaction; a replay keeps the original's record.
     pub async fn submit_composition(
         &self,
         new: &NewSubmission,
         world_id: &str,
         key_prefix: &str,
+        source: &CompositionSource,
     ) -> Result<SubmissionReceipt, ControlPlaneError> {
         let mut transaction = self.pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -178,6 +208,17 @@ impl PostgresRepository {
             .bind(&new.idempotency_key)
             .fetch_one(&mut *transaction)
             .await?;
+        sqlx::query(INSERT_COMPOSITION_SUBMISSION)
+            .bind(row.id)
+            .bind(&source.space_id)
+            .bind(&source.composition_id)
+            .bind(source.revision)
+            .bind(&source.content_digest)
+            .bind(&source.composition_digest)
+            .bind(&source.world_id)
+            .bind(&source.catalog_digest)
+            .execute(&mut *transaction)
+            .await?;
         transaction.commit().await?;
         Ok(SubmissionReceipt {
             submission_id: row.id,
@@ -185,6 +226,36 @@ impl PostgresRepository {
             source_digest: row.source_digest,
             outcome: SubmissionOutcome::Created,
         })
+    }
+
+    /// The saved revision a composer submission was made from, if any.
+    pub async fn composition_source(
+        &self,
+        submission_id: Uuid,
+    ) -> Result<Option<CompositionSource>, ControlPlaneError> {
+        Ok(
+            sqlx::query_as::<_, CompositionSourceRow>(SELECT_COMPOSITION_SOURCE_BY_SUBMISSION)
+                .bind(submission_id)
+                .fetch_optional(&self.pool)
+                .await?
+                .map(Into::into),
+        )
+    }
+
+    /// The most recent revision of a composition that was submitted.
+    pub async fn latest_composition_source(
+        &self,
+        space_id: &str,
+        composition_id: &str,
+    ) -> Result<Option<CompositionSource>, ControlPlaneError> {
+        Ok(
+            sqlx::query_as::<_, CompositionSourceRow>(SELECT_LATEST_COMPOSITION_SOURCE)
+                .bind(space_id)
+                .bind(composition_id)
+                .fetch_optional(&self.pool)
+                .await?
+                .map(Into::into),
+        )
     }
 
     pub async fn running_deployments(
@@ -216,6 +287,12 @@ impl PostgresRepository {
                 last_error: runner.last_error,
             })
             .collect();
+            let composition =
+                sqlx::query_as::<_, CompositionSourceRow>(SELECT_COMPOSITION_SOURCE_BY_DEPLOYMENT)
+                    .bind(row.id)
+                    .fetch_optional(&self.pool)
+                    .await?
+                    .map(Into::into);
             deployments.push(RunningDeploymentStatus {
                 deployment: SubmissionDeploymentStatus {
                     deployment_id: row.id,
@@ -228,6 +305,7 @@ impl PostgresRepository {
                 },
                 activation_state: row.activation_state,
                 source_digest: row.source_digest,
+                composition,
             });
         }
         Ok(deployments)

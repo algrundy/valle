@@ -1,77 +1,293 @@
-use std::time::{Duration, SystemTime};
+//! Verified ingress for a bounded original PDF. The returned object reference
+//! is the same `document.pdf` input consumed by the deployed Vextract world.
+use std::{env, sync::Arc};
 
-use prost_types::Timestamp;
+use object_store::{
+    ObjectStore, ObjectStoreExt as _, PutMode, PutOptions, PutPayload, aws::AmazonS3Builder,
+    path::Path,
+};
+use sha2::{Digest as _, Sha256};
 use tonic::{Request, Response, Status};
-use uuid::Uuid;
+use valle_core::objects::{ContentDigest, ObjectRef};
 
-use crate::{
-    AppState,
-    proto::{
-        BeginUploadRequest, BeginUploadResponse, CompleteUploadRequest, CompleteUploadResponse,
-        upload_service_server::UploadService,
-    },
-    state::PendingUpload,
+use crate::proto::{
+    BeginUploadRequest, BeginUploadResponse, CompleteUploadRequest, CompleteUploadResponse,
+    ImmutableObjectReference, TypedObjectReference, UploadDocumentRequest, UploadDocumentResponse,
+    upload_service_server::UploadService,
 };
 
-const PART_SIZE: u64 = 8 * 1024 * 1024;
-const MAX_UPLOAD_SIZE: u64 = 2 * 1024 * 1024 * 1024;
+pub const MAX_PDF_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
-pub struct UploadApi(pub AppState);
+pub struct UploadApi {
+    store: Option<Arc<dyn ObjectStore>>,
+    bucket: String,
+    store_id: String,
+}
+
+impl UploadApi {
+    pub fn enabled(&self) -> bool {
+        self.store.is_some()
+    }
+
+    pub fn from_env() -> anyhow::Result<Self> {
+        let bucket = env::var("VAPI_UPLOAD_BUCKET").unwrap_or_else(|_| "valle-evidence".into());
+        let store_id = env::var("VAPI_UPLOAD_STORE_ID").unwrap_or_else(|_| "primary".into());
+        let Ok(endpoint) = env::var("MINIO_ENDPOINT") else {
+            tracing::warn!("MINIO_ENDPOINT is unset; VAPI PDF ingress is disabled");
+            return Ok(Self {
+                store: None,
+                bucket,
+                store_id,
+            });
+        };
+        let region = env::var("MINIO_REGION").unwrap_or_else(|_| "us-east-1".into());
+        let access = env::var("MINIO_ACCESS_KEY")?;
+        let secret = env::var("MINIO_SECRET_KEY")?;
+        let allow_http =
+            env::var("MINIO_ALLOW_HTTP").is_ok_and(|value| value.eq_ignore_ascii_case("true"));
+        let store = AmazonS3Builder::new()
+            .with_endpoint(endpoint)
+            .with_bucket_name(&bucket)
+            .with_region(region)
+            .with_access_key_id(access)
+            .with_secret_access_key(secret)
+            .with_allow_http(allow_http)
+            .with_virtual_hosted_style_request(false)
+            .build()?;
+        Ok(Self {
+            store: Some(Arc::new(store)),
+            bucket,
+            store_id,
+        })
+    }
+
+    #[cfg(test)]
+    fn with_store(store: Arc<dyn ObjectStore>) -> Self {
+        Self {
+            store: Some(store),
+            bucket: "valle-evidence".into(),
+            store_id: "primary".into(),
+        }
+    }
+}
 
 #[tonic::async_trait]
 impl UploadService for UploadApi {
     async fn begin_upload(
         &self,
-        request: Request<BeginUploadRequest>,
+        _request: Request<BeginUploadRequest>,
     ) -> Result<Response<BeginUploadResponse>, Status> {
-        let request = request.into_inner();
-        if request.filename.trim().is_empty() {
-            return Err(Status::invalid_argument("filename is required"));
-        }
-        if request.byte_length == 0 || request.byte_length > MAX_UPLOAD_SIZE {
-            return Err(Status::invalid_argument(
-                "upload size is outside the allowed range",
-            ));
-        }
-        let upload_id = Uuid::new_v4().to_string();
-        self.0.uploads.write().await.insert(
-            upload_id.clone(),
-            PendingUpload {
-                filename: request.filename,
-                byte_length: request.byte_length,
-            },
-        );
-        Ok(Response::new(BeginUploadResponse {
-            upload_id,
-            part_size: PART_SIZE,
-            expires_at: Some(Timestamp::from(
-                SystemTime::now() + Duration::from_secs(900),
-            )),
-        }))
+        Err(Status::unimplemented(
+            "Use UploadDocument; multipart upload is not available",
+        ))
     }
 
     async fn complete_upload(
         &self,
-        request: Request<CompleteUploadRequest>,
+        _request: Request<CompleteUploadRequest>,
     ) -> Result<Response<CompleteUploadResponse>, Status> {
-        let request = request.into_inner();
-        if request.parts.is_empty() {
-            return Err(Status::failed_precondition(
-                "at least one completed part is required",
+        Err(Status::unimplemented(
+            "Use UploadDocument; multipart upload is not available",
+        ))
+    }
+
+    async fn upload_document(
+        &self,
+        request: Request<UploadDocumentRequest>,
+    ) -> Result<Response<UploadDocumentResponse>, Status> {
+        let store = self.store.as_ref().ok_or_else(|| {
+            Status::failed_precondition("Valle object storage is not configured for uploads")
+        })?;
+        let input = request.into_inner();
+        if input.filename.trim().is_empty()
+            || input.filename.len() > 240
+            || input.declared_content_type != "application/pdf"
+            || input.content.is_empty()
+            || input.content.len() > MAX_PDF_BYTES
+            || input.byte_length != input.content.len() as u64
+            || !input.content.starts_with(b"%PDF-")
+        {
+            return Err(Status::invalid_argument(
+                "Upload a nonempty PDF up to 16 MiB with its exact byte length",
             ));
         }
-        let pending = self
-            .0
-            .uploads
-            .write()
+        let expected = input.client_sha256.to_ascii_lowercase();
+        if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Status::invalid_argument(
+                "client_sha256 must be 64 hexadecimal characters",
+            ));
+        }
+        let sha256 = format!("{:x}", Sha256::digest(&input.content));
+        if sha256 != expected {
+            return Err(Status::invalid_argument(
+                "PDF bytes do not match client_sha256",
+            ));
+        }
+        let blake3 = blake3::hash(&input.content).to_hex().to_string();
+        let key = format!("sources/blake3/{blake3}.pdf");
+        let object = ObjectRef::immutable(
+            &self.store_id,
+            &self.bucket,
+            &key,
+            ContentDigest::blake3(&blake3).map_err(|_| Status::internal("Invalid digest"))?,
+            input.byte_length,
+            "application/pdf",
+        )
+        .map_err(|_| Status::internal("Invalid object store configuration"))?;
+        let path = Path::parse(&key).map_err(|_| Status::internal("Invalid object key"))?;
+        let uploaded = match store
+            .put_opts(
+                &path,
+                PutPayload::from(input.content.clone()),
+                PutOptions {
+                    mode: PutMode::Create,
+                    ..Default::default()
+                },
+            )
             .await
-            .remove(&request.upload_id)
-            .ok_or_else(|| Status::not_found("upload session not found or expired"))?;
-        tracing::info!(filename = %pending.filename, byte_length = pending.byte_length, "accepted development upload session");
-        Ok(Response::new(CompleteUploadResponse {
-            document_id: format!("document:{}", Uuid::new_v4()),
-            status: "quarantine_pending".into(),
+        {
+            Ok(_) => true,
+            Err(object_store::Error::AlreadyExists { .. }) => false,
+            Err(error) => {
+                tracing::error!(error = ?error, "PDF ingress write failed");
+                return Err(Status::unavailable("Valle could not store the PDF"));
+            }
+        };
+        let metadata = store.head(&path).await.map_err(|error| {
+            tracing::error!(error = ?error, "PDF ingress read-back failed");
+            Status::unavailable("Valle could not verify the stored PDF")
+        })?;
+        if metadata.size as u64 != object.size_bytes() {
+            return Err(Status::data_loss(
+                "Stored PDF size does not match the source",
+            ));
+        }
+        let stored = store
+            .get(&path)
+            .await
+            .map_err(|error| {
+                tracing::error!(error = ?error, "PDF ingress read-back failed");
+                Status::unavailable("Valle could not verify the stored PDF")
+            })?
+            .bytes()
+            .await
+            .map_err(|error| {
+                tracing::error!(error = ?error, "PDF ingress read-back failed");
+                Status::unavailable("Valle could not verify the stored PDF")
+            })?;
+        if stored.as_ref() != input.content.as_slice() {
+            return Err(Status::data_loss(
+                "Stored PDF bytes do not match the source",
+            ));
+        }
+        Ok(Response::new(UploadDocumentResponse {
+            document_id: format!("document:sha256:{sha256}"),
+            sha256,
+            already_present: !uploaded,
+            input: Some(TypedObjectReference {
+                contract: "document.pdf".into(),
+                object: Some(ImmutableObjectReference {
+                    store_id: object.store_id().into(),
+                    bucket: object.bucket().into(),
+                    object_key: object.object_key().into(),
+                    digest_algorithm: "blake3".into(),
+                    digest_hex: object.digest().hex().into(),
+                    size_bytes: object.size_bytes(),
+                    media_type: object.media_type().into(),
+                }),
+            }),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use object_store::memory::InMemory;
+
+    fn request(bytes: &[u8]) -> UploadDocumentRequest {
+        UploadDocumentRequest {
+            filename: "complaint.pdf".into(),
+            declared_content_type: "application/pdf".into(),
+            byte_length: bytes.len() as u64,
+            client_sha256: format!("{:x}", Sha256::digest(bytes)),
+            content: bytes.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn verified_pdf_upload_is_content_addressed_and_idempotent() {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let api = UploadApi::with_store(store.clone());
+        let bytes = b"%PDF-1.7\nsource";
+        let first = api
+            .upload_document(Request::new(request(bytes)))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(!first.already_present);
+        assert_eq!(
+            first.document_id,
+            format!("document:sha256:{}", request(bytes).client_sha256)
+        );
+        let input = first.input.unwrap();
+        assert_eq!(input.contract, "document.pdf");
+        let object = input.object.unwrap();
+        assert_eq!(object.store_id, "primary");
+        assert_eq!(object.bucket, "valle-evidence");
+        assert_eq!(
+            object.object_key,
+            format!("sources/blake3/{}.pdf", object.digest_hex)
+        );
+        assert_eq!(
+            store
+                .get(&Path::parse(&object.object_key).unwrap())
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap()
+                .as_ref(),
+            bytes
+        );
+        let second = api
+            .upload_document(Request::new(request(bytes)))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(second.already_present);
+        assert_eq!(second.input.unwrap().object.unwrap(), object);
+    }
+
+    #[tokio::test]
+    async fn wrong_hash_or_existing_corrupt_object_is_never_accepted() {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let api = UploadApi::with_store(store.clone());
+        let bytes = b"%PDF-1.7\nsource";
+        let mut wrong = request(bytes);
+        wrong.client_sha256 = "a".repeat(64);
+        assert_eq!(
+            api.upload_document(Request::new(wrong))
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::InvalidArgument
+        );
+        let key = format!("sources/blake3/{}.pdf", blake3::hash(bytes).to_hex());
+        store
+            .put(
+                &Path::parse(&key).unwrap(),
+                PutPayload::from(b"different".to_vec()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            api.upload_document(Request::new(request(bytes)))
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::DataLoss
+        );
     }
 }

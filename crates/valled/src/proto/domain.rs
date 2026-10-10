@@ -98,6 +98,20 @@ pub struct SubmissionReceipt {
     pub outcome: SubmissionOutcome,
 }
 
+/// The saved composition revision a composer submission was made from.
+/// `content_digest` identifies the authored drawing (layout excluded);
+/// `composition_digest` identifies what it resolved to and was submitted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompositionSource {
+    pub space_id: String,
+    pub composition_id: String,
+    pub revision: i64,
+    pub content_digest: String,
+    pub composition_digest: String,
+    pub world_id: String,
+    pub catalog_digest: String,
+}
+
 /// Stable JSON observation of one submission: its lifecycle, diagnostics, and
 /// the deployments/runners the daemon planned from its manifest. Field names
 /// and order are the `valled status` contract.
@@ -135,6 +149,8 @@ pub struct RunningDeploymentStatus {
     pub deployment: SubmissionDeploymentStatus,
     pub activation_state: String,
     pub source_digest: String,
+    /// Present when the deployment came from a saved composer revision.
+    pub composition: Option<CompositionSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

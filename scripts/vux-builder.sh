@@ -142,8 +142,10 @@ Usage: ./scripts/vux-builder.sh [demo|live]
 
   live  Start the real VGate -> VAPI -> Vux path. VGate must already be
         healthy, or VGATE_CONFIG must point to a configured vgate.toml.
-        VAPI_VGATE_TOKEN is required. Set VAPI_DATABASE_URL as well if you
-        want Deploy to submit into Valled's PostgreSQL inbox.
+        VAPI_VGATE_TOKEN is required. Set VAPI_DATABASE_URL as well to keep
+        saved drafts (as immutable revisions) in Valled's PostgreSQL and to
+        let Deploy submit a saved revision into Valled's inbox. Without it,
+        drafts live in Vapi's memory and are lost when it restarts.
 
 Examples:
   ./scripts/vux-builder.sh demo
