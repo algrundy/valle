@@ -118,6 +118,7 @@ vapi() {
     printf "VAPI_VGATE_ENDPOINT='http://%s'\n" "$vgate_bind"
     printf "VAPI_VGATE_TOKEN='%s'\n" "$(cat "$state/vgate-token")"
     printf "VAPI_DATABASE_URL='%s'\n" "$DATABASE_URL"
+    printf "VAPI_LOCAL_SCHEDULING='true'\n"
     printf "MINIO_ENDPOINT='%s'\nMINIO_REGION='us-east-1'\nMINIO_ALLOW_HTTP='true'\n" "$MINIO_ENDPOINT"
     printf "MINIO_ACCESS_KEY='%s'\nMINIO_SECRET_KEY='%s'\n" "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY"
     printf "RUST_LOG='vapi=info,info'\n"

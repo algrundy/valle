@@ -30,6 +30,8 @@ service UploadService {
 }
 
 service ExecutionService {
+  // Loopback development dispatch into an existing deployed world's root.
+  rpc ScheduleDocument(ScheduleDocumentRequest) returns (ScheduleDocumentResponse);
   rpc WatchExecution(WatchExecutionRequest) returns (stream ExecutionEvent);
 }
 
@@ -346,6 +348,22 @@ message UploadDocumentResponse {
   string sha256 = 2;
   bool already_present = 3;
   TypedObjectReference input = 4;
+}
+
+message ScheduleDocumentRequest {
+  string world_id = 1;
+  string system_id = 2;
+  string source_sha256 = 3;
+  TypedObjectReference input = 4;
+}
+
+message ScheduleDocumentResponse {
+  string world_id = 1;
+  string system_id = 2;
+  string execution_id = 3;
+  string trace_id = 4;
+  string job_id = 5;
+  string dispatch_id = 6;
 }
 
 message WatchExecutionRequest { string execution_id = 1; }

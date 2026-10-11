@@ -6086,6 +6086,7 @@ name = "vapi"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-nats 0.50.0",
  "blake3",
  "chrono",
  "core",

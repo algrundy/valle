@@ -43,6 +43,12 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
     );
     let vgate = std::sync::Arc::new(crate::vgate::VgateClient::from_env()?);
     let mut composer = ComposerApi::new(state.clone()).with_vgate(vgate);
+    let mut execution = ExecutionApi::default();
+    let local_scheduling = std::env::var("VAPI_LOCAL_SCHEDULING").is_ok_and(|value| value == "true");
+    anyhow::ensure!(
+        !local_scheduling || config.address.ip().is_loopback(),
+        "development scheduling requires a loopback VAPI_ADDRESS"
+    );
     if let Ok(url) = std::env::var("VAPI_DATABASE_URL") {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(5)
@@ -60,8 +66,11 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
                 crate::services::PgCompositionStore::new(pool.clone()),
             ))
             .with_inbox(std::sync::Arc::new(
-                valled::data::pgsql::postgres::PostgresRepository::new(pool),
+                valled::data::pgsql::postgres::PostgresRepository::new(pool.clone()),
             ));
+        if local_scheduling {
+            execution = execution.with_pool(pool);
+        }
     } else {
         tracing::warn!(
             "VAPI_DATABASE_URL is unset; composer deployments are disabled and drafts are kept in memory only (lost on restart)"
@@ -107,7 +116,7 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
         .add_service(TramServiceServer::new(TramApi(state.clone())))
         .add_service(DocumentServiceServer::new(DocumentApi(state.clone())))
         .add_service(UploadServiceServer::new(upload).max_decoding_message_size(20 * 1024 * 1024))
-        .add_service(ExecutionServiceServer::new(ExecutionApi))
+        .add_service(ExecutionServiceServer::new(execution))
         .add_service(BuildServiceServer::new(BuildApi(state.clone())))
         .add_service(ComposerServiceServer::new(composer))
         .serve_with_shutdown(config.address, shutdown_signal())
