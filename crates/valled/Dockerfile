@@ -1,12 +1,11 @@
-FROM rust:1.97-bookworm AS builder
-WORKDIR /build
-COPY core /build/core
-COPY soopvalled-patched/valled /build/soopvalled-patched/valled
-RUN cargo build --release --manifest-path /build/soopvalled-patched/valled/Cargo.toml
-
-FROM debian:bookworm-slim
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-COPY --from=builder /build/soopvalled-patched/valled/target/release/valled /usr/local/bin/valled
+# Development control image; scripts/k3s-control-dev.sh images builds the
+# current locked Cargo sources and supplies stripped binaries + kubectl.
+# The context contains no repository state, resource credentials or kubeconfig.
+FROM debian:trixie-slim
+COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY valled vroster kubectl nats /usr/local/bin/
+RUN valled --version && vroster --help >/dev/null && kubectl version --client
+ENV HOME=/tmp
+USER 10001:10001
 ENTRYPOINT ["valled"]
+CMD ["run"]

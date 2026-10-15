@@ -1,5 +1,7 @@
 # First local k3s deployment
 
+> To keep Valled and Vroster running in the cluster, follow [Deployed k3s pipeline](k3s-pipeline.md). The host-controller steps below are the earlier development smoke test.
+
 This is the smallest live Valled smoke test: deploy the existing CSV WASM
 component into one Vworker pod. It proves image placement, release resolution,
 object-store access, NATS topology, health, and Valled's recorded deployment

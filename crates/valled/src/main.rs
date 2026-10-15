@@ -63,6 +63,14 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn run_daemon() -> anyhow::Result<()> {
+    let ready_file = std::env::var_os("VALLED_READY_FILE").map(std::path::PathBuf::from);
+    if let Some(path) = &ready_file {
+        match tokio::fs::remove_file(path).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
     let ingress = IngressPolicy::from_environment()?;
 
     if ingress == IngressPolicy::InsecureDevelopmentOpenTcp {
@@ -140,21 +148,37 @@ async fn run_daemon() -> anyhow::Result<()> {
     let relay = OutboxRelay::new(repository, jetstream.client(), 100)?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let daemon_task = tokio::spawn({
+    let mut daemon_task = tokio::spawn({
         let database_url = database_url.clone();
         async move { daemon.run(&database_url, shutdown_rx).await }
     });
 
-    let relay_task = tokio::spawn(async move { relay.run(Duration::from_millis(250)).await });
+    let mut relay_task = tokio::spawn(async move { relay.run(Duration::from_millis(250)).await });
 
     tracing::info!("valled internal daemon started");
 
-    tokio::signal::ctrl_c().await?;
-
+    if let Some(path) = &ready_file {
+        tokio::fs::write(path, std::process::id().to_string()).await?;
+    }
+    let result = tokio::select! {
+        result = shutdown() => result,
+        result = &mut daemon_task => {
+            relay_task.abort();
+            result??;
+            anyhow::bail!("control-plane task stopped unexpectedly");
+        }
+        result = &mut relay_task => {
+            daemon_task.abort();
+            result??;
+            anyhow::bail!("dispatch relay stopped unexpectedly");
+        }
+    };
+    if let Some(path) = &ready_file {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    result?;
     shutdown_tx.send(true).ok();
-
     daemon_task.await??;
-
     relay_task.abort();
 
     Ok(())
@@ -187,4 +211,16 @@ fn environment_i64(name: &str, default: i64) -> anyhow::Result<i64> {
 fn optional_interval_seconds(name: &str, default: u64) -> anyhow::Result<Option<Duration>> {
     let seconds = environment_u64(name, default)?;
     Ok((seconds != 0).then(|| Duration::from_secs(seconds)))
+}
+
+async fn shutdown() -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! { _ = terminate.recv() => {}, result = tokio::signal::ctrl_c() => { result?; } }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await?;
+    Ok(())
 }

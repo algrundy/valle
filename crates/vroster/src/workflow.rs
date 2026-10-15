@@ -42,7 +42,6 @@ pub use valle_core::workflow::{
     dead_letter_subject, normalize_subject_token, source_commands_subject, workflow_consumer_name,
 };
 
-
 pub fn plan_result(
     result: &ResultEnvelope,
     pinned: &WorkflowPlan,
@@ -324,7 +323,10 @@ async fn dead_letter(
     let snippet = if payload.len() <= 1024 {
         String::from_utf8_lossy(payload).into_owned()
     } else {
-        format!("{}... (truncated)", String::from_utf8_lossy(&payload[..1024]))
+        format!(
+            "{}... (truncated)",
+            String::from_utf8_lossy(&payload[..1024])
+        )
     };
     let record = DeadLetterRecord {
         reason: reason.to_string(),
@@ -356,7 +358,9 @@ pub async fn verify_workflow_streams_and_consumers(
         let stream_name = js
             .stream_by_subject(&route.to_subject)
             .await
-            .with_context(|| format!("target stream for subject `{}` not found", route.to_subject))?;
+            .with_context(|| {
+                format!("target stream for subject `{}` not found", route.to_subject)
+            })?;
         let stream = js.get_stream(stream_name).await?;
         let cfg = &stream.cached_info().config;
         ensure!(
@@ -368,7 +372,8 @@ pub async fn verify_workflow_streams_and_consumers(
             "workflow stream must be a work queue"
         );
         ensure!(
-            cfg.max_age.is_zero() && cfg.discard == async_nats::jetstream::stream::DiscardPolicy::New,
+            cfg.max_age.is_zero()
+                && cfg.discard == async_nats::jetstream::stream::DiscardPolicy::New,
             "workflow stream must retain pending work without expiry or discard-old eviction"
         );
     }
@@ -385,7 +390,8 @@ pub async fn verify_workflow_streams_and_consumers(
         "result stream must not use Interest retention (would drop backlogs)"
     );
     ensure!(
-        cmd_cfg.discard == async_nats::jetstream::stream::DiscardPolicy::New || cmd_cfg.max_age.is_zero(),
+        cmd_cfg.discard == async_nats::jetstream::stream::DiscardPolicy::New
+            || cmd_cfg.max_age.is_zero(),
         "result stream must retain unconsumed results without silent loss"
     );
 
@@ -412,7 +418,9 @@ pub async fn verify_workflow_streams_and_consumers(
         commands_stream
             .get_or_create_consumer(&consumer_name, consumer_cfg)
             .await
-            .with_context(|| format!("could not create or bind durable consumer `{consumer_name}`"))?;
+            .with_context(|| {
+                format!("could not create or bind durable consumer `{consumer_name}`")
+            })?;
         consumer_names.push(consumer_name);
     }
 
@@ -438,7 +446,7 @@ pub async fn run_workflow_engine(
         workflow_runners.insert(route.to_tram_id.clone());
     }
 
-    let mut consumer_handles = Vec::new();
+    let mut tasks = tokio::task::JoinSet::new();
     for runner in workflow_runners {
         let store = store.clone();
         let js = js.clone();
@@ -447,29 +455,19 @@ pub async fn run_workflow_engine(
         let commands_stream = commands_stream.clone();
         let runner_clone = runner.clone();
 
-        let handle = tokio::spawn(async move {
+        tasks.spawn(async move {
             let consumer_name = workflow_consumer_name(&plan.deployment_id, &runner_clone);
-            let consumer: async_nats::jetstream::consumer::PullConsumer =
-                match commands_stream.get_consumer(&consumer_name).await {
-                    Ok(c) => c,
-                    Err(e) => {
-                        tracing::error!(%e, %consumer_name, "could not get consumer for runner");
-                        return;
-                    }
-                };
-            let mut messages = match consumer.messages().await {
-                Ok(m) => m,
-                Err(e) => {
-                    tracing::error!(%e, %consumer_name, "could not start message stream");
-                    return;
-                }
-            };
+            let consumer: async_nats::jetstream::consumer::PullConsumer = commands_stream
+                .get_consumer(&consumer_name).await
+                .map_err(|error| anyhow::anyhow!("could not bind consumer `{consumer_name}`: {error}"))?;
+            let mut messages = consumer.messages().await
+                .with_context(|| format!("could not start consumer `{consumer_name}`"))?;
             let semaphore = Arc::new(Semaphore::new(16));
 
             loop {
                 tokio::select! {
                     msg = messages.next() => {
-                        let Some(msg) = msg else { break; };
+                        let Some(msg) = msg else { anyhow::bail!("workflow consumer `{consumer_name}` ended"); };
                         match msg {
                             Ok(msg) => {
                                 let permit = match semaphore.clone().acquire_owned().await {
@@ -498,15 +496,15 @@ pub async fn run_workflow_engine(
                     }
                 }
             }
+            Ok::<(), anyhow::Error>(())
         });
-        consumer_handles.push(handle);
     }
 
     let relay_store = store.clone();
     let relay_js = js.clone();
     let relay_plan = plan.clone();
     let mut relay_shutdown = shutdown.clone();
-    let relay_handle = tokio::spawn(async move {
+    tasks.spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(250));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -527,18 +525,22 @@ pub async fn run_workflow_engine(
                 }
             }
         }
+        Ok::<(), anyhow::Error>(())
     });
 
     loop {
-        if shutdown.changed().await.is_err() || *shutdown.borrow() {
-            break;
+        tokio::select! {
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() { break; }
+            }
+            completed = tasks.join_next() => {
+                if *shutdown.borrow() || shutdown.has_changed().is_err() { break; }
+                completed.context("workflow engine has no running tasks")???;
+                anyhow::bail!("workflow engine task stopped unexpectedly");
+            }
         }
     }
-
-    relay_handle.abort();
-    for handle in consumer_handles {
-        handle.abort();
-    }
+    tasks.abort_all();
     Ok(())
 }
 
@@ -706,10 +708,14 @@ mod tests {
     #[test]
     fn unrouted_output_contract_is_rejected() {
         let (plan, mut result) = fixture();
-        result.outputs[0].contract = valle_core::components::ContractId::declared("other.unknown").unwrap();
+        result.outputs[0].contract =
+            valle_core::components::ContractId::declared("other.unknown").unwrap();
         let err = validate_workflow_result(&result, &plan, "extract")
             .expect_err("unrouted contract must be rejected");
-        assert!(err.to_string().contains("none of the emitted outputs match an active route"));
+        assert!(
+            err.to_string()
+                .contains("none of the emitted outputs match an active route")
+        );
     }
 
     #[test]
@@ -797,7 +803,8 @@ mod tests {
         assert!(validate_workflow_result(&terminal_result, &plan, "ner").is_ok());
 
         // Plan result for terminal runner produces no downstream dispatches
-        let dispatches = plan_result(&terminal_result, &plan).expect("plan_result succeeds for terminal runner");
+        let dispatches =
+            plan_result(&terminal_result, &plan).expect("plan_result succeeds for terminal runner");
         assert!(dispatches.is_empty());
 
         // Non-workflow runner should be rejected

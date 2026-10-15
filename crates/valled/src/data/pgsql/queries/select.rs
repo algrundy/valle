@@ -86,7 +86,8 @@ ORDER BY deployment_id, worker_id
 pub const SELECT_ACTIVE_DEPLOYMENTS: &str = r#"
 SELECT id, system_id, desired_state, status, deployment_plan, runtime_error, created_at
 FROM system_deployments
-WHERE (status != 'stopped' OR desired_state != 'stopped')
+WHERE (desired_state = 'running' OR status = 'stopping'
+       OR (status = 'failed' AND stopped_at IS NULL))
   AND activation_state != 'candidate'
   AND ($1::text IS NULL OR system_id = $1)
   AND ($2::uuid IS NULL OR id = $2)

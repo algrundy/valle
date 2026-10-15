@@ -1,5 +1,7 @@
 # C.H. Robinson complaint — live development run
 
+> The host-controller setup below documents the October 9 run. The current [deployed k3s pipeline](../../../../docs/k3s-pipeline.md) runs Valled and Vroster in the cluster and includes an offline-router recovery proof.
+
 One repeatable run of the original complaint (*Stevens Trucking Co. et al. v.
 C.H. Robinson et al.*, E.D. Tex. 2:26-cv-00869, SHA-256
 `bafa91f91c16614dbf22f431f4e7c7617b334ac9205db7bfec526fda3e035f4e`) through

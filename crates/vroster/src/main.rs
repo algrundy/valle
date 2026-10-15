@@ -34,6 +34,10 @@ struct Args {
     nats_token_file: Option<String>,
     #[arg(long, env = "VROSTER_ALLOW_INSECURE_LOCAL")]
     allow_insecure_local: bool,
+    /// Permit unauthenticated NATS over development cluster networking.
+    /// Explicit opt-in; never set this in a production environment.
+    #[arg(long, env = "VROSTER_ALLOW_INSECURE_DEVELOPMENT")]
+    allow_insecure_development: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -42,6 +46,11 @@ struct Args {
 enum Command {
     /// Validate the pinned route configuration without contacting dependencies.
     Check,
+    /// Check the database and active result consumers without provisioning them.
+    Health {
+        #[arg(long)]
+        plan: PathBuf,
+    },
     /// Apply the PostgreSQL schema.
     Migrate,
     /// Explicit local provisioning; Serve never creates broker streams.
@@ -91,6 +100,31 @@ async fn main() -> Result<()> {
     let config = load_config(&args.config).await?;
     match &args.command {
         Command::Check => println!("{}", serde_json::to_string_pretty(&config)?),
+        Command::Health { plan } => {
+            let plan = load_workflow_plan(plan).await?;
+            open_store(&args).await?.ping().await?;
+            let js = connect_nats(&args).await?;
+            verify_workflow_streams(&js, &plan).await?;
+            let subject = valle_core::workflow::source_commands_subject(
+                &plan.deployment_id,
+                &plan.routes[0].from_tram_id,
+            );
+            let stream = js.get_stream(js.stream_by_subject(&subject).await?).await?;
+            let runners: std::collections::BTreeSet<_> = plan
+                .routes
+                .iter()
+                .flat_map(|r| [&r.from_tram_id, &r.to_tram_id])
+                .collect();
+            for runner in runners {
+                let name =
+                    valle_core::workflow::workflow_consumer_name(&plan.deployment_id, runner);
+                let info = stream.consumer_info(&name).await?;
+                ensure!(
+                    info.num_waiting > 0,
+                    "workflow consumer `{name}` has no active pull request"
+                );
+            }
+        }
         Command::Migrate => open_store(&args).await?.migrate().await?,
         Command::Upsert { file } => {
             ensure!(
@@ -282,10 +316,16 @@ async fn connect_nats(args: &Args) -> Result<jetstream::Context> {
         options = options.token(token.trim().to_owned());
     } else {
         ensure!(
-            args.allow_insecure_local
-                && matches!(url, "nats://127.0.0.1:4222" | "nats://localhost:4222"),
-            "NATS credentials are required outside explicit local development"
+            insecure_development_allowed(
+                url,
+                args.allow_insecure_local,
+                args.allow_insecure_development
+            ),
+            "NATS credentials are required outside explicit development mode"
         );
+    }
+    if args.allow_insecure_development {
+        tracing::warn!("INSECURE DEVELOPMENT MODE: unauthenticated cluster NATS is permitted");
     }
     let client = options
         .connect(url)
@@ -427,4 +467,31 @@ async fn shutdown() -> Result<()> {
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await?;
     Ok(())
+}
+
+fn insecure_development_allowed(url: &str, local: bool, cluster: bool) -> bool {
+    cluster || (local && matches!(url, "nats://127.0.0.1:4222" | "nats://localhost:4222"))
+}
+
+#[cfg(test)]
+mod deployment_tests {
+    use super::*;
+
+    #[test]
+    fn cluster_networking_requires_a_separate_explicit_development_opt_in() {
+        let url = "nats://nats.valle-dev.svc.cluster.local:4222";
+        assert!(!insecure_development_allowed(url, false, false));
+        assert!(!insecure_development_allowed(url, true, false));
+        assert!(insecure_development_allowed(url, false, true));
+        assert!(insecure_development_allowed(
+            "nats://127.0.0.1:4222",
+            true,
+            false
+        ));
+        assert!(!insecure_development_allowed(
+            "nats://127.0.0.1:4222",
+            false,
+            false
+        ));
+    }
 }
