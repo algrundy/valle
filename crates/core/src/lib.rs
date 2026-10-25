@@ -15,6 +15,7 @@ pub mod world;
 pub use world as ecs;
 pub mod facts;
 pub mod jobs;
+pub mod local_service;
 pub mod objects;
 pub mod plans;
 pub mod policy;

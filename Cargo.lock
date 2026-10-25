@@ -6296,6 +6296,7 @@ dependencies = [
  "core",
  "ed25519-dalek",
  "futures-util",
+ "libc",
  "object_store",
  "reqwest 0.12.28",
  "serde",

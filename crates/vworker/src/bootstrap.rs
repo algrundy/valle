@@ -20,6 +20,11 @@ pub struct Startup {
 pub enum Command {
     /// Retrieve and validate a worker plan without starting runtime adapters.
     Check(WorkerBootstrap),
+    /// DEVELOPMENT: supervise one content-pinned native service on this host.
+    SuperviseNative {
+        #[arg(long)]
+        launch: PathBuf,
+    },
     /// Retrieve a worker plan, assemble adapters, and consume work.
     Run(WorkerBootstrap),
     /// Check only the local worker heartbeat used by container probes.

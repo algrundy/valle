@@ -3,6 +3,7 @@
 //! component that compiles and plans.
 
 pub mod accept;
+pub mod local;
 pub mod ingress;
 pub mod reconcile;
 pub mod release;
@@ -38,6 +39,9 @@ pub enum Command {
     /// Run the internal daemon. This is also the default when no subcommand
     /// is given, so existing deployments keep working.
     Run,
+    /// DEVELOPMENT: deploy, inspect, and stop a single local Sact process.
+    #[command(subcommand)]
+    Local(local::LocalCommand),
     /// Submit a Valang source file to the daemon's inbox.
     Submit(SubmitArgs),
     /// Inspect one submission's status and planned topology.

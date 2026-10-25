@@ -5,6 +5,7 @@ mod component_cache;
 mod error;
 mod executor;
 mod health;
+pub mod local_service;
 mod native_service_executor;
 mod plan_store;
 mod runner;

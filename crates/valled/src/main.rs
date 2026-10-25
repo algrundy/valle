@@ -33,6 +33,7 @@ async fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         // No subcommand runs the daemon, exactly as before; `run` names it.
         None | Some(Command::Run) => run_daemon().await,
+        Some(Command::Local(command)) => valled::cli::local::run(command).await,
         Some(Command::Submit(args)) => valled::cli::submit::run(&args).await,
         Some(Command::Status(args)) => valled::cli::status::run(&args).await,
         Some(Command::Release(ReleaseCommand::Register(args))) => {
