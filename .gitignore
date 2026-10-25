@@ -13,6 +13,7 @@ vux/.svelte-kit
 
 # Generated local Vact/vworker demo state, including a development signing key.
 .local-demo/
+.local-k3s/
 
 # Local VGate registry state is recreated by SQLx migrations.
 /vgate.db*

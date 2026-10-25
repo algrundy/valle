@@ -2,6 +2,17 @@
 name = "snoop"
 version = "0.1.0"
 edition = "2024"
-description = "auditing"
+description = "Local request timeline for Valle services"
 
 [dependencies]
+anyhow = "1"
+async-nats = "0.44"
+axum = { version = "0.8", features = ["json"] }
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["serde"] }

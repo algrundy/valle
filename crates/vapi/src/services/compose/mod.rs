@@ -15,48 +15,52 @@ mod feedback;
 mod lower;
 mod manifest;
 mod proto;
+pub mod store;
 pub(crate) mod submissions;
 
 #[cfg(test)]
 mod handoff_test;
+#[cfg(test)]
+mod revision_tests;
+#[cfg(test)]
+mod store_db_tests;
 #[cfg(test)]
 mod submission_tests;
 #[cfg(test)]
 mod tests;
 mod validation;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Result;
-use tokio::sync::RwLock;
 use tonic::{Request, Response, Status};
 
-use crate::services::compose::aux::{document_key, now, with_diagnostic};
+use crate::services::compose::aux::{now, with_diagnostic};
 use crate::services::compose::manifest::resolve_with_components;
+use crate::services::compose::store::{
+    CompositionStore, MemoryCompositionStore, SaveResult, StoredRevision, content_digest,
+    validate_ids,
+};
+use crate::services::compose::submissions::source_proto;
 use crate::{
     AppState, catalog,
     proto::{
         Catalog, CatalogEntry, CommitCompositionRequest, CommitIntent, CommitReceipt,
-        CompositionDocument, CompositionPlan, GetCatalogRequest, LoadCompositionRequest,
-        PlanCompositionRequest, SaveCompositionRequest, SaveCompositionResponse,
-        composer_service_server::ComposerService,
+        CompositionDocument, CompositionPlan, GetCatalogRequest, ListDeployedSystemsRequest,
+        ListDeployedSystemsResponse, LoadCompositionRequest, PlanCompositionRequest,
+        SaveCompositionRequest, SaveCompositionResponse, composer_service_server::ComposerService,
     },
     vgate::{ComponentMap, VgateClient},
 };
 
-/// Drafts remain in-memory. Deployment submissions and idempotency live in
-/// Valled's PostgreSQL inbox, never in this store.
-#[derive(Default)]
-pub struct ComposerStore {
-    documents: RwLock<HashMap<String, CompositionDocument>>,
-}
-
+/// Drafts live in a [`CompositionStore`]: PostgreSQL when Vapi has
+/// `VAPI_DATABASE_URL`, memory otherwise. Deployment submissions and
+/// idempotency live in Valled's PostgreSQL inbox.
 #[derive(Clone)]
 pub struct ComposerApi {
     #[allow(dead_code)]
     pub state: AppState,
-    pub store: Arc<ComposerStore>,
+    store: Arc<dyn CompositionStore>,
     inbox: Option<Arc<dyn submissions::SubmissionInbox>>,
     vgate: Option<Arc<VgateClient>>,
 }
@@ -65,10 +69,55 @@ impl ComposerApi {
     pub fn new(state: AppState) -> Self {
         Self {
             state,
-            store: Arc::new(ComposerStore::default()),
+            store: Arc::new(MemoryCompositionStore::default()),
             inbox: None,
             vgate: None,
         }
+    }
+
+    pub fn with_store(mut self, store: Arc<dyn CompositionStore>) -> Self {
+        self.store = store;
+        self
+    }
+
+    /// The most recent submitted revision, when deployment is configured.
+    async fn deployed_source(
+        &self,
+        space_id: &str,
+        composition_id: &str,
+    ) -> Result<Option<valled::proto::domain::CompositionSource>, Status> {
+        match &self.inbox {
+            Some(inbox) => {
+                inbox
+                    .latest_composition_source(space_id, composition_id)
+                    .await
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn document(&self, stored: StoredRevision) -> Result<CompositionDocument, Status> {
+        let deployed = self
+            .deployed_source(
+                &stored.composition.space_id,
+                &stored.composition.composition_id,
+            )
+            .await?;
+        Ok(CompositionDocument {
+            composition: Some(stored.composition),
+            layout: Some(stored.layout),
+            revision: stored.revision,
+            updated_at: Some(stored.saved_at),
+            deployed_composition_digest: deployed
+                .as_ref()
+                .map(|source| source.composition_digest.clone())
+                .unwrap_or_default(),
+            content_digest: stored.content_digest,
+            deployed_revision: deployed
+                .map(|source| source.revision as u64)
+                .unwrap_or_default(),
+            latest_revision: stored.latest_revision,
+        })
     }
 
     pub fn with_vgate(mut self, vgate: Arc<VgateClient>) -> Self {
@@ -124,15 +173,20 @@ impl ComposerService for ComposerApi {
         request: Request<LoadCompositionRequest>,
     ) -> Result<Response<CompositionDocument>, Status> {
         let request = request.into_inner();
-        let key = document_key(&request.space_id, &request.composition_id);
-        let documents = self.store.documents.read().await;
-        documents
-            .get(&key)
-            .cloned()
-            .map(Response::new)
-            .ok_or_else(|| {
-                Status::not_found(format!("no composition `{}`", request.composition_id))
-            })
+        validate_ids(&request.space_id, &request.composition_id)?;
+        let revision = (request.revision != 0).then_some(request.revision);
+        let stored = self
+            .store
+            .load(&request.space_id, &request.composition_id, revision)
+            .await?
+            .ok_or_else(|| match revision {
+                Some(revision) => Status::not_found(format!(
+                    "composition `{}` has no revision {revision}",
+                    request.composition_id
+                )),
+                None => Status::not_found(format!("no composition `{}`", request.composition_id)),
+            })?;
+        Ok(Response::new(self.document(stored).await?))
     }
 
     async fn save_composition(
@@ -143,43 +197,41 @@ impl ComposerService for ComposerApi {
         let composition = request
             .composition
             .ok_or_else(|| Status::invalid_argument("a save needs a composition"))?;
-        let key = document_key(&composition.space_id, &composition.composition_id);
-
-        let mut documents = self.store.documents.write().await;
-        let existing = documents.get(&key);
-        let current_revision = existing.map(|document| document.revision).unwrap_or(0);
+        let layout = request.layout.unwrap_or_default();
 
         // Optimistic concurrency. Refusing here is the whole point: a builder
         // that silently overwrites someone else's draft is worse than one
         // that makes you look at what changed.
-        if request.base_revision != current_revision {
-            return Ok(Response::new(SaveCompositionResponse {
-                revision: current_revision,
-                updated_at: None,
-                conflict: true,
-                current: existing.cloned(),
-            }));
+        match self
+            .store
+            .save(&composition, &layout, request.base_revision)
+            .await?
+        {
+            SaveResult::Saved {
+                revision,
+                content_digest,
+                saved_at,
+            } => Ok(Response::new(SaveCompositionResponse {
+                revision,
+                updated_at: Some(saved_at),
+                conflict: false,
+                current: None,
+                content_digest,
+            })),
+            SaveResult::Conflict { current } => {
+                let current = match current {
+                    Some(stored) => Some(self.document(stored).await?),
+                    None => None,
+                };
+                Ok(Response::new(SaveCompositionResponse {
+                    revision: current.as_ref().map_or(0, |document| document.revision),
+                    updated_at: None,
+                    conflict: true,
+                    current,
+                    content_digest: String::new(),
+                }))
+            }
         }
-
-        let revision = current_revision + 1;
-        let updated_at = Some(now());
-        let document = CompositionDocument {
-            composition: Some(composition),
-            layout: request.layout,
-            revision,
-            updated_at: updated_at.clone(),
-            deployed_composition_digest: existing
-                .map(|document| document.deployed_composition_digest.clone())
-                .unwrap_or_default(),
-        };
-        documents.insert(key, document);
-
-        Ok(Response::new(SaveCompositionResponse {
-            revision,
-            updated_at,
-            conflict: false,
-            current: None,
-        }))
     }
 
     async fn plan_composition(
@@ -202,9 +254,6 @@ impl ComposerService for ComposerApi {
         request: Request<CommitCompositionRequest>,
     ) -> Result<Response<CommitReceipt>, Status> {
         let request = request.into_inner();
-        let composition = request
-            .composition
-            .ok_or_else(|| Status::invalid_argument("a commit needs a composition"))?;
 
         if request.request_key.trim().is_empty() || request.request_key.len() > 200 {
             return Err(Status::invalid_argument(
@@ -217,8 +266,47 @@ impl ComposerService for ComposerApi {
             ));
         }
 
+        // Deployment names a saved revision and deploys the server's copy of
+        // it. Whatever the request carries is at most a cross-check.
+        validate_ids(&request.space_id, &request.composition_id)?;
+        if request.revision == 0 {
+            return Err(Status::failed_precondition(
+                "Save this composition before deploying it; deployment names a saved revision.",
+            ));
+        }
+        let stored = self
+            .store
+            .load(
+                &request.space_id,
+                &request.composition_id,
+                Some(request.revision),
+            )
+            .await?
+            .ok_or_else(|| {
+                Status::not_found(format!(
+                    "composition `{}` has no revision {}",
+                    request.composition_id, request.revision
+                ))
+            })?;
+        let composition = stored.composition;
+
         let components = self.component_map().await?;
         let plan = resolve_with_components(&composition, &components);
+
+        if let Some(sent) = &request.composition
+            && content_digest(sent) != stored.content_digest
+        {
+            return Ok(Response::new(CommitReceipt {
+                accepted: false,
+                plan: Some(with_diagnostic(
+                    plan,
+                    "unsaved_changes",
+                    "The drawing differs from the revision being deployed.",
+                    "Save, then deploy the new revision.",
+                )),
+                ..Default::default()
+            }));
+        }
 
         // The client commits the digest it previewed, or nothing. This is
         // what makes "Validate then Deploy" a guarantee rather than a habit.
@@ -259,31 +347,54 @@ impl ComposerService for ComposerApi {
             composition.composition_id.len(),
             composition.composition_id
         );
-        let submitted = self
-            .inbox()?
-            .submit(&valled::proto::domain::NewSubmission {
-                id: uuid::Uuid::new_v4(),
-                source: source.source,
-                source_digest: source.source_digest,
-                profile: "valle".into(),
-                author_plane: "system".into(),
-                tenant_id: Some(composition.space_id),
-                submitted_by: "vapi-composer".into(),
-                idempotency_key: format!(
-                    "{}:{}",
-                    blake3::hash(namespace.as_bytes()).to_hex(),
-                    request.request_key
-                ),
-            })
+        let origin = valled::proto::domain::CompositionSource {
+            space_id: composition.space_id.clone(),
+            composition_id: composition.composition_id.clone(),
+            revision: stored.revision as i64,
+            content_digest: stored.content_digest.clone(),
+            composition_digest: plan.composition_digest.clone(),
+            world_id: lowered.world_id.clone(),
+            catalog_digest: plan.catalog_digest.clone(),
+        };
+        let inbox = self.inbox()?;
+        let submitted = inbox
+            .submit_composition(
+                &valled::proto::domain::NewSubmission {
+                    id: uuid::Uuid::new_v4(),
+                    source: source.source,
+                    source_digest: source.source_digest,
+                    profile: "valle".into(),
+                    author_plane: "system".into(),
+                    tenant_id: Some(composition.space_id),
+                    submitted_by: "vapi-composer".into(),
+                    idempotency_key: format!(
+                        "{}:{}",
+                        blake3::hash(namespace.as_bytes()).to_hex(),
+                        request.request_key
+                    ),
+                },
+                &lowered.world_id,
+                &blake3::hash(namespace.as_bytes()).to_hex().to_string(),
+                &origin,
+            )
             .await?;
+        let replayed = submitted.outcome == valled::proto::domain::SubmissionOutcome::Replayed;
+        // A replay answers with the revision the original submission came
+        // from, which is what is actually deploying.
+        let recorded = if replayed {
+            inbox.composition_source(submitted.submission_id).await?
+        } else {
+            Some(origin)
+        };
 
         Ok(Response::new(CommitReceipt {
             accepted: true,
             plan: Some(plan),
             accepted_at: Some(now()),
-            replayed: submitted.outcome == valled::proto::domain::SubmissionOutcome::Replayed,
+            replayed,
             submission_id: submitted.submission_id.to_string(),
             submission_status: submitted.status,
+            source: recorded.as_ref().map(source_proto),
             ..Default::default()
         }))
     }
@@ -295,8 +406,8 @@ impl ComposerService for ComposerApi {
         let request = request.into_inner();
         let id = uuid::Uuid::parse_str(&request.submission_id)
             .map_err(|_| Status::invalid_argument("invalid submission id"))?;
-        let status = self
-            .inbox()?
+        let inbox = self.inbox()?;
+        let status = inbox
             .status(id)
             .await?
             .filter(|row| {
@@ -304,10 +415,15 @@ impl ComposerService for ComposerApi {
                     && row.submitted_by == "vapi-composer"
             })
             .ok_or_else(|| Status::not_found("composition submission not found in this space"))?;
+        let source = inbox
+            .composition_source(id)
+            .await?
+            .map(|source| source_proto(&source));
         Ok(Response::new(crate::proto::CompositionSubmission {
+            source: source.clone(),
             submission_id: status.submission_id.to_string(),
             status: status.status,
-            source_digest: status.source_digest,
+            source_digest: status.source_digest.clone(),
             diagnostic: status
                 .diagnostics
                 .as_ref()
@@ -336,8 +452,53 @@ impl ComposerService for ComposerApi {
                             last_error: runner.last_error.unwrap_or_default(),
                         })
                         .collect(),
+                    activation_state: String::new(),
+                    source_digest: status.source_digest.clone(),
+                    source: source.clone(),
                 })
                 .collect(),
         }))
+    }
+
+    async fn list_deployed_systems(
+        &self,
+        request: Request<ListDeployedSystemsRequest>,
+    ) -> Result<Response<ListDeployedSystemsResponse>, Status> {
+        let space_id = request.into_inner().space_id;
+        if space_id.trim().is_empty() {
+            return Err(Status::invalid_argument("a space id is required"));
+        }
+        let deployments = self
+            .inbox()?
+            .running_deployments(&space_id)
+            .await?
+            .into_iter()
+            .map(|row| crate::proto::CompositionDeployment {
+                deployment_id: row.deployment.deployment_id.to_string(),
+                world_id: row.deployment.system_id,
+                status: row.deployment.status,
+                revision: row.deployment.revision as u64,
+                rollback_of: row
+                    .deployment
+                    .rollback_of
+                    .map(|id| id.to_string())
+                    .unwrap_or_default(),
+                activation_state: row.activation_state,
+                source_digest: row.source_digest,
+                source: row.composition.as_ref().map(source_proto),
+                runners: row
+                    .deployment
+                    .runners
+                    .into_iter()
+                    .map(|runner| crate::proto::CompositionRunner {
+                        runner_id: runner.runner_id,
+                        lane: runner.runner_kind,
+                        status: runner.status,
+                        last_error: runner.last_error.unwrap_or_default(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        Ok(Response::new(ListDeployedSystemsResponse { deployments }))
     }
 }

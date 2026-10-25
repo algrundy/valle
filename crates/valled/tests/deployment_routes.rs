@@ -52,13 +52,54 @@ world demo {
     assert!(
         error
             .to_string()
-            .contains("routed deployment is unavailable"),
+            .contains("dedupe routes are blocked until Vdupe admission is implemented"),
         "{error}"
     );
     let objects: Vec<_> = store.list(None).try_collect().await?;
     assert!(
         objects.is_empty(),
         "a rejected route published plan objects"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_acyclic_routes_are_accepted_and_published() -> anyhow::Result<()> {
+    let source = r#"
+system target {
+ version: 1.0.0
+ uses: valle:target@1.0.0
+ match: { all: [discovered-target] }
+ reads: [discovered-target]
+ writes: [document]
+}
+system extractor {
+ version: 1.0.0
+ uses: valle:extractor@1.0.0
+ match: { all: [document] }
+ reads: [document]
+ writes: [records]
+}
+world demo {
+ version: 1.0.0
+ systems: [target@1.0.0, extractor@1.0.0]
+ routes: [
+  {id: forward, from: target, to: extractor, contract: document, delivery: direct}
+ ]
+}
+"#;
+    let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle))?;
+    let store = Arc::new(InMemory::new());
+    let deployments = Deployer::with_store(config(), store.clone())
+        .deploy(&manifest.manifest_digest, &manifest)
+        .await?;
+    assert_eq!(deployments.len(), 1);
+    assert_eq!(deployments[0].world_id, "demo");
+
+    let objects: Vec<_> = store.list(None).try_collect().await?;
+    assert!(
+        !objects.is_empty(),
+        "direct route deployment must publish plan objects"
     );
     Ok(())
 }

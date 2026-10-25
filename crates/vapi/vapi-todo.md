@@ -11,7 +11,8 @@ VGate; VAPI must not grow another component registry.
 - VAPI validates and lowers drawings into Valang.
 - Valled accepts authoritative submissions and owns deployment.
 - VGate owns release identity, availability, policy, and signed metadata.
-- Composition drafts are currently in memory. That is demo-only behavior.
+- Composition drafts are immutable revisions in Valled's PostgreSQL when
+  `VAPI_DATABASE_URL` is set (memory only otherwise). Deploy names a saved revision.
 
 ## P0 — finish the Vux catalog contract
 
@@ -67,13 +68,19 @@ VGate; VAPI must not grow another component registry.
 
 ## P1 — durable composition storage
 
-- Replace the in-memory `ComposerStore` with the user PostgreSQL database.
+- [x] Drafts persist in Valled's PostgreSQL (`compositions`,
+  `composition_revisions`, migration 0020); every save is an immutable
+  revision, layout is stored beside but outside the content digest.
+- [x] `base_revision` optimistic concurrency is enforced in the database.
+- [x] Deploy names a saved revision; Vapi deploys its stored snapshot and
+  records space/composition/revision/digests in `composition_submissions`.
+- [x] Editing a draft never changes what a submitted revision deploys.
+- Still open: principals. `space_id` is client-supplied; `owner_id` and
+  `saved_by` columns exist but nothing sets or enforces them.
 - Scope all reads/writes by principal and space.
-- Retain `base_revision` optimistic concurrency.
-- Store composition and layout separately but transactionally.
-- Record the catalog digest used by the last plan/deployment.
-- Editing a draft must never mutate the meaning of a running deployment.
-- Add list, rename, archive, and history without abusing Valled deployment tables.
+- Add list, rename and archive. (Per-revision history is readable through
+  `LoadComposition.revision`; the catalog digest of each deployment is in
+  `composition_submissions`.)
 
 ## P1 — fact-builder contract
 

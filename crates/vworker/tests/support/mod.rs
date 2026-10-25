@@ -18,7 +18,7 @@ use valle_core::{
         HostCapability, WIT_CONTRACT_MEDIA_TYPE,
     },
     context::ExecutionContext,
-    jobs::{InvocationLimits, Job, TypedObjectRef},
+    jobs::{InvocationLimits, Job, NativeServiceTarget, TypedObjectRef},
     objects::{ContentDigest, ObjectRef, SignedObjectRef},
     plans::{ComponentBinding, TramPlan},
     releases::{COMPONENT_DESCRIPTOR_PAYLOAD_KIND, COMPONENT_DESCRIPTOR_SCHEMA_VERSION},
@@ -333,7 +333,7 @@ pub fn tram_with_scope(
         tram_id: "extract".into(),
         bindings,
         systems: vec![],
-        // Phase 1 attaches routes in Valled only; vworker does not dispatch yet.
+        // Routes are dispatched by Vroster from worker outputs; vworker does not dispatch directly.
         routes: vec![],
         transport: TransportPlan {
             input: InputTransport::Local,
@@ -404,12 +404,42 @@ pub fn job(binding_id: &str, descriptor_object: ObjectRef) -> anyhow::Result<Job
         idempotency_key: "csv-test-1".into(),
         execution: ExecutionContext::public("execution-1", "trace-1"),
         binding_id: binding_id.into(),
-        descriptor_ref: descriptor_ref(descriptor_object),
+        descriptor_ref: Some(descriptor_ref(descriptor_object)),
+        native_service: None,
         inputs: vec![TypedObjectRef {
             contract: ContractId::declared("document.csv")?,
             object: object("companies.csv", "text/csv")?,
         }],
         attempt: 0,
+        workflow: None,
+    })
+}
+
+/// A service-lane job: it names the native service its binding runs and,
+/// unlike a component job, carries no WASM descriptor at all.
+pub fn service_job(binding_id: &str) -> anyhow::Result<Job> {
+    Ok(Job {
+        schema_version: 2,
+        id: "job-1".into(),
+        idempotency_key: "csv-test-1".into(),
+        execution: ExecutionContext::public("execution-1", "trace-1"),
+        binding_id: binding_id.into(),
+        descriptor_ref: None,
+        native_service: Some(NativeServiceTarget {
+            service_id: ComponentId::declared("valle.csv-to-json")?,
+            version: ComponentVersion::declared("0.1.0")?,
+            image: valle_core::services::OciImageReference::pinned(
+                "registry.local/valle/csv-service",
+                ContentDigest::sha256("c".repeat(64))?,
+            )?,
+            transform: None,
+        }),
+        inputs: vec![TypedObjectRef {
+            contract: ContractId::declared("document.csv")?,
+            object: object("companies.csv", "text/csv")?,
+        }],
+        attempt: 0,
+        workflow: None,
     })
 }
 

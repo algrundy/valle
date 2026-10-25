@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 valle_root=$(CDPATH= cd -- "$script_dir/.." && pwd)
-vux_root="$valle_root/vux"
+vux_root=${VUX_ROOT:-"$valle_root/../vux"}
 state_dir=${VUX_BUILDER_STATE_DIR:-"$valle_root/.local-vux-builder"}
 mode=${1:-demo}
 
@@ -52,6 +52,7 @@ wait_for_url() {
 }
 
 ensure_frontend_dependencies() {
+  [[ -f "$vux_root/package.json" ]] || die "Vux repository missing at $vux_root (set VUX_ROOT if it lives elsewhere)"
   require_command npm
   if [[ ! -d "$vux_root/node_modules" ]]; then
     say "Installing Vux dependencies"
@@ -141,8 +142,10 @@ Usage: ./scripts/vux-builder.sh [demo|live]
 
   live  Start the real VGate -> VAPI -> Vux path. VGate must already be
         healthy, or VGATE_CONFIG must point to a configured vgate.toml.
-        VAPI_VGATE_TOKEN is required. Set VAPI_DATABASE_URL as well if you
-        want Deploy to submit into Valled's PostgreSQL inbox.
+        VAPI_VGATE_TOKEN is required. Set VAPI_DATABASE_URL as well to keep
+        saved drafts (as immutable revisions) in Valled's PostgreSQL and to
+        let Deploy submit a saved revision into Valled's inbox. Without it,
+        drafts live in Vapi's memory and are lost when it restarts.
 
 Examples:
   ./scripts/vux-builder.sh demo

@@ -28,6 +28,8 @@ struct StreamSpec {
     name: &'static str,
     subjects: &'static [&'static str],
     retention: RetentionPolicy,
+    discard: async_nats::jetstream::stream::DiscardPolicy,
+    max_age_zero: bool,
 }
 
 const STREAMS: &[StreamSpec] = &[
@@ -35,21 +37,32 @@ const STREAMS: &[StreamSpec] = &[
         name: RUNS_STREAM,
         subjects: &["valle.deployments.*.runners.*.runs"],
         retention: RetentionPolicy::WorkQueue,
+        discard: async_nats::jetstream::stream::DiscardPolicy::New,
+        max_age_zero: true,
     },
     StreamSpec {
         name: COMMANDS_STREAM,
         subjects: &["valle.deployments.*.runners.*.commands"],
         retention: RetentionPolicy::Limits,
+        discard: async_nats::jetstream::stream::DiscardPolicy::New,
+        max_age_zero: true,
     },
     StreamSpec {
         name: DEAD_LETTER_STREAM,
-        subjects: &["valle.deployments.*.runners.*.runs.dead"],
+        subjects: &[
+            "valle.deployments.*.runners.*.runs.dead",
+            "valle.deployments.*.runners.*.commands.dead",
+        ],
         retention: RetentionPolicy::Limits,
+        discard: async_nats::jetstream::stream::DiscardPolicy::New,
+        max_age_zero: false,
     },
     StreamSpec {
         name: AUDIT_STREAM,
         subjects: &["valle.audit.>"],
         retention: RetentionPolicy::Limits,
+        discard: async_nats::jetstream::stream::DiscardPolicy::Old,
+        max_age_zero: false,
     },
 ];
 
@@ -134,6 +147,61 @@ impl RuntimeTopology {
         Ok(())
     }
 
+    pub async fn check_result_stream_retention(&self) -> anyhow::Result<()> {
+        let mut stream = match self.jetstream.get_stream(COMMANDS_STREAM).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                anyhow::bail!("could not inspect stream `{COMMANDS_STREAM}`: {error}");
+            }
+        };
+
+        let info = stream.info().await.map_err(|error| {
+            anyhow::anyhow!("could not inspect stream info for `{COMMANDS_STREAM}`: {error}")
+        })?;
+
+        anyhow::ensure!(
+            info.config.retention != RetentionPolicy::Interest,
+            "result stream `{COMMANDS_STREAM}` must not use Interest retention (would drop backlogs)"
+        );
+        anyhow::ensure!(
+            info.config.discard == async_nats::jetstream::stream::DiscardPolicy::New
+                || info.config.max_age.is_zero(),
+            "result stream `{COMMANDS_STREAM}` must retain unconsumed results without silent loss"
+        );
+        Ok(())
+    }
+
+    pub async fn check_result_consumers_ready(
+        &self,
+        plan: &valle_core::workflow::WorkflowPlan,
+    ) -> anyhow::Result<bool> {
+        let stream = match self.jetstream.get_stream(COMMANDS_STREAM).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                anyhow::bail!("could not inspect stream `{COMMANDS_STREAM}`: {error}");
+            }
+        };
+
+        let mut workflow_runners = std::collections::BTreeSet::new();
+        for route in &plan.routes {
+            workflow_runners.insert(route.from_tram_id.as_str());
+            workflow_runners.insert(route.to_tram_id.as_str());
+        }
+
+        for runner in workflow_runners {
+            let consumer_name =
+                valle_core::workflow::workflow_consumer_name(&plan.deployment_id, runner);
+            match stream.consumer_info(&consumer_name).await {
+                Ok(_) => {}
+                Err(error) if consumer_info_not_found(&error) => return Ok(false),
+                Err(error) => {
+                    anyhow::bail!("could not inspect consumer `{consumer_name}`: {error}");
+                }
+            }
+        }
+        Ok(true)
+    }
+
     async fn ensure_streams(
         &self,
         specs: &[StreamSpec],
@@ -155,11 +223,19 @@ impl RuntimeTopology {
             .map(|subject| (*subject).to_owned())
             .collect::<Vec<_>>();
 
+        let max_age = if spec.max_age_zero {
+            Duration::ZERO
+        } else {
+            self.stream_max_age
+        };
+
         let create_config = async_nats::jetstream::stream::Config {
             name: spec.name.to_owned(),
             subjects: desired_subjects.clone(),
             retention: spec.retention,
-            max_age: self.stream_max_age,
+            discard: spec.discard,
+            max_age,
+            storage: async_nats::jetstream::stream::StorageType::File,
             ..Default::default()
         };
 
@@ -181,14 +257,16 @@ impl RuntimeTopology {
 
         let needs_update = existing.subjects != desired_subjects
             || existing.retention != spec.retention
-            || existing.max_age != self.stream_max_age;
+            || existing.discard != spec.discard
+            || existing.max_age != max_age;
 
         if needs_update {
             // Preserve settings we don't explicitly own.
             let mut updated = existing;
             updated.subjects = desired_subjects;
             updated.retention = spec.retention;
-            updated.max_age = self.stream_max_age;
+            updated.discard = spec.discard;
+            updated.max_age = max_age;
 
             self.jetstream
                 .update_stream(&updated)
@@ -239,6 +317,20 @@ impl RuntimeTopology {
                 }
                 Err(error) => {
                     anyhow::bail!("could not delete consumer `{consumer}`: {error}");
+                }
+            }
+        }
+
+        if let Ok(cmd_stream) = self.jetstream.get_stream(COMMANDS_STREAM).await {
+            for runner in &deployment.runners {
+                let consumer_name = valle_core::workflow::workflow_consumer_name(
+                    &deployment.deployment_id.to_string(),
+                    &runner.plan.tram_id,
+                );
+                match cmd_stream.delete_consumer(&consumer_name).await {
+                    Ok(_) => consumers_removed.push(consumer_name),
+                    Err(error) if consumer_does_not_exist(&error) => {}
+                    Err(_) => {}
                 }
             }
         }

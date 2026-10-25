@@ -9,6 +9,7 @@ use std::sync::{
 use async_trait::async_trait;
 use uuid::Uuid;
 use valang::{CompileOptions, LanguageProfile, ValangManifest};
+use valle_core::services::NativeServiceDescriptor;
 
 use crate::{
     data::pgsql::postgres::PostgresRepository,
@@ -42,6 +43,8 @@ fn one_world_source(world_id: &str) -> String {
         r#"
 system worker {{
   version: 1.0.0
+  uses: valle:worker@1.0.0
+  match: {{ all: [raw] }}
   reads: [raw]
   writes: [processed]
   run-on: worker
@@ -59,6 +62,8 @@ fn two_world_source(first: &str, second: &str) -> String {
         r#"
 system worker {{
   version: 1.0.0
+  uses: valle:worker@1.0.0
+  match: {{ all: [raw] }}
   reads: [raw]
   writes: [processed]
   run-on: worker
@@ -80,9 +85,27 @@ async fn compile_and_stage(
     ValangManifest,
     Vec<DeploymentPlan>,
 )> {
+    compile_and_stage_with_services(repository, source, &[]).await
+}
+
+/// Stages exactly what the daemon would after `Deployer::deploy`: compiled
+/// runners with their native services resolved and attached.
+pub(super) async fn compile_and_stage_with_services(
+    repository: &PostgresRepository,
+    source: &str,
+    native_services: &[NativeServiceDescriptor],
+) -> anyhow::Result<(
+    ValangSubmission,
+    String,
+    ValangManifest,
+    Vec<DeploymentPlan>,
+)> {
     let manifest = valang::compile(source, CompileOptions::system(LanguageProfile::Valle))?;
     let digest = repository.component_manifest(source, &manifest).await?;
-    let deployments = planner::compile(&digest, &manifest, &deployment_config())?;
+    let mut deployments = planner::compile(&digest, &manifest, &deployment_config())?;
+    if !native_services.is_empty() {
+        planner::attach_native_services(&manifest, &mut deployments, native_services)?;
+    }
 
     let submission = ValangSubmission {
         id: Uuid::now_v7(),
@@ -99,8 +122,9 @@ async fn compile_and_stage(
     // inserting straight into 'pending'.
     sqlx::query(
         "INSERT INTO virlang_submissions \
-         (id, source, source_digest, profile, author_plane, tenant_id, submitted_by, status) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'compiling')",
+         (id, source, source_digest, profile, author_plane, tenant_id, submitted_by, \
+          idempotency_key, status) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $1::text, 'compiling')",
     )
     .bind(submission.id)
     .bind(&submission.source)
@@ -124,7 +148,7 @@ async fn compile_and_stage(
 /// `actuate_and_verify` would after a successful `apply()`, without needing
 /// a real actuator: writes `deployment_workers.status` and the aggregate
 /// `system_deployments.status`.
-async fn mark_healthy(
+pub(super) async fn mark_healthy(
     repository: &PostgresRepository,
     actuator: &dyn RuntimeActuator,
     deployment: &DeploymentPlan,
@@ -141,7 +165,10 @@ async fn mark_healthy(
     Ok(())
 }
 
-async fn activation_state(repository: &PostgresRepository, deployment_id: Uuid) -> String {
+pub(super) async fn activation_state(
+    repository: &PostgresRepository,
+    deployment_id: Uuid,
+) -> String {
     sqlx::query_scalar("SELECT activation_state FROM system_deployments WHERE id = $1")
         .bind(deployment_id)
         .fetch_one(repository.pool())
@@ -161,14 +188,14 @@ async fn desired_and_status(
 }
 
 #[derive(Default)]
-struct TestActuator {
+pub(super) struct TestActuator {
     healthy: AtomicBool,
     drained: AtomicBool,
     cleaned_up: std::sync::Mutex<Vec<Uuid>>,
 }
 
 impl TestActuator {
-    fn healthy() -> Self {
+    pub(super) fn healthy() -> Self {
         Self {
             healthy: AtomicBool::new(true),
             ..Default::default()
@@ -250,7 +277,7 @@ impl RuntimeActuator for TestActuator {
     }
 }
 
-fn connect_url() -> String {
+pub(super) fn connect_url() -> String {
     std::env::var("VALLED_TEST_DATABASE_URL")
         .expect("VALLED_TEST_DATABASE_URL must be set for database tests")
 }
@@ -455,7 +482,7 @@ async fn candidate_failure_leaves_the_active_revision_untouched() {
         .abort_manifest_deployments(
             submission2.id,
             &digest2,
-            &failing_actuator,
+            Some(&failing_actuator),
             &deployments2,
             "candidate did not become healthy",
         )
@@ -705,5 +732,117 @@ async fn desired_replicas_outside_the_band_is_rejected() {
             .to_string()
             .contains("deployment_workers_desired_within_bounds"),
         "unexpected error: {error}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
+async fn a_promoted_service_runner_installs_its_binding_as_schedulable() {
+    use super::transform_catalog_test::{
+        promote_vtransform_world, register_and_activate, unique_namespace,
+    };
+    let repository = crate::cli::connect(&connect_url()).await.unwrap();
+    let namespace = unique_namespace();
+    let world_id = format!("test-service-plan-{}", Uuid::now_v7());
+    register_and_activate(&repository, &namespace, 1, "fact-candidate-v1").await;
+    let deployment = promote_vtransform_world(&repository, &world_id, &namespace).await;
+
+    // A service runner has no `plan.systems`; its binding must still become
+    // scheduling authority, owned by the revision that installed it.
+    let owner: Uuid = sqlx::query_scalar(
+        "SELECT deployment_id FROM active_ecs_system_plans \
+         WHERE world_id = $1 AND system_id = 'transform_table'",
+    )
+    .bind(&world_id)
+    .fetch_one(repository.pool())
+    .await
+    .unwrap();
+    assert_eq!(owner, deployment.deployment_id);
+    let service = repository
+        .resolve_active_native_service(&world_id, "transform_table")
+        .await
+        .unwrap();
+    assert_eq!(service.deployment_id, deployment.deployment_id);
+    assert_eq!(
+        service.native.descriptor.service_id.as_str(),
+        "valle:vtransform"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
+async fn promotion_rechecks_transforms_and_a_refusal_keeps_the_old_revision_active() {
+    use super::transform_catalog_test::{
+        promote_vtransform_world, register_and_activate, unique_namespace, vtransform_descriptor,
+        vtransform_source,
+    };
+    let repository = crate::cli::connect(&connect_url()).await.unwrap();
+    let namespace = unique_namespace();
+    let world_id = format!("test-transform-promote-{}", Uuid::now_v7());
+    register_and_activate(&repository, &namespace, 1, "fact-candidate-v1").await;
+    let active = promote_vtransform_world(&repository, &world_id, &namespace).await;
+
+    // A second revision of the world is staged while the catalog is
+    // compatible...
+    let (submission, digest, _manifest, deployments) = compile_and_stage_with_services(
+        &repository,
+        &vtransform_source(&world_id, &namespace),
+        &[vtransform_descriptor()],
+    )
+    .await
+    .unwrap();
+    let candidate = &deployments[0];
+    let actuator = TestActuator::healthy();
+    mark_healthy(&repository, &actuator, candidate)
+        .await
+        .unwrap();
+
+    // ...then the operator activates a revision the binding cannot run, so
+    // the namespace has nothing compatible left by promotion time.
+    register_and_activate(&repository, &namespace, 2, "unrelated-output").await;
+    let error = repository
+        .promote_manifest_deployments(submission.id, &digest, &deployments)
+        .await
+        .expect_err("promotion must recheck the transform catalog");
+    assert!(error.to_string().contains("no active transform"), "{error}");
+
+    // The whole promotion rolled back: the old revision still routes work.
+    assert_eq!(
+        activation_state(&repository, active.deployment_id).await,
+        "active"
+    );
+    assert_eq!(
+        activation_state(&repository, candidate.deployment_id).await,
+        "candidate"
+    );
+    let owner: Uuid = sqlx::query_scalar(
+        "SELECT deployment_id FROM active_ecs_system_plans \
+         WHERE world_id = $1 AND system_id = 'transform_table'",
+    )
+    .bind(&world_id)
+    .fetch_one(repository.pool())
+    .await
+    .unwrap();
+    assert_eq!(owner, active.deployment_id);
+
+    // The daemon then aborts the refused candidate without touching the
+    // active revision.
+    repository
+        .abort_manifest_deployments(
+            submission.id,
+            &digest,
+            Some(&actuator),
+            &deployments,
+            "promotion refused",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        activation_state(&repository, candidate.deployment_id).await,
+        "inactive"
+    );
+    assert_eq!(
+        activation_state(&repository, active.deployment_id).await,
+        "active"
     );
 }

@@ -1,10 +1,13 @@
 //! Opt-in proof using an isolated SQLx test database and the real daemon.
 //! Object storage is in-memory; test actuation deliberately fails so
 //! we prove that runtime failures reach Vux, not fabricate Docker readiness.
-use super::{ComposerApi, submission_tests::request};
+use super::{ComposerApi, store::PgCompositionStore, submission_tests::request};
 use crate::{
     AppState,
-    proto::{GetCompositionSubmissionRequest, composer_service_server::ComposerService},
+    proto::{
+        GetCompositionSubmissionRequest, ListDeployedSystemsRequest,
+        composer_service_server::ComposerService,
+    },
 };
 use object_store::{ObjectStoreExt, memory::InMemory, path::Path};
 use sqlx::ConnectOptions;
@@ -25,6 +28,43 @@ use valled::{
 };
 
 struct FailingActuator;
+
+#[sqlx::test(migrations = "../valled/migrations")]
+#[ignore = "requires DATABASE_URL with permission to create an isolated test database"]
+async fn two_clients_share_one_pending_composition_submission(pool: sqlx::PgPool) {
+    let repository = PostgresRepository::new(pool.clone());
+    let first_api = ComposerApi::new(AppState::default())
+        .with_store(Arc::new(PgCompositionStore::new(pool.clone())))
+        .with_inbox(Arc::new(repository.clone()));
+    let second_api = ComposerApi::new(AppState::default())
+        .with_store(Arc::new(PgCompositionStore::new(pool)))
+        .with_inbox(Arc::new(repository));
+    let first = first_api
+        .commit_composition(Request::new(request(&first_api).await))
+        .await
+        .unwrap()
+        .into_inner();
+    let mut other_request = request(&second_api).await;
+    other_request.request_key = "second-client".into();
+    let second = second_api
+        .commit_composition(Request::new(other_request))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(second.replayed);
+    assert_eq!(first.submission_id, second.submission_id);
+    let listing = second_api
+        .list_deployed_systems(Request::new(ListDeployedSystemsRequest {
+            space_id: "sec-research".into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        listing.deployments.is_empty(),
+        "an inbox receipt is not a deployment"
+    );
+}
 
 #[tonic::async_trait]
 impl RuntimeActuator for FailingActuator {
@@ -88,17 +128,21 @@ impl RuntimeActuator for FailingActuator {
 #[ignore = "requires DATABASE_URL with permission to create an isolated test database"]
 async fn composer_inbox_daemon_publishes_plans_and_reports_actuation_failure(pool: sqlx::PgPool) {
     let repository = PostgresRepository::new(pool.clone());
-    let api = ComposerApi::new(AppState::default()).with_inbox(Arc::new(repository.clone()));
+    let api = ComposerApi::new(AppState::default())
+        .with_store(Arc::new(PgCompositionStore::new(pool.clone())))
+        .with_inbox(Arc::new(repository.clone()));
     let receipt = api
-        .commit_composition(Request::new(request()))
+        .commit_composition(Request::new(request(&api).await))
         .await
         .unwrap()
         .into_inner();
     assert!(receipt.accepted);
     assert!(receipt.deployment_id.is_empty());
-    let replay = ComposerApi::new(AppState::default())
-        .with_inbox(Arc::new(repository.clone()))
-        .commit_composition(Request::new(request()))
+    let restarted = ComposerApi::new(AppState::default())
+        .with_store(Arc::new(PgCompositionStore::new(pool.clone())))
+        .with_inbox(Arc::new(repository.clone()));
+    let replay = restarted
+        .commit_composition(Request::new(request(&restarted).await))
         .await
         .unwrap()
         .into_inner();

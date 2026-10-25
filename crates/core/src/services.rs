@@ -226,6 +226,171 @@ pub const NATIVE_SERVICE_INVOCATION_PATH: &str = "/v1/invoke";
 /// job rather than quietly at the first unfamiliar field.
 pub const NATIVE_SERVICE_PROTOCOL_VERSION: u32 = 1;
 
+/// Largest transform definition document Valled will store or a service will
+/// load. Definitions are small operator-authored JSON, not data.
+pub const MAXIMUM_TRANSFORM_DEFINITION_BYTES: usize = 256 * 1024;
+pub const TRANSFORM_DEFINITION_SCHEMA_VERSION: u32 = 1;
+const MAXIMUM_TRANSFORM_SQL_BYTES: usize = 64 * 1024;
+const MAXIMUM_TRANSFORM_IDENTIFIER_LENGTH: usize = 128;
+
+/// One exact, immutable transform revision selected for a service job.
+///
+/// Valled resolves the active revision when the job is scheduled and pins its
+/// digest here; activating another revision later never changes what a queued
+/// job or its retries execute. The digest is BLAKE3 over the definition's
+/// exact stored bytes, so the service can verify what it loaded rather than
+/// trusting a catalog row.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransformRef {
+    pub id: String,
+    pub revision: u32,
+    pub digest: ContentDigest,
+}
+
+impl TransformRef {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        validate_transform_identifier("transform id", &self.id)?;
+        anyhow::ensure!(self.revision > 0, "transform revision must be positive");
+        anyhow::ensure!(
+            self.digest.algorithm() == DigestAlgorithm::Blake3,
+            "transform digest must use blake3"
+        );
+        Ok(())
+    }
+}
+
+/// The catalog scope a transform revision is registered in. A binding is
+/// authorized for exactly one namespace; a job can only select transforms
+/// inside it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransformNamespace {
+    pub tenant_id: String,
+    pub space_id: String,
+}
+
+impl TransformNamespace {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        for (label, value) in [
+            ("transform tenant id", &self.tenant_id),
+            ("transform space id", &self.space_id),
+        ] {
+            validate_token(label, value)?;
+            anyhow::ensure!(
+                value.len() <= MAXIMUM_TRANSFORM_IDENTIFIER_LENGTH,
+                "{label} is too long"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Trusted, versioned transform owned by an operator, never by a work
+/// envelope. Its SQL is executable code: parsing and digesting it does not make
+/// it safe to run, and nothing here does run it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransformDefinition {
+    pub schema_version: u32,
+    pub id: String,
+    pub revision: u32,
+    pub input_contract: ContractId,
+    pub output_contract: ContractId,
+    pub sql: String,
+}
+
+impl TransformDefinition {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.schema_version == TRANSFORM_DEFINITION_SCHEMA_VERSION,
+            "unsupported transform schema version"
+        );
+        validate_transform_identifier("transform id", &self.id)?;
+        anyhow::ensure!(self.revision > 0, "transform revision must be positive");
+        anyhow::ensure!(!self.sql.trim().is_empty(), "transform SQL is empty");
+        anyhow::ensure!(
+            self.sql.len() <= MAXIMUM_TRANSFORM_SQL_BYTES,
+            "transform SQL is too large"
+        );
+        anyhow::ensure!(!self.sql.contains('\0'), "transform SQL contains NUL");
+        Ok(())
+    }
+}
+
+/// A definition parsed from, and bound to, its exact bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedTransformDefinition {
+    pub digest: ContentDigest,
+    pub definition: TransformDefinition,
+}
+
+impl VerifiedTransformDefinition {
+    /// Parses one definition and digests the bytes it came from. Whitespace
+    /// is significant: the digest names these bytes, not a normalized form.
+    pub fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
+        anyhow::ensure!(!bytes.is_empty(), "transform definition is empty");
+        anyhow::ensure!(
+            bytes.len() <= MAXIMUM_TRANSFORM_DEFINITION_BYTES,
+            "transform definition exceeds {MAXIMUM_TRANSFORM_DEFINITION_BYTES} bytes"
+        );
+        let definition: TransformDefinition = serde_json::from_slice(bytes)?;
+        definition.validate()?;
+        Ok(Self {
+            digest: ContentDigest::blake3(blake3::hash(bytes).to_hex().to_string())?,
+            definition,
+        })
+    }
+
+    /// Re-parses stored bytes and refuses them unless they still hash to the
+    /// digest they were recorded under.
+    pub fn verify(bytes: &[u8], expected: &ContentDigest) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            expected.algorithm() == DigestAlgorithm::Blake3,
+            "transform digest must use blake3"
+        );
+        let verified = Self::parse(bytes)?;
+        anyhow::ensure!(
+            verified.digest == *expected,
+            "transform definition bytes do not match their digest"
+        );
+        Ok(verified)
+    }
+
+    pub fn reference(&self) -> TransformRef {
+        TransformRef {
+            id: self.definition.id.clone(),
+            revision: self.definition.revision,
+            digest: self.digest.clone(),
+        }
+    }
+
+    pub fn matches(&self, reference: &TransformRef) -> bool {
+        self.definition.id == reference.id
+            && self.definition.revision == reference.revision
+            && self.digest == reference.digest
+    }
+}
+
+/// The grammar of a transform id, as a caller may name one.
+pub fn validate_transform_id(value: &str) -> anyhow::Result<()> {
+    validate_transform_identifier("transform id", value)
+}
+
+fn validate_transform_identifier(label: &str, value: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !value.is_empty() && value.len() <= MAXIMUM_TRANSFORM_IDENTIFIER_LENGTH,
+        "{label} must contain between 1 and {MAXIMUM_TRANSFORM_IDENTIFIER_LENGTH} characters"
+    );
+    anyhow::ensure!(
+        value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')),
+        "{label} may contain only ASCII letters, digits, '.', '_', and '-'"
+    );
+    Ok(())
+}
+
 /// One unit of work, handed from Vworker to its colocated native service.
 ///
 /// Everything here the service already had the authority to act on: the
@@ -235,7 +400,7 @@ pub const NATIVE_SERVICE_PROTOCOL_VERSION: u32 = 1;
 /// deserializes would be authorizing itself.
 ///
 /// What is deliberately absent matters as much: no NATS subject, no plan
-/// location, no credential, no Valang.
+/// location, no credential, no Valang, no SQL.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeServiceInvocation {
@@ -249,6 +414,10 @@ pub struct NativeServiceInvocation {
     /// resolves it in its own plan and refuses anything it does not find.
     pub binding_id: String,
     pub inputs: Vec<TypedObjectRef>,
+    /// The exact transform revision Valled pinned when it scheduled the job.
+    /// Absent for services that do not execute catalog transforms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<TransformRef>,
 }
 
 impl NativeServiceInvocation {
@@ -267,6 +436,9 @@ impl NativeServiceInvocation {
             !self.inputs.is_empty(),
             "native service invocation has no inputs"
         );
+        if let Some(transform) = &self.transform {
+            transform.validate()?;
+        }
         Ok(())
     }
 }
@@ -465,6 +637,60 @@ mod tests {
         let mut service = descriptor()?;
         service.emits.clear();
         assert!(service.validate().is_err());
+        Ok(())
+    }
+
+    fn transform_bytes() -> Vec<u8> {
+        br#"{"schema_version":1,"id":"example-table","revision":2,"input_contract":"document","output_contract":"fact-candidate-v1","sql":"SELECT 1"}"#.to_vec()
+    }
+
+    #[test]
+    fn a_transform_definition_is_bound_to_its_exact_bytes() -> anyhow::Result<()> {
+        let bytes = transform_bytes();
+        let verified = VerifiedTransformDefinition::parse(&bytes)?;
+        assert_eq!(
+            verified.digest.hex(),
+            blake3::hash(&bytes).to_hex().as_str()
+        );
+        assert!(verified.matches(&verified.reference()));
+        VerifiedTransformDefinition::verify(&bytes, &verified.digest)?;
+
+        let mut reformatted = bytes.clone();
+        reformatted.push(b'\n');
+        assert!(VerifiedTransformDefinition::verify(&reformatted, &verified.digest).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_transform_definition_rejects_unknown_fields_and_bad_ids() {
+        let unknown = br#"{"schema_version":1,"id":"x","revision":1,"input_contract":"document","output_contract":"fact-candidate-v1","sql":"SELECT 1","url":"http://x"}"#;
+        assert!(VerifiedTransformDefinition::parse(unknown).is_err());
+        let bad_id = br#"{"schema_version":1,"id":"../x","revision":1,"input_contract":"document","output_contract":"fact-candidate-v1","sql":"SELECT 1"}"#;
+        assert!(VerifiedTransformDefinition::parse(bad_id).is_err());
+        assert!(
+            VerifiedTransformDefinition::parse(&vec![b' '; MAXIMUM_TRANSFORM_DEFINITION_BYTES + 1])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_invocation_without_a_transform_keeps_its_wire_shape() -> anyhow::Result<()> {
+        let invocation = NativeServiceInvocation {
+            schema_version: NATIVE_SERVICE_PROTOCOL_VERSION,
+            job_id: "job-1".into(),
+            idempotency_key: "key-1".into(),
+            execution: ExecutionContext::public("execution-1", "trace-1"),
+            binding_id: "reader".into(),
+            inputs: vec![TypedObjectRef {
+                contract: ContractId::declared("document")?,
+                object: object("application/json")?,
+            }],
+            transform: None,
+        };
+        let wire = serde_json::to_value(&invocation)?;
+        assert!(wire.get("transform").is_none());
+        let decoded: NativeServiceInvocation = serde_json::from_value(wire)?;
+        assert_eq!(decoded, invocation);
         Ok(())
     }
 

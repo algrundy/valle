@@ -9,6 +9,7 @@ description = "Durable fetch deduplication and outbox service for Valle"
 anyhow = "1"
 async-nats = "0.44"
 blake3 = "1"
+chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
@@ -18,3 +19,4 @@ tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "signal"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 valle_core = { package = "core", path = "../core" }
+vcapture = { path = "../vcapture" }

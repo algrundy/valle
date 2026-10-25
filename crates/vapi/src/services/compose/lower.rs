@@ -6,6 +6,7 @@ use crate::{
     services::compose::{
         aux::{comma, settings_block, slug, symbol_anchor},
         proto::Lowering,
+        validation::composition::is_entry,
     },
     vgate::ComponentMap,
 };
@@ -98,6 +99,11 @@ pub fn lower_with_components(
         // work. Its request object gives the scheduler a real input contract.
         if item.inputs.is_empty() {
             read_list.insert(format!("{name}-request"));
+        } else if is_entry(composition, &symbol.id) {
+            // Nothing upstream: scheduled work carries the declared inputs.
+            for port in &item.inputs {
+                read_list.insert(port.contract.as_str().to_owned());
+            }
         }
         let mut write_list = writes.get(&symbol.id).cloned().unwrap_or_default();
         // Unconnected outputs remain part of the component's contract.

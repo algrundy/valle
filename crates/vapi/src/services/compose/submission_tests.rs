@@ -4,19 +4,21 @@ use super::{
 use crate::{
     AppState,
     proto::{
-        CommitCompositionRequest, CommitIntent, GetCompositionSubmissionRequest,
-        composer_service_server::ComposerService,
+        CommitCompositionRequest, CommitIntent, Composition, GetCompositionSubmissionRequest,
+        LoadCompositionRequest, SaveCompositionRequest, composer_service_server::ComposerService,
     },
 };
 use std::sync::{Arc, Mutex};
 use tonic::{Code, Request, Status};
 use valled::proto::domain::{
-    NewSubmission, SubmissionOutcome, SubmissionReceipt, SubmissionStatus,
+    CompositionSource, NewSubmission, SubmissionOutcome, SubmissionReceipt, SubmissionStatus,
 };
 
 #[derive(Default)]
 pub(super) struct TestInbox {
     pub rows: Mutex<Vec<NewSubmission>>,
+    /// What each created submission recorded about its saved revision.
+    pub sources: Mutex<Vec<(uuid::Uuid, CompositionSource)>>,
     pub observation: Mutex<Option<SubmissionStatus>>,
     pub unavailable: bool,
 }
@@ -47,7 +49,13 @@ fn status_selects_the_latest_deployment_per_world_even_if_history_is_unordered()
 
 #[tonic::async_trait]
 impl SubmissionInbox for TestInbox {
-    async fn submit(&self, row: &NewSubmission) -> Result<SubmissionReceipt, Status> {
+    async fn submit_composition(
+        &self,
+        row: &NewSubmission,
+        _world_id: &str,
+        key_prefix: &str,
+        source: &CompositionSource,
+    ) -> Result<SubmissionReceipt, Status> {
         if self.unavailable {
             return Err(Status::unavailable("test database unavailable"));
         }
@@ -66,13 +74,58 @@ impl SubmissionInbox for TestInbox {
                 outcome: SubmissionOutcome::Replayed,
             });
         }
+        if let Some(existing) = rows.iter().find(|old| {
+            old.tenant_id == row.tenant_id
+                && old.idempotency_key.starts_with(&format!("{key_prefix}:"))
+        }) {
+            if existing.source_digest != row.source_digest {
+                return Err(Status::already_exists(
+                    "a submission for this world is in progress",
+                ));
+            }
+            return Ok(SubmissionReceipt {
+                submission_id: existing.id,
+                status: "pending".into(),
+                source_digest: existing.source_digest.clone(),
+                outcome: SubmissionOutcome::Replayed,
+            });
+        }
         rows.push(row.clone());
+        self.sources.lock().unwrap().push((row.id, source.clone()));
         Ok(SubmissionReceipt {
             submission_id: row.id,
             status: "pending".into(),
             source_digest: row.source_digest.clone(),
             outcome: SubmissionOutcome::Created,
         })
+    }
+    async fn composition_source(
+        &self,
+        id: uuid::Uuid,
+    ) -> Result<Option<CompositionSource>, Status> {
+        Ok(self
+            .sources
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(submission, _)| *submission == id)
+            .map(|(_, source)| source.clone()))
+    }
+    async fn latest_composition_source(
+        &self,
+        space_id: &str,
+        composition_id: &str,
+    ) -> Result<Option<CompositionSource>, Status> {
+        Ok(self
+            .sources
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(_, source)| {
+                source.space_id == space_id && source.composition_id == composition_id
+            })
+            .map(|(_, source)| source.clone()))
     }
     async fn status(&self, id: uuid::Uuid) -> Result<Option<SubmissionStatus>, Status> {
         Ok(self
@@ -82,22 +135,58 @@ impl SubmissionInbox for TestInbox {
             .clone()
             .filter(|row| row.submission_id == id))
     }
+    async fn running_deployments(
+        &self,
+        _space_id: &str,
+    ) -> Result<Vec<valled::proto::domain::RunningDeploymentStatus>, Status> {
+        Ok(vec![])
+    }
 }
 
-pub(super) fn request() -> CommitCompositionRequest {
-    let composition = complete_composition();
+/// Saves `composition` as the next revision through the public API and
+/// returns the deploy request a client sends for exactly that revision.
+pub(super) async fn saved_request(
+    api: &ComposerApi,
+    composition: Composition,
+) -> CommitCompositionRequest {
+    let base = api
+        .load_composition(Request::new(LoadCompositionRequest {
+            space_id: composition.space_id.clone(),
+            composition_id: composition.composition_id.clone(),
+            revision: 0,
+        }))
+        .await
+        .map_or(0, |document| document.into_inner().revision);
+    let saved = api
+        .save_composition(Request::new(SaveCompositionRequest {
+            composition: Some(composition.clone()),
+            layout: None,
+            base_revision: base,
+        }))
+        .await
+        .expect("save succeeds")
+        .into_inner();
+    assert!(!saved.conflict);
     CommitCompositionRequest {
         expected_composition_digest: resolve(&composition).composition_digest,
-        composition: Some(composition),
+        space_id: composition.space_id,
+        composition_id: composition.composition_id,
+        revision: saved.revision,
+        composition: None,
         intent: CommitIntent::Deploy as i32,
         request_key: "one-attempt".into(),
     }
 }
 
+pub(super) async fn request(api: &ComposerApi) -> CommitCompositionRequest {
+    saved_request(api, complete_composition()).await
+}
+
 #[tokio::test]
 async fn missing_or_unavailable_database_never_returns_a_fake_acceptance() {
-    let error = ComposerApi::new(AppState::default())
-        .commit_composition(Request::new(request()))
+    let api = ComposerApi::new(AppState::default());
+    let error = api
+        .commit_composition(Request::new(request(&api).await))
         .await
         .unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
@@ -106,7 +195,7 @@ async fn missing_or_unavailable_database_never_returns_a_fake_acceptance() {
         ..Default::default()
     }));
     assert_eq!(
-        api.commit_composition(Request::new(request()))
+        api.commit_composition(Request::new(request(&api).await))
             .await
             .unwrap_err()
             .code(),
@@ -118,7 +207,7 @@ async fn missing_or_unavailable_database_never_returns_a_fake_acceptance() {
 async fn invalid_requests_never_reach_the_inbox() {
     let inbox = Arc::new(TestInbox::default());
     let api = ComposerApi::new(AppState::default()).with_inbox(inbox.clone());
-    let mut missing_key = request();
+    let mut missing_key = request(&api).await;
     missing_key.request_key.clear();
     assert_eq!(
         api.commit_composition(Request::new(missing_key))
@@ -132,7 +221,7 @@ async fn invalid_requests_never_reach_the_inbox() {
         CommitIntent::Retire,
         CommitIntent::Redeploy,
     ] {
-        let mut unsupported = request();
+        let mut unsupported = request(&api).await;
         unsupported.intent = intent as i32;
         assert_eq!(
             api.commit_composition(Request::new(unsupported))
@@ -142,7 +231,7 @@ async fn invalid_requests_never_reach_the_inbox() {
             Code::Unimplemented
         );
     }
-    let mut stale = request();
+    let mut stale = request(&api).await;
     stale.expected_composition_digest.clear();
     assert!(
         !api.commit_composition(Request::new(stale))
@@ -151,10 +240,9 @@ async fn invalid_requests_never_reach_the_inbox() {
             .into_inner()
             .accepted
     );
-    let mut invalid = request();
-    invalid.composition.as_mut().unwrap().symbols[0].settings = None;
-    invalid.expected_composition_digest =
-        resolve(invalid.composition.as_ref().unwrap()).composition_digest;
+    let mut incomplete = complete_composition();
+    incomplete.symbols[0].settings = None;
+    let invalid = saved_request(&api, incomplete).await;
     assert!(
         !api.commit_composition(Request::new(invalid))
             .await
@@ -170,14 +258,13 @@ async fn changed_source_conflicts_but_another_space_has_its_own_identity() {
     let inbox = Arc::new(TestInbox::default());
     let api = ComposerApi::new(AppState::default()).with_inbox(inbox.clone());
     let original = api
-        .commit_composition(Request::new(request()))
+        .commit_composition(Request::new(request(&api).await))
         .await
         .unwrap()
         .into_inner();
-    let mut changed = request();
-    changed.composition.as_mut().unwrap().symbols[0].label = "Other filings".into();
-    changed.expected_composition_digest =
-        resolve(changed.composition.as_ref().unwrap()).composition_digest;
+    let mut relabelled = complete_composition();
+    relabelled.symbols[0].label = "Other filings".into();
+    let changed = saved_request(&api, relabelled).await;
     assert_eq!(
         api.commit_composition(Request::new(changed))
             .await
@@ -185,10 +272,9 @@ async fn changed_source_conflicts_but_another_space_has_its_own_identity() {
             .code(),
         Code::AlreadyExists
     );
-    let mut other_space = request();
-    other_space.composition.as_mut().unwrap().space_id = "other-space".into();
-    other_space.expected_composition_digest =
-        resolve(other_space.composition.as_ref().unwrap()).composition_digest;
+    let mut elsewhere = complete_composition();
+    elsewhere.space_id = "other-space".into();
+    let other_space = saved_request(&api, elsewhere).await;
     let other = api
         .commit_composition(Request::new(other_space))
         .await
@@ -198,6 +284,27 @@ async fn changed_source_conflicts_but_another_space_has_its_own_identity() {
     let rows = inbox.rows.lock().unwrap();
     assert_ne!(rows[0].source_digest, rows[1].source_digest);
     assert_ne!(rows[0].idempotency_key, rows[1].idempotency_key);
+}
+
+#[tokio::test]
+async fn a_second_request_key_reuses_the_unfinished_world_submission() {
+    let inbox = Arc::new(TestInbox::default());
+    let api = ComposerApi::new(AppState::default()).with_inbox(inbox.clone());
+    let first = api
+        .commit_composition(Request::new(request(&api).await))
+        .await
+        .unwrap()
+        .into_inner();
+    let mut second_request = request(&api).await;
+    second_request.request_key = "another-window".into();
+    let second = api
+        .commit_composition(Request::new(second_request))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(second.replayed);
+    assert_eq!(first.submission_id, second.submission_id);
+    assert_eq!(inbox.rows.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

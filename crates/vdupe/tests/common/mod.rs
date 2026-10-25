@@ -77,9 +77,11 @@ pub fn candidate(a: &Authority, signature: char) -> FetchCandidate {
                 idempotency_key: "producer-id".into(),
                 execution: ExecutionContext::public("exec-1", "trace-1"),
                 binding_id: a.binding_id.clone(),
-                descriptor_ref: a.descriptor_ref.clone(),
+                descriptor_ref: Some(a.descriptor_ref.clone()),
+                native_service: None,
                 inputs: vec![input],
                 attempt: 0,
+                workflow: None,
             },
         },
     }
@@ -104,5 +106,7 @@ pub fn result(a: &Authority, job: &str) -> ResultEnvelope {
             object: object(ContentDigest::blake3("b".repeat(64)).unwrap(), 10),
             emitted_records: 1,
         }],
+        execution: None,
+        workflow: None,
     }
 }

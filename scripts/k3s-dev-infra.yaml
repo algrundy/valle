@@ -1,0 +1,130 @@
+# Local-only backing services for scripts/k3s-dev.sh. Credentials are supplied
+# by the script's gitignored Secret, not stored in this manifest.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels: {app.kubernetes.io/part-of: valle-dev}
+spec:
+  selector: {app: valle-dev-postgres}
+  ports: [{name: postgres, port: 5432, targetPort: 5432}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  labels: {app.kubernetes.io/part-of: valle-dev}
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels: {app: valle-dev-postgres}
+  template:
+    metadata:
+      labels: {app: valle-dev-postgres}
+    spec:
+      containers:
+        - name: postgres
+          image: docker.io/library/postgres:17-alpine
+          env:
+            - {name: POSTGRES_DB, value: valle}
+            - {name: POSTGRES_USER, value: valle}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: valle-dev-infra, key: POSTGRES_PASSWORD}
+          ports: [{containerPort: 5432, name: postgres}]
+          readinessProbe:
+            exec: {command: [pg_isready, -U, valle, -d, valle]}
+            periodSeconds: 3
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nats
+  labels: {app.kubernetes.io/part-of: valle-dev}
+spec:
+  selector: {app: valle-dev-nats}
+  ports: [{name: nats, port: 4222, targetPort: 4222}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: nats
+  labels: {app.kubernetes.io/part-of: valle-dev}
+spec:
+  serviceName: nats
+  replicas: 1
+  selector:
+    matchLabels: {app: valle-dev-nats}
+  template:
+    metadata:
+      labels: {app: valle-dev-nats}
+    spec:
+      containers:
+        - name: nats
+          image: docker.io/library/nats:2.11-alpine
+          args: [-js, -sd, /data]
+          ports: [{containerPort: 4222, name: nats}]
+          readinessProbe:
+            tcpSocket: {port: 4222}
+            periodSeconds: 3
+          volumeMounts: [{name: data, mountPath: /data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio
+  labels: {app.kubernetes.io/part-of: valle-dev}
+spec:
+  selector: {app: valle-dev-minio}
+  ports: [{name: minio, port: 9000, targetPort: 9000}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: minio
+  labels: {app.kubernetes.io/part-of: valle-dev}
+spec:
+  serviceName: minio
+  replicas: 1
+  selector:
+    matchLabels: {app: valle-dev-minio}
+  template:
+    metadata:
+      labels: {app: valle-dev-minio}
+    spec:
+      containers:
+        - name: minio
+          image: cgr.dev/chainguard/minio:latest
+          args: [server, /data, --address, ':9000']
+          env:
+            - name: MINIO_ROOT_USER
+              valueFrom:
+                secretKeyRef: {name: valle-dev-infra, key: MINIO_ACCESS_KEY}
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: valle-dev-infra, key: MINIO_SECRET_KEY}
+          ports: [{containerPort: 9000, name: minio}]
+          readinessProbe:
+            httpGet: {path: /minio/health/ready, port: 9000}
+            periodSeconds: 3
+          volumeMounts: [{name: data, mountPath: /data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 1Gi}

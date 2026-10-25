@@ -1,14 +1,15 @@
-//! MinIO/S3 connection setup for the Parquet output bucket.
+//! Object-store connections for the staging (read) and evidence (write) stores.
 //!
-//! Mirrors `vworker::adapters::minio::MinioConnection` exactly (same env
+//! S3 mirrors `vworker::adapters::minio::MinioConnection` exactly (same env
 //! var names: `MINIO_ENDPOINT`, `MINIO_REGION`, `MINIO_ACCESS_KEY`,
 //! `MINIO_SECRET_KEY`, `MINIO_ALLOW_HTTP`) so the fleet shares one
 //! connection convention, without vnet taking a cross-daemon dependency on
-//! vworker's crate just to reuse ~15 lines.
+//! vworker's crate just to reuse ~15 lines. `file:///dir` selects a local
+//! filesystem store for development and tests.
 
 use std::sync::Arc;
 
-use object_store::{ObjectStore, aws::AmazonS3Builder};
+use object_store::{ObjectStore, aws::AmazonS3Builder, local::LocalFileSystem};
 
 pub struct MinioConnection {
     endpoint: String,
@@ -41,6 +42,18 @@ impl MinioConnection {
             .build()?;
         Ok(Arc::new(store))
     }
+}
+
+/// `file:///absolute/dir` or `s3://bucket`.
+pub fn open(url: &str) -> anyhow::Result<Arc<dyn ObjectStore>> {
+    if let Some(path) = url.strip_prefix("file://") {
+        std::fs::create_dir_all(path)?;
+        return Ok(Arc::new(LocalFileSystem::new_with_prefix(path)?));
+    }
+    let bucket = url
+        .strip_prefix("s3://")
+        .ok_or_else(|| anyhow::anyhow!("store url must be file:///dir or s3://bucket"))?;
+    MinioConnection::from_environment()?.bucket(bucket)
 }
 
 fn required(name: &str) -> anyhow::Result<String> {

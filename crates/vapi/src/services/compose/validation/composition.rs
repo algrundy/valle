@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     catalog,
-    proto::{Composition, Diagnostic, Symbol as ProtoSymbol},
+    proto::{Composition, Diagnostic, Severity, Symbol as ProtoSymbol},
     services::compose::{
         aux::{is_blank, symbol_anchor},
         feedback::feedback_link_ids,
@@ -377,11 +377,30 @@ pub fn validate_composition(
             continue;
         };
         let item = &release.descriptor.catalog;
+        // A symbol nothing feeds is where work enters the drawing: its inputs
+        // arrive through scheduling, the way an input-less source's request
+        // does. Lowering declares them as the system's reads.
+        let entry = is_entry(composition, &symbol.id);
 
         for port in item.inputs.iter() {
             let key = (symbol.id.clone(), port.name.clone());
 
-            if port.required && !fed_inputs.contains(&key) {
+            if port.required && !fed_inputs.contains(&key) && entry {
+                diagnostics.push(Diagnostic {
+                    code: "scheduled_input".into(),
+                    message: format!(
+                        "“{}” takes {} from scheduled work.",
+                        symbol.label,
+                        port.label.to_ascii_lowercase()
+                    ),
+                    severity: Severity::Info as i32,
+                    anchor: Some(symbol_anchor(&symbol.id)),
+                    remedy: format!(
+                        "After deploying, submit work carrying `{}`, or connect a source.",
+                        port.contract.as_str()
+                    ),
+                });
+            } else if port.required && !fed_inputs.contains(&key) {
                 diagnostics.push(error_diagnostic(
                     "unfed_input",
                     format!(
@@ -647,4 +666,12 @@ mod tests {
             "{diagnostics:#?}"
         );
     }
+}
+
+/// No link points at this symbol, so scheduled work is its only input.
+pub fn is_entry(composition: &Composition, symbol_id: &str) -> bool {
+    !composition
+        .links
+        .iter()
+        .any(|link| link.to_symbol_id == symbol_id)
 }

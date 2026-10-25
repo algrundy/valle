@@ -1,7 +1,10 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::{components::ContractId, jobs::Job, objects::ObjectRef, runtime::ComponentOutput};
+use crate::{
+    components::ContractId, context::ExecutionContext, jobs::Job, objects::ObjectRef,
+    runtime::ComponentOutput, workflow::WorkflowState,
+};
 
 /// The durable NATS payload for one unit of work. The outer identity prevents
 /// a valid job for one tram from being replayed into another tram's consumer.
@@ -27,7 +30,14 @@ impl WorkEnvelope {
             self.tram_id == tram_id,
             "work envelope tram does not match the pinned tram"
         );
-        self.job.validate()
+        self.job.validate()?;
+        if let Some(workflow) = &self.job.workflow {
+            anyhow::ensure!(
+                workflow.plan.world_id == self.system_id,
+                "workflow world does not match work envelope"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -43,6 +53,11 @@ pub struct ResultEnvelope {
     pub trace_id: String,
     pub binding_id: String,
     pub outputs: Vec<PublishedOutput>,
+    /// Present for routed results. Older result consumers can still read v1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<ExecutionContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<WorkflowState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -164,11 +164,7 @@ impl Fact {
     /// Human-readable labels for subject and object, when known. These are
     /// conveniences for a reader, never identity.
     #[must_use]
-    pub fn named(
-        mut self,
-        subject_name: Option<String>,
-        object_name: Option<String>,
-    ) -> Self {
+    pub fn named(mut self, subject_name: Option<String>, object_name: Option<String>) -> Self {
         self.subject_name = subject_name;
         self.object_name = object_name;
         self

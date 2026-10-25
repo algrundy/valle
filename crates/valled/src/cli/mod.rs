@@ -3,12 +3,16 @@
 //! component that compiles and plans.
 
 pub mod accept;
+pub mod ingress;
 pub mod reconcile;
 pub mod release;
 pub mod schedule;
+pub mod service_key;
 pub mod status;
 pub mod submit;
+pub mod transform;
 pub mod undeploy;
+pub mod workflow;
 
 use std::path::PathBuf;
 
@@ -43,12 +47,31 @@ pub enum Command {
     Release(ReleaseCommand),
     /// Schedule one unit of initial work against a deployed system.
     Schedule(ScheduleArgs),
+    /// Register, activate, and inspect operator-owned transform definitions.
+    #[command(subcommand)]
+    Transform(TransformCommand),
     /// Run the end-to-end acceptance check against a live stack.
     Acceptance(AcceptanceArgs),
     /// Stop a deployed world and remove its runtime instances, updating PostgreSQL.
     Undeploy(UndeployArgs),
     /// Reconcile live container state against recorded PostgreSQL status.
     Reconcile(ReconcileArgs),
+    /// Print the pinned workflow plan of a world's active deployment
+    /// (read-only; the exact plan `schedule` embeds and Vroster must load).
+    WorkflowPlan(WorkflowPlanArgs),
+    /// DEVELOPMENT ingress: upload a verified local original to MinIO and
+    /// print its TypedObjectRef, or verify a stored ObjectRef. Not VAPI.
+    #[command(subcommand)]
+    DevIngress(ingress::IngressCommand),
+    /// DEVELOPMENT: generate an age/X25519 service identity for sealing.
+    #[command(subcommand)]
+    ServiceKey(ServiceKeyCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ServiceKeyCommand {
+    /// Write a new private identity (0600) and print its public recipient.
+    Generate(service_key::ServiceKeyArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -85,6 +108,66 @@ pub struct ReleaseActivateArgs {
     pub database_url: String,
 }
 
+#[derive(Debug, Subcommand)]
+pub enum TransformCommand {
+    /// Store one immutable JSON definition revision in a namespace.
+    Register(TransformRegisterArgs),
+    /// Point a transform id at one registered revision.
+    Activate(TransformActivateArgs),
+    /// Print the revision a transform id currently resolves to.
+    Show(TransformShowArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct TransformNamespaceArgs {
+    /// Tenant that owns the catalog namespace.
+    #[arg(long, value_name = "TENANT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub tenant_id: String,
+    /// Space within the tenant; a binding is authorized for one space.
+    #[arg(long, value_name = "SPACE", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub space_id: String,
+    /// PostgreSQL connection string.
+    #[arg(long, env = "DATABASE_URL", default_value = submit::DEFAULT_DATABASE_URL)]
+    pub database_url: String,
+}
+
+#[derive(Debug, Args)]
+pub struct TransformRegisterArgs {
+    /// Path to a JSON transform definition; its exact bytes are stored.
+    #[arg(long, value_name = "PATH")]
+    pub file: PathBuf,
+    #[command(flatten)]
+    pub namespace: TransformNamespaceArgs,
+    /// Also make this revision the active one for its transform id.
+    #[arg(long)]
+    pub activate: bool,
+    /// Operator identity recorded with the change.
+    #[arg(long, env = "VALLED_OPERATOR", default_value = "valled-cli")]
+    pub operator: String,
+}
+
+#[derive(Debug, Args)]
+pub struct TransformActivateArgs {
+    #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub transform_id: String,
+    /// A revision already registered for this transform id.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub revision: u32,
+    #[command(flatten)]
+    pub namespace: TransformNamespaceArgs,
+    /// Operator identity recorded with the change.
+    #[arg(long, env = "VALLED_OPERATOR", default_value = "valled-cli")]
+    pub operator: String,
+}
+
+#[derive(Debug, Args)]
+pub struct TransformShowArgs {
+    #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub transform_id: String,
+    #[command(flatten)]
+    pub namespace: TransformNamespaceArgs,
+}
+
 #[derive(Debug, Args)]
 pub struct ScheduleArgs {
     /// Path to a JSON work document. See `cli::schedule::WorkFile`.
@@ -93,6 +176,9 @@ pub struct ScheduleArgs {
     /// PostgreSQL connection string.
     #[arg(long, env = "DATABASE_URL", default_value = submit::DEFAULT_DATABASE_URL)]
     pub database_url: String,
+    /// NATS server connection string, used to verify readiness of routed workflows.
+    #[arg(long, env = "NATS_URL", default_value = "nats://127.0.0.1:4222")]
+    pub nats_url: String,
 }
 
 #[derive(Debug, Args)]
@@ -166,6 +252,19 @@ pub struct UndeployArgs {
     pub world_id: Option<String>,
     /// Or a specific deployment to undeploy.
     #[arg(long, value_name = "UUID", conflicts_with = "world_id")]
+    pub deployment_id: Option<Uuid>,
+    /// PostgreSQL connection string.
+    #[arg(long, env = "DATABASE_URL", default_value = submit::DEFAULT_DATABASE_URL)]
+    pub database_url: String,
+}
+
+#[derive(Debug, Args)]
+pub struct WorkflowPlanArgs {
+    /// World whose active deployment's plan to print.
+    #[arg(long, value_name = "WORLD_ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub world_id: String,
+    /// Fail unless this is the deployment currently active for the world.
+    #[arg(long, value_name = "UUID")]
     pub deployment_id: Option<Uuid>,
     /// PostgreSQL connection string.
     #[arg(long, env = "DATABASE_URL", default_value = submit::DEFAULT_DATABASE_URL)]

@@ -21,11 +21,17 @@ service DocumentService {
 }
 
 service UploadService {
+  // Legacy session shape has no part transfer; calls fail explicitly rather
+  // than reporting a successful upload that never stored any bytes.
   rpc BeginUpload(BeginUploadRequest) returns (BeginUploadResponse);
   rpc CompleteUpload(CompleteUploadRequest) returns (CompleteUploadResponse);
+  // Bounded, verified ingress for a source PDF already held by the client.
+  rpc UploadDocument(UploadDocumentRequest) returns (UploadDocumentResponse);
 }
 
 service ExecutionService {
+  // Loopback development dispatch into an existing deployed world's root.
+  rpc ScheduleDocument(ScheduleDocumentRequest) returns (ScheduleDocumentResponse);
   rpc WatchExecution(WatchExecutionRequest) returns (stream ExecutionEvent);
 }
 
@@ -312,6 +318,52 @@ message CompleteUploadRequest {
 message CompleteUploadResponse {
   string document_id = 1;
   string status = 2;
+}
+
+message UploadDocumentRequest {
+  string filename = 1;
+  string declared_content_type = 2;
+  uint64 byte_length = 3;
+  string client_sha256 = 4;
+  bytes content = 5;
+}
+
+message ImmutableObjectReference {
+  string store_id = 1;
+  string bucket = 2;
+  string object_key = 3;
+  string digest_algorithm = 4;
+  string digest_hex = 5;
+  uint64 size_bytes = 6;
+  string media_type = 7;
+}
+
+message TypedObjectReference {
+  string contract = 1;
+  ImmutableObjectReference object = 2;
+}
+
+message UploadDocumentResponse {
+  string document_id = 1; // document:sha256:<original SHA-256>
+  string sha256 = 2;
+  bool already_present = 3;
+  TypedObjectReference input = 4;
+}
+
+message ScheduleDocumentRequest {
+  string world_id = 1;
+  string system_id = 2;
+  string source_sha256 = 3;
+  TypedObjectReference input = 4;
+}
+
+message ScheduleDocumentResponse {
+  string world_id = 1;
+  string system_id = 2;
+  string execution_id = 3;
+  string trace_id = 4;
+  string job_id = 5;
+  string dispatch_id = 6;
 }
 
 message WatchExecutionRequest { string execution_id = 1; }

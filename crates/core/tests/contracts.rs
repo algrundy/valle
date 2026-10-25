@@ -115,7 +115,8 @@ fn job() -> anyhow::Result<Job> {
         idempotency_key: "csv-test-1".into(),
         execution: ExecutionContext::public("execution-1", "trace-1"),
         binding_id: "csv-to-json".into(),
-        descriptor_ref: SignedObjectRef {
+        native_service: None,
+        descriptor_ref: Some(SignedObjectRef {
             payload_kind: "component_descriptor".into(),
             schema_version: 1,
             object: ObjectRef::immutable(
@@ -128,7 +129,7 @@ fn job() -> anyhow::Result<Job> {
             )?,
             signing_key_id: "development".into(),
             signature: vec![1],
-        },
+        }),
         inputs: vec![TypedObjectRef {
             contract: ContractId::declared("document.csv")?,
             object: ObjectRef::immutable(
@@ -141,6 +142,7 @@ fn job() -> anyhow::Result<Job> {
             )?,
         }],
         attempt: 0,
+        workflow: None,
     })
 }
 

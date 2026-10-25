@@ -216,7 +216,7 @@ impl Authority {
             "binding outside authority"
         );
         ensure!(
-            work.job.descriptor_ref == self.descriptor_ref,
+            work.job.descriptor_ref.as_ref() == Some(&self.descriptor_ref),
             "descriptor outside authority"
         );
         ensure!(

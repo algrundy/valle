@@ -724,52 +724,13 @@ async fn undeploy_phased_lifecycle_and_failure_retry() {
     let repository = crate::cli::connect(&url).await.unwrap();
 
     let world_id = format!("test-phased-{}", Uuid::now_v7());
-    let deployment_id = Uuid::now_v7();
-    let digest = format!("digest-{}", Uuid::now_v7());
-
-    // Insert deployment
-    sqlx::query(
-        "INSERT INTO system_manifests (digest, source_digest, source_size, manifest_size, manifest) \
-         VALUES ($1, 'src', 10, 10, '{}')",
-    )
-    .bind(&digest)
-    .execute(repository.pool())
-    .await
-    .unwrap();
-
-    sqlx::query(
-        "INSERT INTO system_manifest_systems (manifest_digest, system_id, ordinal) VALUES ($1, $2, 0)",
-    )
-    .bind(&digest)
-    .bind(&world_id)
-    .execute(repository.pool())
-    .await
-    .unwrap();
-
-    sqlx::query(
-        "INSERT INTO system_deployments (id, manifest_digest, system_id, tenant_id, target_cohort, desired_state, activation_state, status, revision) \
-         VALUES ($1, $2, $3, 'system', 'default', 'running', 'active', 'healthy', 1)",
-    )
-    .bind(deployment_id)
-    .bind(&digest)
-    .bind(&world_id)
-    .execute(repository.pool())
-    .await
-    .unwrap();
-
-    sqlx::query(
-        "INSERT INTO deployment_workers (deployment_id, manifest_digest, worker_id, worker_kind, minimum_replicas, baseline_replicas, maximum_replicas, desired_replicas, status) \
-         VALUES ($1, $2, 'w1', 'runner', 1, 1, 1, 1, 'healthy')",
-    )
-    .bind(deployment_id)
-    .bind(&digest)
-    .execute(repository.pool())
-    .await
-    .unwrap();
-
+    // Runtime cleanup needs a real pinned plan; a bare deployment must fail
+    // closed before the actuator is called.
+    let deployment = insert_planned_deployment(&repository, &world_id, 1).await;
+    let deployment_id = deployment.deployment_id;
     sqlx::query(
         "INSERT INTO runtime_instances (deployment_id, worker_id, replica, runtime_kind, instance_id, instance_name) \
-         VALUES ($1, 'w1', 0, 'mock', 'i1', 'valle-inst-0')",
+         VALUES ($1, 'worker', 0, 'mock', 'i1', 'valle-inst-0')",
     )
     .bind(deployment_id)
     .execute(repository.pool())
@@ -1044,4 +1005,72 @@ async fn desired_state_and_activation_state_must_stay_consistent() {
     )
     .await;
     assert!(inconsistent_stopped.is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires VALLED_TEST_DATABASE_URL"]
+async fn aborted_candidate_cleanup_is_retried_and_completed_failures_do_not_block_running_worlds() {
+    let url = std::env::var("VALLED_TEST_DATABASE_URL").unwrap();
+    let repository = crate::cli::connect(&url).await.unwrap();
+    let failed = insert_planned_deployment(
+        &repository,
+        &format!("failed-history-{}", Uuid::now_v7()),
+        1,
+    )
+    .await;
+    sqlx::query("UPDATE system_deployments SET desired_state='stopped', activation_state='inactive', status='failed', runtime_error='activation failed' WHERE id=$1")
+        .bind(failed.deployment_id).execute(repository.pool()).await.unwrap();
+    let mock = MockActuator {
+        fail_cleanup: AtomicBool::new(true),
+        healthy: AtomicBool::new(true),
+        ..Default::default()
+    };
+    let report = repository
+        .reconcile_runtime(&mock, None, Some(failed.deployment_id))
+        .await
+        .unwrap();
+    assert_eq!(report.deployments[0].status, "failed");
+    let stopped: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT stopped_at FROM system_deployments WHERE id=$1")
+            .bind(failed.deployment_id)
+            .fetch_one(repository.pool())
+            .await
+            .unwrap();
+    assert!(stopped.is_none());
+    mock.fail_cleanup.store(false, Ordering::SeqCst);
+    let report = repository
+        .reconcile_runtime(&mock, None, Some(failed.deployment_id))
+        .await
+        .unwrap();
+    assert_eq!(report.deployments[0].status, "failed");
+    let (status, stopped): (String, Option<chrono::DateTime<chrono::Utc>>) =
+        sqlx::query_as("SELECT status, stopped_at FROM system_deployments WHERE id=$1")
+            .bind(failed.deployment_id)
+            .fetch_one(repository.pool())
+            .await
+            .unwrap();
+    assert_eq!(status, "failed");
+    assert!(stopped.is_some());
+    let running = insert_planned_deployment(
+        &repository,
+        &format!("live-after-failure-{}", Uuid::now_v7()),
+        1,
+    )
+    .await;
+    let report = repository
+        .reconcile_runtime(&mock, None, None)
+        .await
+        .unwrap();
+    assert!(
+        report
+            .deployments
+            .iter()
+            .any(|d| d.deployment_id == running.deployment_id)
+    );
+    assert!(
+        !report
+            .deployments
+            .iter()
+            .any(|d| d.deployment_id == failed.deployment_id)
+    );
 }

@@ -1,5 +1,7 @@
 # Valle deployment runbook
 
+> Historical Docker runbook: the current daemon uses k3s. For the current deployed control plane and pipeline proof, use [Deployed k3s pipeline](k3s-pipeline.md).
+
 This is the operator-facing procedure for the current local Docker deployment
 path. It covers preparing the development stack, publishing a component,
 starting Valled, deploying Valang directly or through Vux, submitting work,
@@ -343,7 +345,7 @@ cargo run --locked -p vapi
 Then start Vux:
 
 ```bash
-cd /home/smackman/flatfoot-intelligence/valle/vux
+cd /home/smackman/flatfoot-intelligence/vux
 npm run dev -- --host 127.0.0.1
 ```
 

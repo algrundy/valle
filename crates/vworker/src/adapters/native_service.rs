@@ -295,14 +295,7 @@ impl NativeServiceClient {
         timeout: Duration,
     ) -> Result<NativeServiceResult, WorkerError> {
         let (principal_id, space_id) = identity(&job.execution);
-        let invocation = NativeServiceInvocation {
-            schema_version: NATIVE_SERVICE_PROTOCOL_VERSION,
-            job_id: job.id.clone(),
-            idempotency_key: job.idempotency_key.clone(),
-            execution: job.execution.clone(),
-            binding_id: job.binding_id.clone(),
-            inputs: job.inputs.clone(),
-        };
+        let invocation = invocation(job)?;
 
         let response = self
             .http
@@ -356,6 +349,30 @@ impl NativeServiceClient {
         }
         headers
     }
+}
+
+/// Builds the invocation document for one service-lane job.
+///
+/// The transform reference is forwarded exactly as Valled pinned it. A job
+/// without a native-service target never reaches the wire: it is a component
+/// job routed to the wrong lane, and no retry can change that.
+fn invocation(job: &Job) -> Result<NativeServiceInvocation, WorkerError> {
+    let target = job
+        .native_service_target()
+        .map_err(|error| WorkerError::Invalid(error.to_string()))?;
+    let invocation = NativeServiceInvocation {
+        schema_version: NATIVE_SERVICE_PROTOCOL_VERSION,
+        job_id: job.id.clone(),
+        idempotency_key: job.idempotency_key.clone(),
+        execution: job.execution.clone(),
+        binding_id: job.binding_id.clone(),
+        inputs: job.inputs.clone(),
+        transform: target.transform.clone(),
+    };
+    invocation
+        .validate()
+        .map_err(|error| WorkerError::Invalid(error.to_string()))?;
+    Ok(invocation)
 }
 
 /// Collects a response body, abandoning it the moment it would cross the cap.

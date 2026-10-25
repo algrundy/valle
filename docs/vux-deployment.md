@@ -18,6 +18,24 @@ Vux map (symbols, links, settings)
 
 ## Start the local development stack
 
+For the current k3s-based CH Robinson investigation, start the services and
+Electron together from any directory:
+
+```bash
+~/flatfoot-intelligence/valle/scripts/local-investigation.sh up
+```
+
+The first run builds and deploys Vworker, Vextract, and Vprose. It also starts
+PostgreSQL, NATS, MinIO, Valled, Vroster, VGate, VAPI, Snoop, and the Vux
+builder. Use `status` to inspect the stack, `run-complaint` to schedule the
+stored complaint through the deployed pipeline, and `down` to stop the local
+user services while retaining the cluster data. The complaint still needs the
+original PDF in Vux's local evidence store. This is a development launcher;
+the Vux builder's CSV world still has an input-contract mismatch and cannot
+schedule that example yet.
+
+The Docker instructions below describe the older, separate builder demo.
+
 Prerequisite: the existing [local Valled demo](../crates/valled/examples/README.md)
 has been prepared, including the worker image, object-store buckets and signing
 configuration. Keep those settings on the server; never put them in Vux's public
@@ -54,7 +72,7 @@ environment. The worker build still requires Valle and Vact as sibling repos.
 4. Start Vux:
 
    ```bash
-   cd vux
+   cd ../vux
    npm run dev -- --host 127.0.0.1
    ```
 
@@ -97,19 +115,30 @@ cargo run -p valled -- status --submission-id YOUR_SUBMISSION_UUID
 - This deploys runner assemblies. It does not schedule an ingestion job, fetch
   SEC filings, or automatically turn each graph edge into a running pipeline.
 - Source symbols receive an explicit `<lowered-symbol-name>-request` input
-  contract. Declared output ports survive even when no downstream link uses them.
-  Workers/services must have signed releases whose real contracts match these
-  generated contracts before invocation can succeed; the current palette is not
-  a live component-release registry.
+  contract. A symbol nothing links into reads its declared input contracts
+  (e.g. `document.csv`) directly, so scheduled work can feed it; Vux shows this
+  as the info diagnostic `scheduled_input`. A partly fed symbol still needs
+  every required input connected.
+- Declared output ports survive even when no downstream link uses them, but
+  they — and every linked port — are still named `<system>-<port>`, not by the
+  component's contract. Valled's job authorization requires the descriptor's
+  contracts to be a subset of the binding's, so `valled schedule` refuses jobs
+  for composer-deployed WASM systems ("descriptor emits a contract not
+  permitted by its tram binding"). Deployment succeeds; processing does not yet.
 - Map settings are preserved in generated Valang `with` values. This task does
   not add new propagation from those values into component invocation payloads.
 - Service symbols select the existing service lane; this does not implement
   native service images or a new long-lived component execution model.
 - Runtime world IDs include a stable suffix derived from space/composition
   identity, so similarly named maps do not share a runtime by accident.
-- Saved drafts are still in Vapi memory and disappear when it restarts. Durable
-  draft storage, live Worlds/Runs listings, authentication and authorization
-  remain separate work. Keep this unauthenticated development API on loopback.
+- With `VAPI_DATABASE_URL`, every save is an immutable row in
+  `composition_revisions` (layout stored beside, but outside, the content
+  digest) and Deploy names a saved revision that Vapi loads itself. Each
+  composer submission records its revision in `composition_submissions`.
+  Without the database, drafts live in Vapi memory and are lost on restart.
+- `space_id` is client-supplied and is not tenant isolation. Live
+  Worlds/Runs listings, authentication and authorization remain separate
+  work. Keep this unauthenticated development API on loopback.
 - Retire/redeploy intents are explicitly refused by Composer for now. Use the
   existing Valled undeploy/reconcile commands for lifecycle management.
 
@@ -120,7 +149,7 @@ From the repository root:
 ```bash
 cargo test -p vapi
 cargo test -p valang -p valled --lib
-cd vux
+cd ../vux
 npm test
 npm run check
 npm run build
@@ -136,6 +165,8 @@ replay, plan publication and propagation of plan-only actuation failure. It is
 not a Docker success test. The database role must be allowed to create test DBs:
 
 ```bash
+DATABASE_URL=postgres://valle:valle@127.0.0.1:5432/valle \
+  cargo test -p vapi store_db -- --ignored   # durable drafts and revision identity
 DATABASE_URL=postgres://valle:valle@127.0.0.1:5432/valle \
   cargo test -p vapi composer_inbox_daemon -- --ignored
 ```

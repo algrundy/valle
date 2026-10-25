@@ -48,6 +48,10 @@ pub struct WorkFile {
     pub deadline_unix_ms: Option<u64>,
     #[serde(default)]
     pub inputs: Vec<TypedObjectRef>,
+    /// For a transform-service system: the transform id to run. Valled pins
+    /// the active revision's digest; the file never names a revision.
+    #[serde(default)]
+    pub transform_id: Option<String>,
 }
 
 /// Tenant scoping for the execution, in the friendlier shape a human writes.
@@ -99,6 +103,7 @@ impl WorkFile {
             system_id: self.system_id,
             inputs: self.inputs,
             idempotency_key: self.idempotency_key,
+            transform_id: self.transform_id,
         })
     }
 }
@@ -111,7 +116,14 @@ pub struct ScheduleReport {
     pub world_id: String,
     pub binding_id: String,
     pub job_id: String,
+    /// The execution this dispatch belongs to. A replayed idempotency key
+    /// returns the original dispatch, so these may differ from the work file.
+    pub execution_id: String,
+    pub trace_id: String,
     pub inputs: usize,
+    /// The exact revision a transform job was pinned to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transform: Option<valle_core::services::TransformRef>,
 }
 
 pub fn load_work(path: &Path) -> anyhow::Result<WorkFile> {
@@ -132,7 +144,14 @@ pub async fn run(args: &ScheduleArgs) -> anyhow::Result<()> {
     let request = load_work(&args.file)?.into_request()?;
     let world_id = request.world_id.clone();
     let repository: PostgresRepository = super::connect(&args.database_url).await?;
-    let control = ControlPlane::new(Arc::new(repository));
+    let mut control = ControlPlane::new(Arc::new(repository));
+
+    if let Ok(client) = async_nats::connect(&args.nats_url).await {
+        let js = async_nats::jetstream::new(client);
+        control = control.with_readiness(Arc::new(
+            crate::service::workflow::NatsWorkflowReadiness::new(js),
+        ));
+    }
 
     let dispatch = control.schedule(request).await?;
 
@@ -144,7 +163,15 @@ pub async fn run(args: &ScheduleArgs) -> anyhow::Result<()> {
             world_id,
             binding_id: dispatch.envelope.job.binding_id.clone(),
             job_id: dispatch.envelope.job.id.clone(),
+            execution_id: dispatch.envelope.job.execution.execution_id.clone(),
+            trace_id: dispatch.envelope.job.execution.trace_id.clone(),
             inputs: dispatch.envelope.job.inputs.len(),
+            transform: dispatch
+                .envelope
+                .job
+                .native_service
+                .as_ref()
+                .and_then(|target| target.transform.clone()),
         })?
     );
     Ok(())

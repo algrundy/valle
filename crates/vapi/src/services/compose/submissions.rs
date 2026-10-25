@@ -4,7 +4,10 @@ use uuid::Uuid;
 use valled::{
     data::pgsql::postgres::PostgresRepository,
     proto::{
-        domain::{NewSubmission, SubmissionReceipt, SubmissionStatus},
+        domain::{
+            CompositionSource, NewSubmission, RunningDeploymentStatus, SubmissionReceipt,
+            SubmissionStatus,
+        },
         error::ControlPlaneError,
     },
 };
@@ -32,20 +35,81 @@ pub fn latest_deployments(
 
 #[tonic::async_trait]
 pub trait SubmissionInbox: Send + Sync {
-    async fn submit(&self, submission: &NewSubmission) -> Result<SubmissionReceipt, Status>;
+    /// Submit, recording `source` with a newly created submission. A replay
+    /// keeps whatever the original submission recorded.
+    async fn submit_composition(
+        &self,
+        submission: &NewSubmission,
+        world_id: &str,
+        key_prefix: &str,
+        source: &CompositionSource,
+    ) -> Result<SubmissionReceipt, Status>;
+    async fn composition_source(&self, id: Uuid) -> Result<Option<CompositionSource>, Status>;
+    async fn latest_composition_source(
+        &self,
+        space_id: &str,
+        composition_id: &str,
+    ) -> Result<Option<CompositionSource>, Status>;
     async fn status(&self, id: Uuid) -> Result<Option<SubmissionStatus>, Status>;
+    async fn running_deployments(
+        &self,
+        space_id: &str,
+    ) -> Result<Vec<RunningDeploymentStatus>, Status>;
 }
 
 #[tonic::async_trait]
 impl SubmissionInbox for PostgresRepository {
-    async fn submit(&self, submission: &NewSubmission) -> Result<SubmissionReceipt, Status> {
-        self.submit_submission(submission)
+    async fn submit_composition(
+        &self,
+        submission: &NewSubmission,
+        world_id: &str,
+        key_prefix: &str,
+        source: &CompositionSource,
+    ) -> Result<SubmissionReceipt, Status> {
+        PostgresRepository::submit_composition(self, submission, world_id, key_prefix, source)
+            .await
+            .map_err(inbox_error)
+    }
+
+    async fn composition_source(&self, id: Uuid) -> Result<Option<CompositionSource>, Status> {
+        PostgresRepository::composition_source(self, id)
+            .await
+            .map_err(inbox_error)
+    }
+
+    async fn latest_composition_source(
+        &self,
+        space_id: &str,
+        composition_id: &str,
+    ) -> Result<Option<CompositionSource>, Status> {
+        PostgresRepository::latest_composition_source(self, space_id, composition_id)
             .await
             .map_err(inbox_error)
     }
 
     async fn status(&self, id: Uuid) -> Result<Option<SubmissionStatus>, Status> {
         self.submission_status(id).await.map_err(inbox_error)
+    }
+
+    async fn running_deployments(
+        &self,
+        space_id: &str,
+    ) -> Result<Vec<RunningDeploymentStatus>, Status> {
+        PostgresRepository::running_deployments(self, space_id)
+            .await
+            .map_err(inbox_error)
+    }
+}
+
+pub fn source_proto(source: &CompositionSource) -> crate::proto::CompositionSource {
+    crate::proto::CompositionSource {
+        space_id: source.space_id.clone(),
+        composition_id: source.composition_id.clone(),
+        revision: source.revision as u64,
+        content_digest: source.content_digest.clone(),
+        composition_digest: source.composition_digest.clone(),
+        world_id: source.world_id.clone(),
+        catalog_digest: source.catalog_digest.clone(),
     }
 }
 
@@ -54,6 +118,9 @@ fn inbox_error(error: ControlPlaneError) -> Status {
         ControlPlaneError::IdempotencyConflict { .. } => Status::already_exists(
             "This request key was used for different source. Validate and start a new deployment.",
         ),
+        ControlPlaneError::WorldAlreadyDeployed { world_id } => Status::already_exists(format!(
+            "System `{world_id}` already has a deployment or submission in progress. Open Deployed systems to inspect it."
+        )),
         error => {
             tracing::error!(%error, "composition inbox operation failed");
             Status::unavailable(

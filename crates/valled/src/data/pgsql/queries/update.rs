@@ -226,3 +226,16 @@ WHERE deployment_id = $1 AND worker_id = $2 AND instance_id = $3
   AND last_sequence = $4 AND last_seen_at = $5
   AND status NOT IN ('stopped', 'failed')
 "#;
+
+// Moves (or creates) a transform id's active pointer. Revisions themselves are
+// never updated; the generation trigger bumps the namespace in this same
+// transaction.
+pub const ACTIVATE_TRANSFORM_REVISION: &str = r#"
+INSERT INTO transform_active_revisions
+    (tenant_id, space_id, transform_id, revision, activated_by, activated_at)
+VALUES ($1, $2, $3, $4, $5, now())
+ON CONFLICT (tenant_id, space_id, transform_id) DO UPDATE
+SET revision = EXCLUDED.revision,
+    activated_by = EXCLUDED.activated_by,
+    activated_at = now()
+"#;

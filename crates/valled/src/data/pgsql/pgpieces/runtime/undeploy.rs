@@ -11,7 +11,8 @@ use crate::{
             },
             update::{
                 DELETE_DEPLOYMENT_RUNTIME_INSTANCES, DELETE_WORLD_ACTIVE_SYSTEM_PLANS,
-                FINISH_UNDEPLOY_DEPLOYMENT, RECORD_UNDEPLOY_FAILURE, REQUEST_UNDEPLOY_DEPLOYMENT,
+                FINISH_ABORT_CANDIDATE_DEPLOYMENT, FINISH_UNDEPLOY_DEPLOYMENT,
+                RECORD_ABORT_CLEANUP_FAILURE, RECORD_UNDEPLOY_FAILURE, REQUEST_UNDEPLOY_DEPLOYMENT,
                 REQUEST_UNDEPLOY_WORLD, STOP_DEPLOYMENT_WORKERS,
             },
         },
@@ -122,9 +123,10 @@ impl PostgresRepository {
     /// Atomically finalizes undeploy after runtime cleanup succeeds: marks deployment
     /// workers stopped, clears runtime instance records, sets deployment status to
     /// stopped, records stopped_at, and clears any runtime error.
-    pub(crate) async fn finish_undeploy(
+    pub(crate) async fn finish_runtime_cleanup(
         &self,
         deployment_id: Uuid,
+        failed_candidate: bool,
     ) -> Result<(), ControlPlaneError> {
         let mut transaction = self.pool.begin().await?;
 
@@ -138,7 +140,14 @@ impl PostgresRepository {
             .execute(&mut *transaction)
             .await?;
 
-        let finished = sqlx::query(FINISH_UNDEPLOY_DEPLOYMENT)
+        // Aborted candidates remain failed history after cleanup; successful
+        // cleanup must never erase the activation failure or require stopping.
+        let query = if failed_candidate {
+            FINISH_ABORT_CANDIDATE_DEPLOYMENT
+        } else {
+            FINISH_UNDEPLOY_DEPLOYMENT
+        };
+        let finished = sqlx::query(query)
             .bind(deployment_id)
             .execute(&mut *transaction)
             .await?;
@@ -230,14 +239,25 @@ impl PostgresRepository {
 
         match cleanup_result {
             Ok(cleanup) => {
-                self.finish_undeploy(deployment.id).await?;
+                let failed_candidate = deployment.status == "failed";
+                self.finish_runtime_cleanup(deployment.id, failed_candidate)
+                    .await?;
                 Ok(ReconciledDeployment {
                     deployment_id: deployment.id,
                     world_id: deployment.system_id,
                     desired_state: deployment.desired_state,
-                    status: "stopped".into(),
+                    status: if failed_candidate {
+                        "failed"
+                    } else {
+                        "stopped"
+                    }
+                    .into(),
                     cleanup: Some(cleanup),
-                    last_error: None,
+                    last_error: if failed_candidate {
+                        deployment.runtime_error
+                    } else {
+                        None
+                    },
                     runners: Vec::new(),
                 })
             }
@@ -248,13 +268,27 @@ impl PostgresRepository {
                     error = %err_str,
                     "failed to clean up stopping deployment runtime resources"
                 );
-                self.record_undeploy_failure(deployment.id, &err_str)
-                    .await?;
+                let failed_candidate = deployment.status == "failed";
+                if failed_candidate {
+                    sqlx::query(RECORD_ABORT_CLEANUP_FAILURE)
+                        .bind(deployment.id)
+                        .bind(&err_str)
+                        .execute(&self.pool)
+                        .await?;
+                } else {
+                    self.record_undeploy_failure(deployment.id, &err_str)
+                        .await?;
+                }
                 Ok(ReconciledDeployment {
                     deployment_id: deployment.id,
                     world_id: deployment.system_id,
                     desired_state: deployment.desired_state,
-                    status: "stopping".into(),
+                    status: if failed_candidate {
+                        "failed"
+                    } else {
+                        "stopping"
+                    }
+                    .into(),
                     cleanup: None,
                     last_error: Some(err_str),
                     runners: Vec::new(),

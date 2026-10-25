@@ -2,10 +2,11 @@
 
 These are the two remaining correctness findings from the September 11 builder
 review. The server-side cycle diagnostic was fixed during that review.
+Vux now lives in the sibling `../vux` repository.
 
 ## Mask every sensitive setting
 
-`vux/src/lib/builder/SettingFields.svelte` currently chooses controls by setting
+`../vux/src/lib/builder/SettingFields.svelte` currently chooses controls by setting
 kind before checking `field.sensitive`. As a result, a sensitive number, choice,
 toggle, or text-list is displayed by its ordinary unmasked control.
 
@@ -26,7 +27,7 @@ Acceptance criteria:
 
 ## Scope asynchronous builder responses to the open space
 
-`vux/src/lib/builder/BuilderWorkspace.svelte` rejects stale plan and commit
+`../vux/src/lib/builder/BuilderWorkspace.svelte` rejects stale plan and commit
 responses using only `compositionId`. That is insufficient for the fact builder,
 because every space uses the composition id `facts`. A request begun in one
 space can therefore finish after navigation and update the UI for another.

@@ -75,7 +75,10 @@ pub async fn init_streams(js: &jetstream::Context, authority: &Authority) -> Res
     Ok(())
 }
 
-async fn durable_stream(js: &jetstream::Context, subject: &str) -> Result<stream::Stream> {
+pub(crate) async fn durable_stream(
+    js: &jetstream::Context,
+    subject: &str,
+) -> Result<stream::Stream> {
     let name = js.stream_by_subject(subject).await?;
     let stream = js.get_stream(name).await?;
     let config = &stream.cached_info().config;
@@ -94,7 +97,11 @@ async fn durable_stream(js: &jetstream::Context, subject: &str) -> Result<stream
     Ok(stream)
 }
 
-async fn consumer(js: &jetstream::Context, subject: &str, name: &str) -> Result<PullConsumer> {
+pub(crate) async fn consumer(
+    js: &jetstream::Context,
+    subject: &str,
+    name: &str,
+) -> Result<PullConsumer> {
     let stream = durable_stream(js, subject).await?;
     let consumer: PullConsumer = stream
         .get_or_create_consumer(
@@ -146,9 +153,9 @@ pub async fn run(store: FetchStore, authority: Authority, js: jetstream::Context
     }
 }
 
-async fn reject(
+pub(crate) async fn reject(
     js: &jetstream::Context,
-    authority: &Authority,
+    dead_letter_subject: &str,
     message: &jetstream::Message,
     reason: &str,
 ) -> Result<()> {
@@ -165,13 +172,9 @@ async fn reject(
         "payload_bytes": message.payload.len(),
         "payload_blake3": blake3::hash(&message.payload).to_hex().to_string()
     }))?;
-    js.publish_with_headers(
-        authority.dead_letter_subject.clone(),
-        headers,
-        payload.into(),
-    )
-    .await?
-    .await?;
+    js.publish_with_headers(dead_letter_subject.to_owned(), headers, payload.into())
+        .await?
+        .await?;
     message
         .ack_with(jetstream::AckKind::Term)
         .await
@@ -184,7 +187,7 @@ async fn reject(
     Ok(())
 }
 
-async fn retry_delivery(message: &jetstream::Message) -> Result<()> {
+pub(crate) async fn retry_delivery(message: &jetstream::Message) -> Result<()> {
     message
         .ack_with(jetstream::AckKind::Nak(Some(Duration::from_secs(5))))
         .await
@@ -222,7 +225,7 @@ async fn consume_fetches(
             Err(_) => {
                 reject(
                     js,
-                    authority,
+                    &authority.dead_letter_subject,
                     &message,
                     "invalid or unauthorized fetch batch",
                 )
@@ -297,7 +300,7 @@ async fn consume_results(
             Err(_) => {
                 reject(
                     js,
-                    authority,
+                    &authority.dead_letter_subject,
                     &message,
                     "invalid or unauthorized result envelope",
                 )

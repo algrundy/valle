@@ -268,28 +268,37 @@ impl VDaemon {
                         // Candidates are actuated and health-verified while
                         // the previous active revision (if any) keeps
                         // serving; only a fully healthy batch is promoted.
-                        match self.actuate_and_verify(&deployments).await {
-                            Ok(()) => {
+                        let verified = match self.actuate_and_verify(&deployments).await {
+                            Ok(()) => self
+                                .repository
+                                .promote_manifest_deployments(submission.id, &digest, &deployments)
+                                .await
+                                .map_err(|error| {
+                                    // A refused promotion rolled back whole;
+                                    // the previous revision is still active.
+                                    // Abort the candidates rather than
+                                    // stopping the daemon.
+                                    tracing::error!(
+                                        submission_id = %submission.id,
+                                        %error,
+                                        "candidate promotion was refused"
+                                    );
+                                    format!("promotion refused: {error}")
+                                }),
+                            Err(reason) => Err(reason),
+                        };
+                        match verified {
+                            Ok(()) => {}
+                            Err(reason) => {
                                 self.repository
-                                    .promote_manifest_deployments(
+                                    .abort_manifest_deployments(
                                         submission.id,
                                         &digest,
+                                        self.actuator.as_deref(),
                                         &deployments,
+                                        &reason,
                                     )
                                     .await?;
-                            }
-                            Err(reason) => {
-                                if let Some(actuator) = &self.actuator {
-                                    self.repository
-                                        .abort_manifest_deployments(
-                                            submission.id,
-                                            &digest,
-                                            actuator.as_ref(),
-                                            &deployments,
-                                            &reason,
-                                        )
-                                        .await?;
-                                }
                             }
                         }
                     }

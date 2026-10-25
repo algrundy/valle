@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "deployment_id": "demo-1",
+  "world_id": "investigation",
+  "max_hops": 4,
+  "routes": [
+    {
+      "id": "extract-to-ner",
+      "from_binding_id": "extract",
+      "from_tram_id": "extract",
+      "contract": "document.text",
+      "to_binding_id": "ner",
+      "to_tram_id": "ner",
+      "to_subject": "valle.deployments.demo.runners.ner.runs",
+      "native_service": {
+        "service_id": "vner",
+        "version": "1.0.0",
+        "image": {
+          "repository": "local/vner",
+          "digest": {
+            "algorithm": "sha256",
+            "hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      }
+    }
+  ]
+}

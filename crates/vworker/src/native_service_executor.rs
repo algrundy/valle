@@ -39,7 +39,7 @@ use valle_core::{
         AuditEvent, AuditEventKind, AuditFailurePolicy, AuditOutput, AuditSink, WorkerIdentity,
     },
     components::ComponentType,
-    jobs::Job,
+    jobs::{Job, NativeServiceTarget},
     plans::{ComponentBinding, SystemRunnerPlan},
     policy::ExecutionAuthorizer,
     transport::PublishedOutput,
@@ -170,6 +170,24 @@ impl NativeServiceExecutor {
             )));
         }
 
+        // The job names its service; the binding authorizes it. A target for
+        // another service — or another pinned version — was scheduled against
+        // a different deployment and must not reach this pod's service.
+        let target = job
+            .native_service_target()
+            .map_err(|error| WorkerError::Invalid(error.to_string()))?;
+        if let Err(reason) = authorize_target(binding, target) {
+            self.record_job_audit(
+                job,
+                AuditEventKind::AuthorizationDenied {
+                    component_id: Some(binding.id.clone()),
+                    reason: reason.clone(),
+                },
+            )
+            .await?;
+            return Err(WorkerError::Unauthorized(reason));
+        }
+
         // A job may only carry contracts the binding accepts. The service
         // checks this again against its own plan; both checks are cheap, and
         // the worker's is the one that keeps an unauthorized job off the wire.
@@ -271,6 +289,36 @@ impl NativeServiceExecutor {
             Err(error) => Err(WorkerError::Audit(error.to_string())),
         }
     }
+}
+
+/// Confirms a job's native-service target is the service its binding pins.
+///
+/// The transform reference itself is validated structurally by the job and
+/// forwarded unchanged; only the service can resolve and verify its bytes.
+fn authorize_target(
+    binding: &ComponentBinding,
+    target: &NativeServiceTarget,
+) -> Result<(), String> {
+    if target.service_id != binding.component_id {
+        return Err(format!(
+            "job targets native service `{}`, but binding `{}` runs `{}`",
+            target.service_id.as_str(),
+            binding.id,
+            binding.component_id.as_str()
+        ));
+    }
+    if let Some(version) = &binding.version
+        && *version != target.version
+    {
+        return Err(format!(
+            "job targets `{}@{}`, but binding `{}` pins version `{}`",
+            target.service_id.as_str(),
+            target.version.as_str(),
+            binding.id,
+            version.as_str()
+        ));
+    }
+    Ok(())
 }
 
 /// Checks what the service returned against the binding's authority.

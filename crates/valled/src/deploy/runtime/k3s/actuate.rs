@@ -102,6 +102,9 @@ impl RuntimeActuator for K3sActuator {
         for runner in &deployment.runners {
             self.topology.ensure_runner_topology(&runner.plan).await?;
         }
+        if deployment.runners.iter().any(|r| !r.plan.routes.is_empty()) {
+            self.topology.check_result_stream_retention().await?;
+        }
         Ok(())
     }
 

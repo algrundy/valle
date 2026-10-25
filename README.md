@@ -1,5 +1,11 @@
 # valle
 
+For the deployed Valled/Vroster pipeline and recovery proof, see
+[Deployed k3s pipeline](docs/k3s-pipeline.md).
+
+For the local Valled-to-k3s smoke test, see
+[First local k3s deployment](docs/k3s-development.md).
+
 ## Getting started
 
 To make it easy for you to get started with GitLab, here's a list of recommended next steps.

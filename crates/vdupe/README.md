@@ -11,6 +11,10 @@ This service does **not** yet activate graph feedback edges or assemble arbitrar
 multi-input feedback jobs. Fetch identity is separate because a new causal chain
 must not trigger another download of the same transaction.
 
+A second, separate admission path handles **observation-scoped page fetches**
+for vproxy and vnet; see [Page fetches](#page-fetches). It has its own tables,
+authority file and streams, and leaves the Solana contract unchanged.
+
 ## What is implemented
 
 - PostgreSQL migrations, a durable fetch ledger, and an atomic claim + outbox
@@ -103,6 +107,63 @@ running a monolithic address backfill that fetches transactions internally
 bypasses this gate. Route the individual fetches through vdupe before invoking
 RPC; deduping an address-level backfill alone will not remove overlap between
 wallets. Carbon/Vixen decoding can follow raw fetching independently.
+
+## Page fetches
+
+Page fetches use different identity rules from finalized Solana data. The same
+URL fetched in a later scheduled observation is **new work**, so the key
+covers the observation, not the URL alone:
+
+```text
+BLAKE3("vdupe.page.v1", namespace, dataset_revision, scope, target, method, path,
+       user_agent_profile, capture_policy, instruction, observation_key)
+```
+
+Retries and duplicate submissions of one observation collapse into one claim.
+A later `observation_key` produces a new claim and a new capture. The wire
+format is in [`crates/vcapture`](../vcapture/README.md).
+
+- **Authority**: an operator-owned JSON file
+  ([example](examples/page-authority.example.json)) naming the namespace,
+  dataset revision, scope, subjects and **producers**. Each producer has an
+  HMAC key file (≥ 32 bytes, mode 0600) and a grant listing the target
+  aliases, user-agent profiles, capture policies and instruction templates it
+  may select. Origins, credentials and headers are not vdupe's concern:
+  vproxy resolves the names.
+- **Authentication**: every submission carries
+  `Vcapture-Signature: v1=<HMAC-SHA256 of the exact payload>`. Unsigned,
+  forged, unknown-producer or out-of-grant submissions are quarantined whole,
+  with a generic reason.
+- **Durability**: claim and outbox commit in one statement, in
+  `vdupe_page_fetches` and `vdupe_page_outbox` (migration `0002`). vdupe
+  stores job identity and dispatch state, never response bodies. The relay
+  locks up to 128 pending rows (`SKIP LOCKED`), publishes them concurrently
+  with `Nats-Msg-Id = job_id`, and marks as published only the rows whose
+  JetStream persistence ACK arrived.
+- **Completion**: only vnet's `CaptureReceipt` (after the WARC record,
+  Parquet file and capture-ID index are committed) marks a page fetch
+  complete. Any generation's receipt completes it, since the capture ID is
+  per observation. vproxy's terminal `FetchFailure` marks it failed, fenced to
+  the current generation. An HTTP response without a receipt is never
+  completion.
+- **Recovery**: `vdupe page retry <key>` advances the generation of a failed
+  or lost fetch, keeping its claim and capture ID. Completed fetches can't be
+  retried; submit a new observation window instead.
+
+```sh
+export VDUPE_PAGE_AUTHORITY_FILE=crates/vdupe/examples/page-authority.example.json
+vdupe migrate                      # both ledgers; no authority file needed
+vdupe page init-streams            # dev: submit/work/failure/DLQ streams (receipts belong to vnet)
+vdupe page check  submission.json  # print fetch keys offline
+vdupe page submit submission.json --producer-key-file producer.key   # local producer stand-in
+vdupe page serve
+vdupe page status <key>            # published / completed / failed + receipt
+vdupe page summary                 # admitted / published / completed / failed in the namespace
+```
+
+Vroster can act as a producer: a route adapter turns each `TargetJob` into a
+page job whose `observation_key` is the scheduled window. That adapter is not
+built yet. `crates/vproxy/scripts/e2e.sh` runs the whole path locally.
 
 ## Run locally
 
@@ -212,10 +273,14 @@ export VDUPE_TEST_DATABASE_URL="$DATABASE_URL"
 export VDUPE_TEST_NATS_URL="$NATS_URL"
 export VDUPE_TEST_NATS_TOKEN="$NATS_TOKEN"
 cargo test -p vdupe --test durable -- --ignored --nocapture
+cargo test -p vdupe --test page_durable -- --ignored --nocapture
 ```
 
 It covers concurrent overlapping batches, restart replay, database rollback on
 outbox failure, unavailable broker streams, durable publication, publish replay,
 retry generations, stale/duplicate results, completion and poison messages.
+`page_durable` covers racing duplicate page submissions, claim/outbox rollback,
+the window split, forged or unsigned submissions, generation-fenced failures,
+receipt-only completion and summary counts.
 It deletes its schema/streams on success; use isolated disposable services so a
 failed assertion cannot leave test data in an investigation database.

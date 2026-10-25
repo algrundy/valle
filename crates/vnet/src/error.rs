@@ -5,14 +5,22 @@ pub enum VnetError {
     #[error("invalid capture metadata: {0}")]
     InvalidMetadata(String),
 
-    #[error("chunk stream failure: {0}")]
+    #[error("broker failure: {0}")]
     Ingest(String),
 
-    #[error("capture `{capture_id}` exceeded the {limit}-byte assembly ceiling")]
+    #[error("capture `{capture_id}` exceeded the {limit}-byte ceiling")]
     CaptureTooLarge { capture_id: String, limit: u64 },
 
-    #[error("received a chunk for unknown or already-finalized capture `{0}`")]
-    UnknownCapture(String),
+    /// Staged bytes disagree with the reference (size or digest).
+    #[error("corrupt staged capture: {0}")]
+    Corrupt(String),
+
+    /// The capture ID is already committed with different bytes.
+    #[error("capture `{0}` was already committed with different bytes")]
+    Conflict(String),
+
+    #[error("staged object for capture `{0}` is missing")]
+    MissingObject(String),
 
     #[error("WARC record assembly failed: {0}")]
     WarcAssembly(String),
@@ -25,21 +33,16 @@ pub enum VnetError {
 }
 
 impl VnetError {
-    /// Whether the caller (the ingest loop) should keep running after this
-    /// error, versus treat it as fatal to the whole harvester process.
-    ///
-    /// A single malformed or oversized capture should never take the process
-    /// down — it is dropped and logged. Batch-writer and object-store
-    /// failures are surfaced as fatal by default since they likely mean the
-    /// destination is unreachable and retrying per-capture will not help;
-    /// wire real retry/backoff here once the object store adapter exists.
-    pub fn is_fatal(&self) -> bool {
-        match self {
+    /// Permanent errors are quarantined (DLQ + terminate delivery). Everything
+    /// else is transient: the reference is redelivered and intake pauses.
+    pub fn is_permanent(&self) -> bool {
+        matches!(
+            self,
             Self::InvalidMetadata(_)
-            | Self::CaptureTooLarge { .. }
-            | Self::UnknownCapture(_)
-            | Self::WarcAssembly(_) => false,
-            Self::Ingest(_) | Self::BatchWrite(_) | Self::ObjectStore(_) => true,
-        }
+                | Self::CaptureTooLarge { .. }
+                | Self::Corrupt(_)
+                | Self::Conflict(_)
+                | Self::WarcAssembly(_)
+        )
     }
 }

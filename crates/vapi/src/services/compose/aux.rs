@@ -12,10 +12,6 @@ use crate::{
     vgate::ComponentMap,
 };
 
-pub fn document_key(space_id: &str, composition_id: &str) -> String {
-    format!("{space_id}/{composition_id}")
-}
-
 pub fn now() -> prost_types::Timestamp {
     let elapsed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -35,6 +31,7 @@ pub fn failed_plan(diagnostics: Vec<Diagnostic>, components: &ComponentMap) -> C
         paths: vec![],
         units: vec![],
         summary: Some(PlanSummary::default()),
+        world_id: String::new(),
     }
 }
 

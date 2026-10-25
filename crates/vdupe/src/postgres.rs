@@ -38,6 +38,9 @@ impl FetchStore {
     pub fn from_pool(pool: PgPool) -> Self {
         Self { pool }
     }
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
     pub async fn migrate(&self) -> Result<()> {
         sqlx::migrate!("./migrations").run(&self.pool).await?;
         Ok(())
@@ -105,7 +108,7 @@ impl FetchStore {
             work.system_id == authority.system_id
                 && work.tram_id == authority.tram_id
                 && work.job.binding_id == authority.binding_id
-                && work.job.descriptor_ref == authority.descriptor_ref
+                && work.job.descriptor_ref.as_ref() == Some(&authority.descriptor_ref)
                 && work.job.execution.scope == authority.scope,
             "pending outbox authority mismatch"
         );
