@@ -4,9 +4,7 @@ pub mod workflow;
 use std::sync::Arc;
 
 use uuid::Uuid;
-use valle_core::{
-    components::ComponentType, releases::ComponentRelease, workflow::WorkflowState,
-};
+use valle_core::{components::ComponentType, releases::ComponentRelease, workflow::WorkflowState};
 
 use crate::{
     data::pgsql::{

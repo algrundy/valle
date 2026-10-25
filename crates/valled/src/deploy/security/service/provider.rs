@@ -3,7 +3,15 @@ use std::sync::Arc;
 use uuid::Uuid;
 use valle_core::security::{EnvelopeContext, SealedResourceEnvelope, now_unix_ms};
 
-use crate::{deploy::security::{aux::{require_resource_coverage, sealed_plaintext, validate_key, validate_resource}, proto::{AsyncEnvelopeEncryptor, RecipientKeyProvider, ServiceIdentity, ServiceResourceProvider}}, proto::deploy::DeploymentPlan};
+use crate::{
+    deploy::security::{
+        aux::{require_resource_coverage, sealed_plaintext, validate_key, validate_resource},
+        proto::{
+            AsyncEnvelopeEncryptor, RecipientKeyProvider, ServiceIdentity, ServiceResourceProvider,
+        },
+    },
+    proto::deploy::DeploymentPlan,
+};
 
 /// Connects secret lookup, recipient selection, encryption, and deployment
 /// configuration. Any provider or encryption error aborts deployment before

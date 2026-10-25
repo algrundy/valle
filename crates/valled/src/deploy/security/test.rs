@@ -12,15 +12,32 @@ struct ExternalSecretProviderStub {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        sync::Arc,
+    };
 
-use super::*;
+    use super::*;
     use async_trait::async_trait;
-use uuid::Uuid;
-use valang::{CompileOptions, LanguageProfile};
-use valle_core::services::ServiceResourceKind;
+    use uuid::Uuid;
+    use valang::{CompileOptions, LanguageProfile};
+    use valle_core::services::ServiceResourceKind;
 
-    use crate::{deploy::{planner, security::{aux::service_security_from_environment, proto::{AgeX25519Encryptor, AsyncEnvelopeEncryptor, EncryptedPayload, RecipientKey, SecretPlaintext, ServiceIdentity, ServiceResourceProvider, ServiceResourceSecret, StaticRecipientKeyProvider}, service::{mounted::MountedServiceResourceProvider, provider::ServiceSecurity}}}, proto::deploy::DeploymentConfig};
+    use crate::{
+        deploy::{
+            planner,
+            security::{
+                aux::service_security_from_environment,
+                proto::{
+                    AgeX25519Encryptor, AsyncEnvelopeEncryptor, EncryptedPayload, RecipientKey,
+                    SecretPlaintext, ServiceIdentity, ServiceResourceProvider,
+                    ServiceResourceSecret, StaticRecipientKeyProvider,
+                },
+                service::{mounted::MountedServiceResourceProvider, provider::ServiceSecurity},
+            },
+        },
+        proto::deploy::DeploymentConfig,
+    };
 
     struct OneResource;
 

@@ -121,7 +121,12 @@ async fn a_repeated_key_returns_the_original_dispatch_with_the_exported_plan() {
         &source,
         &[
             descriptor("sact.vextract", 8083, "document.pdf", "document-text-v1"),
-            descriptor("sact.vprose", 8087, "document-text-v1", "prose-observations-v1"),
+            descriptor(
+                "sact.vprose",
+                8087,
+                "document-text-v1",
+                "prose-observations-v1",
+            ),
         ],
     )
     .await
@@ -157,7 +162,9 @@ async fn a_repeated_key_returns_the_original_dispatch_with_the_exported_plan() {
 
     // Same key, different input: a conflict, never a second job.
     assert!(matches!(
-        control.schedule(request(&world_id, "complaint-1", "b")).await,
+        control
+            .schedule(request(&world_id, "complaint-1", "b"))
+            .await,
         Err(ControlPlaneError::JobIdempotencyConflict { .. })
     ));
     // A new key is new work.
@@ -173,7 +180,10 @@ async fn a_repeated_key_returns_the_original_dispatch_with_the_exported_plan() {
         .await
         .unwrap()
         .unwrap();
-    let exported = build_workflow_plan(&repository, &active).await.unwrap().unwrap();
+    let exported = build_workflow_plan(&repository, &active)
+        .await
+        .unwrap()
+        .unwrap();
     let carried = first.envelope.job.workflow.as_ref().unwrap();
     assert_eq!(carried.plan, exported);
     assert!(carried.trail.is_empty());

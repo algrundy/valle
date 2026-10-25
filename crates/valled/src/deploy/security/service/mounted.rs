@@ -1,12 +1,19 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
 
 use zeroize::Zeroizing;
 
-use crate::{deploy::security::{aux::{configured_resource, validate_component_key, validate_token}, proto::{ConfiguredServiceResource, SERVICE_RESOURCE_DOCUMENT_SCHEMA_VERSION, ServiceIdentity, ServiceResourceDocument, ServiceResourceProvider, ServiceResourceSecret}}, proto::{deploy::DeploymentPlan, security::VworkerServiceConfig}};
+use crate::{
+    deploy::security::{
+        aux::{configured_resource, validate_component_key, validate_token},
+        proto::{
+            ConfiguredServiceResource, SERVICE_RESOURCE_DOCUMENT_SCHEMA_VERSION, ServiceIdentity,
+            ServiceResourceDocument, ServiceResourceProvider, ServiceResourceSecret,
+        },
+    },
+    proto::{deploy::DeploymentPlan, security::VworkerServiceConfig},
+};
 
 /// A file-backed resource provider for development and demos.
 ///

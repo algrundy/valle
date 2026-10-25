@@ -141,7 +141,7 @@ pub fn attach_native_services(
                 })?;
             let descriptor = resolve_native_service(system, descriptors)?.clone();
             let configuration =
-                native_service_configuration(deployment.deployment_id, system, descriptor.http.port)?;
+                native_service_configuration(deployment.deployment_id, system, &descriptor)?;
             service.attach_native(descriptor, configuration, binding)?;
         }
     }
@@ -176,10 +176,10 @@ fn resolve_native_service<'a>(
     }
 }
 
-pub(crate) fn native_service_configuration(
+fn native_service_configuration(
     deployment_id: Uuid,
     system: &SystemManifest,
-    port: u16,
+    descriptor: &NativeServiceDescriptor,
 ) -> anyhow::Result<Value> {
     const RESERVED: [&str; 5] = [
         "schema_version",
@@ -203,7 +203,7 @@ pub(crate) fn native_service_configuration(
     document.insert(
         "runtime".into(),
         json!({
-            "listen_address": format!("127.0.0.1:{port}"),
+            "listen_address": format!("127.0.0.1:{}", descriptor.http.port),
             "maximum_in_flight": system.runtime.concurrency,
             "shutdown_grace_seconds": 30,
             "request_timeout_seconds": 60

@@ -20,7 +20,11 @@ pub async fn run(args: &AcceptanceArgs) -> anyhow::Result<()> {
     let world_id = work.world_id.clone();
     // Scheduling is idempotent by key, and an acceptance run must observe a
     // fresh result, so each run schedules under its own derived key.
-    work.idempotency_key = format!("{}-acceptance-{}", work.idempotency_key, uuid::Uuid::now_v7());
+    work.idempotency_key = format!(
+        "{}-acceptance-{}",
+        work.idempotency_key,
+        uuid::Uuid::now_v7()
+    );
     let request = work.into_request()?;
 
     let jetstream = async_nats::jetstream::new(async_nats::connect(&args.nats_url).await?);

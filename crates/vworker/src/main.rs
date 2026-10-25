@@ -11,7 +11,6 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     match Startup::parse().command {
-        Command::SuperviseNative { launch } => vworker::local_service::run(&launch).await,
         Command::Check(bootstrap) => {
             let store: MinioPlanStore =
                 MinioPlanStore::from_environment(bootstrap.plan_bucket.clone())?;

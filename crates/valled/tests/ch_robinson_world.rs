@@ -125,7 +125,10 @@ fn the_complaint_world_is_two_service_runners_and_one_route() -> anyhow::Result<
     for runner in &deployment.runners {
         assert_eq!(runner.plan.runtime_lane()?, RuntimeLane::Service);
         assert_eq!(runner.plan.bindings.len(), 1);
-        assert_eq!(runner.plan.bindings[0].component_type, ComponentType::Service);
+        assert_eq!(
+            runner.plan.bindings[0].component_type,
+            ComponentType::Service
+        );
     }
     let vextract = deployment
         .runners
@@ -161,7 +164,10 @@ fn the_complaint_world_is_two_service_runners_and_one_route() -> anyhow::Result<
     assert_eq!(native.configuration["runtime"]["maximum_in_flight"], 1);
     let rendered = serde_json::to_string(&native.configuration)?;
     for forbidden in ["secret", "access_key", "password", "http://"] {
-        assert!(!rendered.contains(forbidden), "configuration contains `{forbidden}`");
+        assert!(
+            !rendered.contains(forbidden),
+            "configuration contains `{forbidden}`"
+        );
     }
     Ok(())
 }
@@ -176,7 +182,14 @@ fn the_pinned_pattern_set_matches_the_committed_artifact() -> anyhow::Result<()>
         .iter()
         .find(|runner| runner.plan.tram_id == "vprose")
         .unwrap();
-    let configuration = &vprose.service.as_ref().unwrap().native.as_ref().unwrap().configuration;
+    let configuration = &vprose
+        .service
+        .as_ref()
+        .unwrap()
+        .native
+        .as_ref()
+        .unwrap()
+        .configuration;
     let pinned: ObjectRef = serde_json::from_value(
         configuration["bindings"]["vprose"]["pinned_patterns"]["object"].clone(),
     )?;
@@ -185,11 +198,10 @@ fn the_pinned_pattern_set_matches_the_committed_artifact() -> anyhow::Result<()>
         "prose-patterns-v1"
     );
     assert_eq!(pinned.size_bytes(), PATTERNS.len() as u64);
-    assert_eq!(pinned.digest().hex(), blake3::hash(PATTERNS).to_hex().as_str());
-    assert!(
-        pinned
-            .object_key()
-            .starts_with("prose-patterns/blake3/")
+    assert_eq!(
+        pinned.digest().hex(),
+        blake3::hash(PATTERNS).to_hex().as_str()
     );
+    assert!(pinned.object_key().starts_with("prose-patterns/blake3/"));
     Ok(())
 }

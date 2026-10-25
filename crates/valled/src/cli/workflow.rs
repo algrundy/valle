@@ -11,9 +11,7 @@
 use anyhow::Context as _;
 use sqlx::postgres::PgPoolOptions;
 
-use crate::{
-    data::pgsql::postgres::PostgresRepository, service::workflow::build_workflow_plan,
-};
+use crate::{data::pgsql::postgres::PostgresRepository, service::workflow::build_workflow_plan};
 
 use super::WorkflowPlanArgs;
 

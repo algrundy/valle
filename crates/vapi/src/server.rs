@@ -44,7 +44,8 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
     let vgate = std::sync::Arc::new(crate::vgate::VgateClient::from_env()?);
     let mut composer = ComposerApi::new(state.clone()).with_vgate(vgate);
     let mut execution = ExecutionApi::default();
-    let local_scheduling = std::env::var("VAPI_LOCAL_SCHEDULING").is_ok_and(|value| value == "true");
+    let local_scheduling =
+        std::env::var("VAPI_LOCAL_SCHEDULING").is_ok_and(|value| value == "true");
     anyhow::ensure!(
         !local_scheduling || config.address.ip().is_loopback(),
         "development scheduling requires a loopback VAPI_ADDRESS"

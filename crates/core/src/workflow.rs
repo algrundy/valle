@@ -164,4 +164,3 @@ pub fn dead_letter_subject(deployment_id: &str, runner_id: &str) -> String {
     let run = normalize_subject_token(runner_id, MAX_LABEL);
     format!("{DEPLOYMENT_SUBJECT_ROOT}.{dep}.runners.{run}.commands.dead")
 }
-

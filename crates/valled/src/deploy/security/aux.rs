@@ -1,9 +1,22 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use valle_core::{security::{EnvelopeAlgorithm, EnvelopeContext, seal_payload}, services::ServiceResourceKind};
+use valle_core::{
+    security::{EnvelopeAlgorithm, EnvelopeContext, seal_payload},
+    services::ServiceResourceKind,
+};
 use zeroize::Zeroizing;
 
-use crate::{deploy::security::{proto::{AgeX25519Encryptor, ConfiguredServiceResource, MAXIMUM_SECRET_BYTES, RecipientKey, SACT_RESOURCE_SCHEMA_VERSION, SactResourceEnvelope, SecretPlaintext, ServiceIdentity, ServiceResourceEntry, ServiceResourceSecret, StaticRecipientKeyProvider}, service::{mounted::MountedServiceResourceProvider, provider::ServiceSecurity}}, proto::security::VworkerServiceConfig};
+use crate::{
+    deploy::security::{
+        proto::{
+            AgeX25519Encryptor, ConfiguredServiceResource, MAXIMUM_SECRET_BYTES, RecipientKey,
+            SACT_RESOURCE_SCHEMA_VERSION, SactResourceEnvelope, SecretPlaintext, ServiceIdentity,
+            ServiceResourceEntry, ServiceResourceSecret, StaticRecipientKeyProvider,
+        },
+        service::{mounted::MountedServiceResourceProvider, provider::ServiceSecurity},
+    },
+    proto::security::VworkerServiceConfig,
+};
 
 /// Builds the resource-sealing pipeline from the environment, if it is
 /// configured at all.

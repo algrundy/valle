@@ -135,12 +135,13 @@ impl WorkflowReadinessCheck for NatsWorkflowReadiness {
             .jetstream
             .get_stream(crate::deploy::runtime::topology::COMMANDS_STREAM)
             .await
-            .map_err(|e| ControlPlaneError::Conflict(format!("result stream not accessible: {e}")))?;
+            .map_err(|e| {
+                ControlPlaneError::Conflict(format!("result stream not accessible: {e}"))
+            })?;
 
-        let info = stream
-            .info()
-            .await
-            .map_err(|e| ControlPlaneError::Conflict(format!("cannot read result stream info: {e}")))?;
+        let info = stream.info().await.map_err(|e| {
+            ControlPlaneError::Conflict(format!("cannot read result stream info: {e}"))
+        })?;
         if info.config.retention == async_nats::jetstream::stream::RetentionPolicy::Interest {
             return Err(ControlPlaneError::Conflict(
                 "result stream has Interest retention which allows silent message loss".into(),
@@ -176,6 +177,7 @@ impl WorkflowReadinessCheck for NatsWorkflowReadiness {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proto::deploy::{ContainerSpec, DeployedRunner, DeploymentPlan};
     use uuid::Uuid;
     use valle_core::{
         audit::{AuditFailurePolicy, AuditPlan, AuditSinkPlan},
@@ -184,7 +186,6 @@ mod tests {
             SystemRunnerPlan, TransportPlan, WorkerPlan,
         },
     };
-    use crate::proto::deploy::{ContainerSpec, DeployedRunner, DeploymentPlan};
 
     #[tokio::test]
     async fn unrouted_deployment_produces_no_workflow_plan() {
@@ -271,5 +272,3 @@ mod tests {
         assert!(checker_ready.check_ready(&plan).await.is_ok());
     }
 }
-
-
