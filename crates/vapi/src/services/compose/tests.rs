@@ -138,8 +138,9 @@ fn a_feedback_composition_lowers_and_plans_but_cannot_deploy_yet() {
     };
 
     let lowering = lower(&composition).expect("feedback links lower to Valang");
-    assert!(lowering.source.contains("first-relay-out"));
-    assert!(lowering.source.contains("second-relay-out"));
+    // Both directions become declared routes on the port's real contract.
+    assert!(lowering.source.contains("from: first-relay, to: second-relay, contract: relay.signal"));
+    assert!(lowering.source.contains("from: second-relay, to: first-relay, contract: relay.signal"));
 
     let plan = resolve(&composition);
     assert!(!plan.deployable);
@@ -206,7 +207,11 @@ fn lowering_the_same_composition_is_deterministic() {
 fn lowering_uses_the_current_version_from_component_release() {
     let composition = complete_composition();
     let mut components = crate::catalog::test_component_map();
-    let release = components.get_mut("virgil:sec-edgar-target").unwrap();
+    let Some(crate::catalog::CatalogRelease::Component(release)) =
+        components.get_mut("virgil:sec-edgar-target")
+    else {
+        unreachable!("fixture is a component release");
+    };
     release.version = "2.7.9".into();
     release.descriptor.version =
         valle_core::components::ComponentVersion::declared("2.7.9").unwrap();

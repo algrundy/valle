@@ -184,6 +184,7 @@ pub fn runtime_configuration(
             let value = match value {
                 ConfigValue::Text(value) => value.clone(),
                 ConfigValue::Int(value) => value.to_string(),
+                ConfigValue::Float(value) => value.to_source(),
                 ConfigValue::Bool(value) => value.to_string(),
                 ConfigValue::List(_) | ConfigValue::Object(_) => serde_json::to_string(value)?,
             };

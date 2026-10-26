@@ -145,6 +145,21 @@ fn value(pair: Pair<'_, Rule>, source: &str) -> Result<Value, CompileError> {
             })?;
             Ok(Value::Int(parsed))
         }
+        Rule::float => {
+            let text = pair.as_str();
+            let parsed = text
+                .parse::<f64>()
+                .ok()
+                .and_then(crate::manifest::FiniteF64::new)
+                .ok_or_else(|| {
+                    CompileError::new(
+                        format!("`{text}` is not a finite decimal number"),
+                        source,
+                        pair.as_span().start(),
+                    )
+                })?;
+            Ok(Value::Float(parsed))
+        }
         Rule::plain_ident => Ok(Value::Ident(pair.as_str().to_owned())),
         Rule::expression => Ok(Value::Expression(pair.as_str().trim().to_owned())),
         other => unreachable!("`value` alternative not handled in lowering: {other:?}"),

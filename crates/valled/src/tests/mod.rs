@@ -3,6 +3,7 @@
 
 mod daemon_test;
 mod k3s_test;
+mod mission_test;
 mod reconcile_test;
 mod runtime_events_test;
 mod schedule_idempotency_test;

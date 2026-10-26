@@ -6,11 +6,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tonic_prost_build::configure()
         .file_descriptor_set_path(descriptor_path)
         .compile_protos(
-            &["proto/valle/v1/vapi.proto", "proto/valle/v1/composer.proto"],
+            &[
+                "proto/valle/v1/vapi.proto",
+                "proto/valle/v1/composer.proto",
+                "proto/valle/v1/mission.proto",
+            ],
             &["proto"],
         )?;
 
     println!("cargo:rerun-if-changed=proto/valle/v1/vapi.proto");
     println!("cargo:rerun-if-changed=proto/valle/v1/composer.proto");
+    println!("cargo:rerun-if-changed=proto/valle/v1/mission.proto");
     Ok(())
 }

@@ -13,7 +13,7 @@ use crate::{
             settings::validate_setting_value,
         },
     },
-    vgate::ComponentMap,
+    catalog::ComponentMap,
 };
 
 pub fn validate_composition(
@@ -128,7 +128,7 @@ pub fn validate_composition(
             ));
             continue;
         };
-        let item = &release.descriptor.catalog;
+        let item = &release.catalog();
 
         if let Some(declared_kind) = declared_kind
             && declared_kind != catalog::declared_symbol_kind(release)
@@ -163,6 +163,19 @@ pub fn validate_composition(
                         "Remove the setting and configure the symbol again.",
                         Some(setting_anchor(symbol, supplied_name)),
                     ));
+                }
+            }
+        }
+
+        // Every supplied value must survive lowering exactly; anything that
+        // would be dropped or misread is refused here, by path.
+        if let Some(settings) = &symbol.settings {
+            for (name, value) in &settings.fields {
+                if let Err(problem) = crate::services::compose::aux::render_setting(
+                    value,
+                    &format!("/{}", name.replace('~', "~0").replace('/', "~1")),
+                ) {
+                    diagnostics.push(problem.diagnostic(symbol, name));
                 }
             }
         }
@@ -276,8 +289,8 @@ pub fn validate_composition(
         let Some(destination_release) = catalog::find(&destination.catalog_ref, components) else {
             continue;
         };
-        let source_item = &source_release.descriptor.catalog;
-        let destination_item = &destination_release.descriptor.catalog;
+        let source_item = &source_release.catalog();
+        let destination_item = &destination_release.catalog();
 
         let source_port = match resolve_port(&source_item.outputs, &link.from_port, "source") {
             Ok(port) => port,
@@ -376,7 +389,7 @@ pub fn validate_composition(
         let Some(release) = catalog::find(&symbol.catalog_ref, components) else {
             continue;
         };
-        let item = &release.descriptor.catalog;
+        let item = &release.catalog();
         // A symbol nothing feeds is where work enters the drawing: its inputs
         // arrive through scheduling, the way an input-less source's request
         // does. Lowering declares them as the system's reads.
@@ -429,6 +442,29 @@ pub fn validate_composition(
                     Some(symbol_anchor(&symbol.id)),
                 ));
             }
+        }
+
+        // Routed delivery carries one output per downstream job. A job that
+        // needs two required inputs at once (e.g. RF analysis of a capture
+        // manifest and its IQ) would be dispatched half-filled and fail.
+        let routed_required = item
+            .inputs
+            .iter()
+            .filter(|port| {
+                port.required && fed_inputs.contains(&(symbol.id.clone(), port.name.clone()))
+            })
+            .count();
+        let required = item.inputs.iter().filter(|port| port.required).count();
+        if routed_required > 0 && required > 1 {
+            diagnostics.push(error_diagnostic(
+                "multi_input_join_unavailable",
+                format!(
+                    "“{}” needs {required} inputs together, but connections deliver one at a time.",
+                    symbol.label
+                ),
+                "Leave it unconnected and schedule it with all inputs, or wait for joined routing.",
+                Some(symbol_anchor(&symbol.id)),
+            ));
         }
     }
 

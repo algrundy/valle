@@ -2,6 +2,7 @@ mod build;
 mod compose;
 mod document;
 mod execution;
+mod missions;
 mod query;
 mod tram;
 mod upload;
@@ -13,6 +14,7 @@ pub use compose::{
 };
 pub use document::DocumentApi;
 pub use execution::ExecutionApi;
+pub use missions::{MinioBuckets, MissionApi};
 pub use query::QueryApi;
 pub use tram::TramApi;
 pub use upload::UploadApi;

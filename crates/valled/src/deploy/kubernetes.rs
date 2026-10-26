@@ -58,6 +58,10 @@ pub struct KubernetesConfig {
 }
 
 /// Renders one Kubernetes deployment per independently scalable system runner.
+/// Writable, pod-private scratch space mounted into every native service.
+pub const SERVICE_SCRATCH_DIR: &str = "/var/lib/valle/scratch";
+const SERVICE_SCRATCH_LIMIT: &str = "256Mi";
+
 pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow::Result<Value> {
     let deployment_id = deployment.deployment_id.to_string();
     let mut items = Vec::new();
@@ -192,6 +196,13 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
                         "items": [{"key": "service-auth-token", "path": "auth-token"}]
                     }
                 }),
+                // The service's only writable path: private, disk-backed, and
+                // gone with the pod (e.g. Vrf's capture work directories and
+                // device locks). The root filesystem stays read-only.
+                json!({
+                    "name": "service-scratch",
+                    "emptyDir": {"sizeLimit": SERVICE_SCRATCH_LIMIT}
+                }),
             ]);
 
             service_config_map = Some(json!({
@@ -219,10 +230,16 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
                     "containerPort": descriptor.http.port,
                     "protocol": "TCP"
                 }],
-                "env": [{
-                    "name": "SACT_AUTH_TOKEN_FILE",
-                    "value": "/run/valle/service-runtime/auth-token"
-                }],
+                "env": [
+                    {
+                        "name": "SACT_AUTH_TOKEN_FILE",
+                        "value": "/run/valle/service-runtime/auth-token"
+                    },
+                    {
+                        "name": "VALLE_SERVICE_SCRATCH_DIR",
+                        "value": SERVICE_SCRATCH_DIR
+                    }
+                ],
                 "securityContext": {
                     "allowPrivilegeEscalation": false,
                     "readOnlyRootFilesystem": true,
@@ -243,6 +260,10 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
                         "name": "service-auth",
                         "mountPath": "/run/valle/service-runtime",
                         "readOnly": true
+                    },
+                    {
+                        "name": "service-scratch",
+                        "mountPath": SERVICE_SCRATCH_DIR
                     }
                 ],
                 "resources": {

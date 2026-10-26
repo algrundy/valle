@@ -1,3 +1,36 @@
+# Valle
+
+Valle compiles world descriptions, deploys pinned workers and native services,
+and executes typed jobs with durable output references. It owns shared
+contracts, the control plane, worker runtime and workflow routing.
+
+Start with the [functionality and code map](docs/code-map.md). It connects the
+main user/operator actions to source, contracts, tests and current integration
+limits across Valle, Sact, Vact, Valagent and Vux. Use the
+[documentation maintenance guide](docs/documenting-code.md) when extending it.
+
+## Main entry points
+
+- [Core](crates/core/src/lib.rs): shared references, jobs, plans and protocols.
+- [Valang](crates/valang/src/lib.rs): source compilation and validation.
+- [Valled](crates/valled/src/lib.rs): admission, planning, deployment and scheduling.
+- [Vworker](crates/vworker/src/lib.rs): authorized native and Wasm execution.
+- [Vroster](crates/vroster/README.md): durable output routing and cataloguing.
+- [VAPI](crates/vapi/src/server.rs): UI-facing composition, document and query APIs.
+- [VGate](crates/vgate/README.md): signed component release admission.
+
+## Run and verify a deployment
+
+Follow [k3s development](docs/k3s-development.md) for the first native
+deployment, [the deployed pipeline guide](docs/k3s-pipeline.md) for routed work
+and recovery checks, and [the deployment runbook](docs/deployment-runbook.md)
+for operational procedures. A deployed healthy process and a completed job
+are separate milestones.
+
+For navigation checks run `python3 scripts/check-code-maps.py`. Runtime and
+integration check entry points, with their limits, are listed in the code map.
+
+
 # valle
 
 For the deployed Valled/Vroster pipeline and recovery proof, see

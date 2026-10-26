@@ -59,6 +59,18 @@ pub fn validate_setting_value(
             );
         }
 
+        // Structure is the release schema's to judge; representability is
+        // checked for every setting by `aux::render_setting`.
+        (ConfigurationKind::Object, Kind::StructValue(_)) => {}
+
+        (ConfigurationKind::List, Kind::ListValue(list)) => {
+            ensure!(
+                !field.required || !list.values.is_empty(),
+                "required list setting `{}` is empty",
+                field.name
+            );
+        }
+
         (ConfigurationKind::Toggle, Kind::BoolValue(_)) => {
             // Both true and false are meaningful values.
         }
@@ -119,8 +131,7 @@ mod tests {
         let components = catalog::test_component_map();
         catalog::find(catalog_ref, &components)
             .expect("catalog entry exists")
-            .descriptor
-            .catalog
+            .catalog()
             .configuration
             .iter()
             .find(|field| field.name == name)

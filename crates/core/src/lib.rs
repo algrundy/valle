@@ -6,7 +6,9 @@
 
 pub mod artifacts;
 pub mod audit;
+pub mod cancellation;
 pub mod components;
+pub mod config_schema;
 pub mod context;
 #[path = "ecs.rs"]
 pub mod world;
@@ -16,6 +18,7 @@ pub use world as ecs;
 pub mod facts;
 pub mod jobs;
 pub mod objects;
+pub mod packs;
 pub mod plans;
 pub mod policy;
 pub mod releases;

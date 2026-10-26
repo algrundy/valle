@@ -361,8 +361,9 @@ fn omitted_sole_output_port_has_identical_meaning_and_terminal_outputs_survive()
         super::lower::lower(&implicit).unwrap().source
     );
     assert!(explicit.source.contains("sec-filings-request"));
-    assert!(explicit.source.contains("extract-10-k-records"));
-    assert!(explicit.source.contains("extract-10-k-text"));
+    // Declared contracts, connected or not, rather than invented names.
+    assert!(explicit.source.contains("writes: [document.text, financial.records]"));
+    assert!(!explicit.source.contains("extract-10-k-records"));
 }
 
 #[test]

@@ -1,0 +1,111 @@
+syntax = "proto3";
+
+package valle.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "valle/v1/vapi.proto";
+
+// ---------------------------------------------------------------------------
+// Bounded missions.
+//
+// A mission is one exclusive acquisition with a deadline, run by a deployed
+// blueprint's acquisition service. VAPI validates and durably accepts it;
+// Valled's mission coordinator owns it from then on. Closing the client,
+// losing the connection or restarting VAPI does not abandon a mission: read
+// it again by id.
+// ---------------------------------------------------------------------------
+
+service MissionService {
+  rpc StartMission(StartMissionRequest) returns (Mission);
+  rpc GetMission(GetMissionRequest) returns (Mission);
+  rpc ListMissions(ListMissionsRequest) returns (ListMissionsResponse);
+  // Records the request. A queued mission never runs; a running one is
+  // stopped and its partial work discarded. Finished missions are unchanged.
+  rpc CancelMission(CancelMissionRequest) returns (Mission);
+  // One output's bytes, verified against its recorded digest. Large binary
+  // outputs (IQ) return only their reference.
+  rpc ReadMissionEvidence(ReadMissionEvidenceRequest) returns (ReadMissionEvidenceResponse);
+}
+
+message StartMissionRequest {
+  string space_id = 1;
+  // A deployed blueprint and the pack template that describes its missions.
+  string composition_id = 2;
+  string pack_id = 3;
+  string template_id = 4;
+  // The acquisition binding to use. Empty selects the only one.
+  string binding_id = 5;
+  // The request document, checked against the template's request schema.
+  google.protobuf.Struct request = 6;
+  // Measured from acceptance.
+  uint32 deadline_seconds = 7;
+  // Retrying with the same key returns the same mission.
+  string request_key = 8;
+}
+
+message GetMissionRequest {
+  string space_id = 1;
+  string mission_id = 2;
+}
+
+message ListMissionsRequest {
+  string space_id = 1;
+  uint32 limit = 2;
+}
+
+message ListMissionsResponse { repeated Mission missions = 1; }
+
+message CancelMissionRequest {
+  string space_id = 1;
+  string mission_id = 2;
+}
+
+message Mission {
+  string mission_id = 1;
+  string space_id = 2;
+  string composition_id = 3;
+  uint64 composition_revision = 4;
+  string world_id = 5;
+  string system_id = 6;
+  string binding_id = 7;
+  // The physical resource held exclusively while the mission is active.
+  string resource_key = 8;
+  // accepted, dispatched, running, stopping, completed, failed, cancelled, expired.
+  string state = 9;
+  string detail = 10;
+  bool terminal = 11;
+  google.protobuf.Timestamp created_at = 12;
+  google.protobuf.Timestamp deadline_at = 13;
+  google.protobuf.Timestamp updated_at = 14;
+  google.protobuf.Timestamp finished_at = 15;
+  bool cancel_requested = 16;
+  string job_id = 17;
+  string execution_id = 18;
+  string trace_id = 19;
+  TypedObjectReference request_object = 20;
+  google.protobuf.Struct request = 21;
+  repeated TypedObjectReference outputs = 22;
+  repeated MissionEvent events = 23;
+}
+
+message MissionEvent {
+  uint64 sequence = 1;
+  string state = 2;
+  string detail = 3;
+  google.protobuf.Timestamp occurred_at = 4;
+}
+
+message ReadMissionEvidenceRequest {
+  string space_id = 1;
+  string mission_id = 2;
+  uint32 output_index = 3;
+}
+
+message ReadMissionEvidenceResponse {
+  TypedObjectReference output = 1;
+  // Present for JSON outputs up to 256 KiB.
+  bytes content = 2;
+  // True when `content` matched the recorded size and digest.
+  bool verified = 3;
+}

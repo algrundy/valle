@@ -439,6 +439,20 @@ mod tests {
         Ok(())
     }
 
+    fn fact_store_schema() -> anyhow::Result<(valle_core::objects::ObjectRef, Vec<u8>)> {
+        crate::deploy::schemas::object_schema_fixture(
+            "valle-services",
+            "schemas/fact-store/1.0.0/config.schema.json",
+        )
+    }
+
+    fn fact_store_schemas() -> anyhow::Result<Arc<crate::deploy::schemas::MemorySchemas>> {
+        let (reference, bytes) = fact_store_schema()?;
+        Ok(Arc::new(
+            crate::deploy::schemas::MemorySchemas::default().with(&reference, bytes),
+        ))
+    }
+
     #[tokio::test]
     async fn a_credentialed_service_never_reaches_plan_publication_without_security()
     -> anyhow::Result<()> {
@@ -446,7 +460,8 @@ mod tests {
         let manifest = service_manifest()?;
         let deployer =
             crate::deploy::actuate::Deployer::with_store(deployment_config(), plans.clone())
-                .with_native_services(vec![minio_descriptor()?]);
+                .with_native_services(vec![minio_descriptor()?])
+                .with_schema_source(fact_store_schemas()?);
 
         let error = deployer
             .deploy("manifest", &manifest)
@@ -479,7 +494,8 @@ mod tests {
         descriptor.required_resources.clear();
         let deployer =
             crate::deploy::actuate::Deployer::with_store(deployment_config(), plans.clone())
-                .with_native_services(vec![descriptor]);
+                .with_native_services(vec![descriptor])
+                .with_schema_source(fact_store_schemas()?);
 
         let deployments = deployer.deploy("manifest", &service_manifest()?).await?;
 
@@ -663,10 +679,9 @@ world demo { version: 1.0.0
                 ComponentCatalog, ComponentCatalogKind, ComponentExecutionMode, ComponentId,
                 ComponentVersion, ContractId,
             },
-            objects::{ContentDigest, ObjectRef},
+            objects::ContentDigest,
             services::{
-                NativeServiceDescriptor, OciImageReference,
-                SERVICE_CONFIGURATION_SCHEMA_MEDIA_TYPE, ServiceHttpEndpoint, ServiceStartup,
+                NativeServiceDescriptor, OciImageReference, ServiceHttpEndpoint, ServiceStartup,
             },
         };
 
@@ -688,14 +703,7 @@ world demo { version: 1.0.0
                 liveness_path: "/health/live".into(),
                 readiness_path: "/health/ready".into(),
             },
-            configuration_schema: ObjectRef::immutable(
-                "primary",
-                "valle-services",
-                "schemas/fact-store/1.0.0/config.schema.json",
-                ContentDigest::blake3("a".repeat(64))?,
-                512,
-                SERVICE_CONFIGURATION_SCHEMA_MEDIA_TYPE,
-            )?,
+            configuration_schema: fact_store_schema()?.0,
             required_resources: BTreeSet::from([ServiceResourceKind::Minio]),
             accepts: accepts.clone(),
             emits: emits.clone(),

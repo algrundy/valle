@@ -10,7 +10,10 @@ use valle_core::{
 
 use crate::{
     HealthFile, NativeServiceExecutor, WorkerError,
-    adapters::RuntimeStatusPublisher,
+    adapters::{
+        RuntimeStatusPublisher,
+        nats::cancellations::{JobCancellations, NoCancellations},
+    },
     runner::common::{self, RunnerConfig, RunnerInternals},
 };
 
@@ -32,6 +35,7 @@ pub struct ServiceRunner {
     binding_id: String,
     health: Option<Arc<HealthFile>>,
     runtime_status: Option<Arc<RuntimeStatusPublisher>>,
+    cancellations: Arc<dyn JobCancellations>,
 }
 
 impl ServiceRunner {
@@ -67,7 +71,14 @@ impl ServiceRunner {
             binding_id: binding.id.clone(),
             health: None,
             runtime_status: None,
+            cancellations: Arc::new(NoCancellations),
         })
+    }
+
+    /// Lets Valled stop a job before or while it runs.
+    pub fn with_cancellations(mut self, cancellations: Arc<dyn JobCancellations>) -> Self {
+        self.cancellations = cancellations;
+        self
     }
 
     pub fn with_health(mut self, health: Arc<HealthFile>) -> Self {
@@ -95,9 +106,50 @@ impl ServiceRunner {
             ));
         }
 
-        let outputs = self.executor.execute_job(job).await?;
+        // A redelivered or late-starting job that was already cancelled never
+        // reaches the service. Not knowing is not permission: if the record
+        // cannot be read, the delivery is retried rather than run.
+        let recorded = self
+            .cancellations
+            .check(&job.id)
+            .await
+            .map_err(|error| WorkerError::Execution {
+                message: format!("cancellation state is unavailable: {error}"),
+                retryable: true,
+            })?;
+        if let Some(cancellation) = recorded {
+            return Err(cancelled(&cancellation));
+        }
+
+        // Dropping the execution future abandons the HTTP request; the
+        // service sees its connection close and stops its own work (Vrf kills
+        // and reaps its capture worker before releasing the receiver).
+        let outputs = tokio::select! {
+            cancellation = self.cancellations.wait(&job.id) => {
+                let error = cancelled(&cancellation);
+                let _ = common::RunnerLifecycle::record_job_audit(
+                    self.executor.as_ref(),
+                    job,
+                    valle_core::audit::AuditEventKind::ComponentFailed {
+                        component_id: self.binding_id.clone(),
+                        code: "cancelled".into(),
+                        retryable: false,
+                    },
+                )
+                .await;
+                return Err(error);
+            }
+            result = self.executor.execute_job(job) => result?,
+        };
         common::publish_references(&self.publisher, self.executor.as_ref(), job, &outputs).await
     }
+}
+
+fn cancelled(cancellation: &valle_core::cancellation::JobCancellation) -> WorkerError {
+    WorkerError::Cancelled(match cancellation.cause {
+        valle_core::cancellation::CancellationCause::Requested => "requested by an operator".into(),
+        valle_core::cancellation::CancellationCause::Deadline => "the owning mission's deadline passed".into(),
+    })
 }
 
 #[async_trait]

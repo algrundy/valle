@@ -1140,6 +1140,7 @@ fn to_config(value: &Value) -> ConfigValue {
         }
         Value::VersionedIdent { name, version } => ConfigValue::Text(format!("{name}@{version}")),
         Value::Int(number) => ConfigValue::Int(*number),
+        Value::Float(number) => ConfigValue::Float(*number),
         Value::Bool(flag) => ConfigValue::Bool(*flag),
         Value::List(items) => ConfigValue::List(items.iter().map(to_config).collect()),
         Value::Object(entries) => ConfigValue::Object(

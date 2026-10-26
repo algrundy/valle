@@ -153,6 +153,12 @@ pub enum ConfigurationKind {
     Toggle,
     Choice,
     TextList,
+    /// A JSON object whose shape the release's schema, not the catalog,
+    /// describes (e.g. a service's keyed `bindings`).
+    Object,
+    /// A JSON array of any configuration values, including numbers and
+    /// objects.
+    List,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -446,6 +452,8 @@ fn validate_configuration_value(
         (ConfigurationKind::TextList, serde_json::Value::Array(values)) => {
             values.iter().all(serde_json::Value::is_string)
         }
+        (ConfigurationKind::Object, serde_json::Value::Object(_)) => true,
+        (ConfigurationKind::List, serde_json::Value::Array(_)) => true,
         _ => false,
     };
     anyhow::ensure!(

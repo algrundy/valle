@@ -478,3 +478,93 @@ fn changing_a_route_changes_the_world_digest() {
     assert_ne!(baseline.worlds[0].digest, altered.worlds[0].digest);
     assert_ne!(baseline.manifest_digest, altered.manifest_digest);
 }
+
+fn system(source: &str) -> valang::ValangManifest {
+    compile(source, CompileOptions::system(LanguageProfile::Valle)).unwrap()
+}
+
+#[test]
+fn decimal_configuration_is_numeric_and_versions_stay_text() {
+    let manifest = system(
+        r#"
+system analyze {
+    version: 1.0.0
+    uses: vact.rf-analyze@0.1.0
+    reads: [rf.capture.v1]
+    with: {
+        minimum_snr_db: 12.5
+        offset: -0.25
+        whole: 3.0
+        fft_size: 2048
+        release: 0.2.0
+        quoted: "12.5"
+        bands: [88.5, 108, 0.125]
+    }
+}
+"#,
+    );
+    let with = &manifest.systems[0].with;
+    let float = |value: f64| ConfigValue::Float(valang::FiniteF64::new(value).unwrap());
+    assert_eq!(with["minimum_snr_db"], float(12.5));
+    assert_eq!(with["offset"], float(-0.25));
+    assert_eq!(with["whole"], float(3.0));
+    assert_eq!(with["fft_size"], ConfigValue::Int(2048));
+    assert_eq!(with["release"], ConfigValue::Text("0.2.0".into()));
+    assert_eq!(with["quoted"], ConfigValue::Text("12.5".into()));
+    assert_eq!(
+        with["bands"],
+        ConfigValue::List(vec![float(88.5), ConfigValue::Int(108), float(0.125)])
+    );
+
+    // JSON keeps the numeric type: an integer token stays `Int`, a decimal
+    // comes back as the same `Float`.
+    let json = serde_json::to_value(with).unwrap();
+    assert_eq!(json["minimum_snr_db"], serde_json::json!(12.5));
+    assert_eq!(json["whole"], serde_json::json!(3.0));
+    let back: BTreeMap<String, ConfigValue> = serde_json::from_value(json).unwrap();
+    assert_eq!(&back, with);
+}
+
+#[test]
+fn finite_decimals_have_total_equality_and_round_trip_through_source() {
+    assert!(valang::FiniteF64::new(f64::NAN).is_none());
+    assert!(valang::FiniteF64::new(f64::INFINITY).is_none());
+    assert_eq!(
+        valang::FiniteF64::new(-0.0).unwrap(),
+        valang::FiniteF64::new(0.0).unwrap()
+    );
+    for value in [12.5, -0.000001, 1.0e15 + 0.5, 0.1, 3.0, 5_800_000_000.25] {
+        let finite = valang::FiniteF64::new(value).unwrap();
+        let source = format!(
+            "system s {{\n    version: 1.0.0\n    uses: a@1.0.0\n    with: {{ value: {} }}\n}}\n",
+            finite.to_source()
+        );
+        assert_eq!(
+            system(&source).systems[0].with["value"],
+            ConfigValue::Float(finite),
+            "{value} did not survive as {}",
+            finite.to_source()
+        );
+    }
+}
+
+#[test]
+fn existing_example_digests_are_unchanged_by_decimal_support() {
+    // Pinned against the compiler before `float` existed.
+    for (source, digest) in [
+        (
+            include_str!("../examples/newageb.val"),
+            "blake3:fce75551ca8fc1933b88701646ee8f04b27640733989908a4267933d68d5d741",
+        ),
+        (
+            include_str!("../../valled/examples/ch-robinson/ch-robinson.val"),
+            "blake3:f3243dab9bd4bb8a82d090051ee797d6ba99f742eddf04a12f6a17e53f29b7e5",
+        ),
+        (
+            include_str!("../../valled/examples/local-csv.val"),
+            "blake3:f271dcc77baf3a198d1006e187d08335bf00c5c1b388a7696c22df147c98c5e2",
+        ),
+    ] {
+        assert_eq!(system(source).manifest_digest, digest);
+    }
+}
