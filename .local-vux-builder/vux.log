@@ -2,7 +2,8 @@
 > vux@0.0.1 dev
 > vite dev --host 127.0.0.1 --port 5173
 
+Port 5173 is in use, trying another one...
 
-  VITE v8.2.0  ready in 367 ms
+  VITE v8.2.0  ready in 370 ms
 
-  ➜  Local:   http://127.0.0.1:5173/
+  ➜  Local:   http://127.0.0.1:5174/
