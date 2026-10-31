@@ -16,6 +16,7 @@ limits across Valle, Sact, Vact, Valagent and Vux. Use the
 - [Valled](crates/valled/src/lib.rs): admission, planning, deployment and scheduling.
 - [Vworker](crates/vworker/src/lib.rs): authorized native and Wasm execution.
 - [Vroster](crates/vroster/README.md): durable output routing and cataloguing.
+- [Wallace MCP adapter](docs/wallace-mcp.md): read-only capability discovery for AI clients.
 - [VAPI](crates/vapi/src/server.rs): UI-facing composition, document and query APIs.
 - [VGate](crates/vgate/README.md): signed component release admission.
 

@@ -1,14 +1,19 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+//! Agent-neutral MCP adapter over Valle's existing APIs.
+//!
+//! OpenClaw owns inference and conversations. VAPI owns its capability catalog;
+//! core owns predicates/facts and their eventual access policy. This crate
+//! presents supported reads without inventing semantic definitions or exposing
+//! the fixture-backed query endpoint as a real knowledge store.
+
+pub mod config;
+pub mod mcp;
+mod vapi;
+
+#[doc(hidden)]
+#[allow(clippy::doc_lazy_continuation)] // Comments are generated from the canonical VAPI proto.
+pub mod proto {
+    tonic::include_proto!("valle.v1");
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use config::Config;
+pub use mcp::ValleMcp;
