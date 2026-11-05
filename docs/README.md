@@ -1,0 +1,48 @@
+# Valle documentation
+
+Use this index to choose a current entry point. A dated successful run is
+evidence for that run; verify the present deployment before relying on it.
+
+## Maintained entry points
+
+| Need | Guide |
+| --- | --- |
+| Bulk PDF ingestion, recovery and an explicit Wallace handoff | [Bulk reports](bulk-reports.md) |
+| Find implemented capabilities and integration gaps | [Code map](code-map.md) |
+| Operate the existing in-cluster document pipeline | [k3s pipeline](k3s-pipeline.md) |
+| Bootstrap infrastructure / earlier CSV smoke path | [k3s development](k3s-development.md) |
+| Understand deployment state and replacement | [Deployment lifecycle](deployment-lifecycle.md) |
+| Read-only MCP capability discovery and its limits | [Wallace MCP](wallace-mcp.md) |
+| Choose a script without mixing controller modes | [Script index](../scripts/README.md) |
+| Maintain these guides | [Documentation maintenance](documenting-code.md) |
+
+## Designs and domain backlogs
+
+[Packs](packs-proposal.md), [two-lane extraction](../TWO_LANE_EXTRACTION.md),
+[acquisition](../todo.md), [C.H. Robinson](../CH-ROBINSON-INVESTIGATION-TODO.md),
+[its source map](../CH-ROBINSON-SOURCE-MAP.md),
+[YZY](../YZY-INVESTIGATION-TODO.md), [VAPI](vapi-todo.md) and
+[Vux review](vux-review-todo.md) retain design or investigation context.
+They are not a combined list of prerequisites for bulk PDF ingestion.
+
+## Deployment references and unfinished runtime work
+
+The [Docker runbook](deployment-runbook.md),
+[Vux deployment guide](vux-deployment.md) and [round-trip plans](valled-round-trip/README.md)
+remain referenced by the current workspace. They include older operating modes
+and concrete runtime acceptance requirements that still need review. The Vux
+launcher uses host controllers; the current pipeline guide uses cluster
+controllers. Choose one controller mode for a workflow.
+
+## Keeping the working tree useful
+
+Keep a document when it explains current behavior, records an important
+architectural decision, or tracks concrete unfinished work. Give each subject
+one maintained home and link to it from this index or the code map.
+
+Delete superseded drafts, copied conversations, completed short-term plans and
+unused command scratchpads. Committed originals remain in Git history; no
+archive directory is needed. Before deleting, check references, move any unique
+current requirements into the maintained guide, and repair remaining links in
+the same change. Keep source evidence and execution records under their own
+retention rules.

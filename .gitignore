@@ -17,3 +17,6 @@ vux/.svelte-kit
 
 # Local VGate registry state is recreated by SQLx migrations.
 /vgate.db*
+
+# Local bulk report evidence, provenance and recovery checkpoints.
+.local-bulk/

@@ -54,3 +54,13 @@ documentation-only change.
 
 Merge a documented, verified vertical slice when it stands on its own. Keep
 the next capability's implementation and assumptions in its own change.
+
+## Retire documentation
+
+Keep documents that describe current behavior, important decisions or concrete
+unfinished work. Use one maintained home per subject. Delete superseded drafts,
+copied conversations and unused command scratchpads after checking references
+and moving any unique current requirements to that maintained home. Git history
+retains committed originals; do not add an archive tree for obsolete files.
+Update indexes and links in the same change. Source evidence and execution
+records have separate retention requirements.

@@ -18,8 +18,13 @@ Vux map (symbols, links, settings)
 
 ## Start the local development stack
 
-For the current k3s-based CH Robinson investigation, start the services and
-Electron together from any directory:
+The launcher below uses the older **host-controller** mode. It can start Valled
+and Vroster on the host even when their in-cluster deployments are running.
+Check controller placement before using it. For the maintained in-cluster path,
+use [the deployed pipeline guide](k3s-pipeline.md); for the bulk document happy
+path, use [bulk reports](bulk-reports.md).
+
+To use the older host-controller investigation launcher:
 
 ```bash
 ~/flatfoot-intelligence/valle/scripts/local-investigation.sh up
