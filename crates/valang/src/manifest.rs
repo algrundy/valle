@@ -249,6 +249,10 @@ pub struct RouteManifest {
     pub contract: BlueprintRef,
     #[serde(default)]
     pub delivery: RouteDelivery,
+    /// For a route into a catalog transform service: the definition id each
+    /// routed job runs. Valled pins its active revision when it admits the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<String>,
 }
 
 /// How a route's messages are delivered to the target.

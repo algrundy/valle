@@ -396,6 +396,7 @@ fn world_routes_lower_into_typed_declarations() {
                 to: "extractor".into(),
                 contract: BlueprintRef::unversioned("document"),
                 delivery: RouteDelivery::Direct,
+                transform: None,
             },
             RouteManifest {
                 id: "extractor-to-target".into(),
@@ -403,6 +404,7 @@ fn world_routes_lower_into_typed_declarations() {
                 to: "target".into(),
                 contract: BlueprintRef::unversioned("discovered-target"),
                 delivery: RouteDelivery::Dedupe,
+                transform: None,
             },
         ]
     );

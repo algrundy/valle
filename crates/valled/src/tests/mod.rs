@@ -10,4 +10,5 @@ mod schedule_idempotency_test;
 mod staged_activation_test;
 mod submission_test;
 mod systems_test;
+mod routed_admission_test;
 mod transform_catalog_test;

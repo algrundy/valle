@@ -231,6 +231,10 @@ pub fn configured_resource(
         envelope.resource_id
     );
 
+    if envelope.kind == ServiceResourceKind::HttpTarget {
+        validate_http_target(&entry.resource_alias, &entry.resource)?;
+    }
+
     let document = Zeroizing::new(serde_json::to_vec(&entry.resource)?);
     anyhow::ensure!(
         document.len() <= MAXIMUM_SECRET_BYTES,
@@ -245,4 +249,89 @@ pub fn configured_resource(
         expires_unix_ms: entry.expires_unix_ms,
         document,
     })
+}
+
+/// Mirrors the Sact target services' own check of an `http_target` file, so a
+/// document they would refuse fails deployment instead of pod startup. The
+/// origin, headers and proxy are fixed here; a job can only name a path.
+/// Messages never quote values: headers routinely carry credentials.
+fn validate_http_target(alias: &str, resource: &serde_json::Value) -> anyhow::Result<()> {
+    let invalid = |what: &str| anyhow::anyhow!("http_target resource `{alias}` has {what}");
+    let fields = resource.as_object().ok_or_else(|| invalid("no fields"))?;
+    for key in fields.keys() {
+        anyhow::ensure!(
+            matches!(
+                key.as_str(),
+                "schema_version"
+                    | "resource_id"
+                    | "kind"
+                    | "base_url"
+                    | "headers"
+                    | "proxy_url"
+                    | "allow_http"
+            ),
+            "http_target resource `{alias}` has unknown field `{key}`"
+        );
+    }
+    let allow_http = match fields.get("allow_http") {
+        None => false,
+        Some(serde_json::Value::Bool(value)) => *value,
+        Some(_) => return Err(invalid("a non-boolean allow_http")),
+    };
+    let checked_url = |name: &str| -> anyhow::Result<Option<url::Url>> {
+        let Some(value) = fields.get(name) else {
+            return Ok(None);
+        };
+        let url = value
+            .as_str()
+            .and_then(|text| url::Url::parse(text).ok())
+            .ok_or_else(|| invalid(&format!("an invalid {name}")))?;
+        anyhow::ensure!(
+            (url.scheme() == "https" || (allow_http && url.scheme() == "http"))
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            invalid(&format!("an invalid {name}"))
+        );
+        Ok(Some(url))
+    };
+    let base = checked_url("base_url")?.ok_or_else(|| invalid("no base_url"))?;
+    anyhow::ensure!(
+        base.path() == "/",
+        invalid("a base_url that is not an origin")
+    );
+    checked_url("proxy_url")?;
+    if let Some(headers) = fields.get("headers") {
+        let headers = headers
+            .as_object()
+            .ok_or_else(|| invalid("headers that are not an object"))?;
+        anyhow::ensure!(headers.len() <= 16, invalid("more than 16 headers"));
+        for (name, value) in headers {
+            let reserved = [
+                "host",
+                "content-length",
+                "connection",
+                "proxy-authorization",
+                "user-agent",
+            ]
+            .iter()
+            .any(|reserved| name.eq_ignore_ascii_case(reserved));
+            let value_ok = value
+                .as_str()
+                .is_some_and(|text| text.len() <= 4096 && !text.contains(['\r', '\n']));
+            anyhow::ensure!(
+                !name.is_empty()
+                    && name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                    && !reserved
+                    && value_ok,
+                invalid("an invalid header")
+            );
+        }
+    }
+    Ok(())
 }

@@ -6439,8 +6439,10 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid 1.23.4",
  "valang",
+ "vroster",
  "zeroize",
 ]
 

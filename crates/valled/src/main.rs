@@ -20,6 +20,7 @@ use valled::{
     proto::deploy::DeploymentConfig,
     service::{ControlPlane, workflow::NatsWorkflowReadiness},
     transport::{
+        admissions::{AdmissionConsumer, ensure_admission_topology},
         dispatch::OutboxRelay,
         ingress::IngressPolicy,
         runtime_events::{
@@ -166,12 +167,23 @@ async fn run_daemon() -> anyhow::Result<()> {
     let mission_interval = Duration::from_millis(environment_u64("VALLED_MISSION_POLL_MS", 500)?);
     let observer = OutcomeObserver::new(jetstream.clone(), Arc::clone(&missions));
 
+    // Routed transform jobs are admitted here so their definition revision is
+    // pinned by Valled; the topology must exist before any router publishes.
+    let admissions = AdmissionConsumer::new(
+        ensure_admission_topology(&jetstream).await?,
+        Arc::new(ControlPlane::new(Arc::new(repository.clone()))),
+    );
+
     let relay = OutboxRelay::new(repository, jetstream.client(), 100)?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mission_task = tokio::spawn(missions.run(mission_interval, shutdown_rx.clone()));
     let observer_task = tokio::spawn({
         let shutdown = shutdown_rx.clone();
         async move { observer.run(shutdown).await }
+    });
+    let mut admission_task = tokio::spawn({
+        let shutdown = shutdown_rx.clone();
+        async move { admissions.run(shutdown).await }
     });
 
     let mut daemon_task = tokio::spawn({
@@ -198,6 +210,12 @@ async fn run_daemon() -> anyhow::Result<()> {
             result??;
             anyhow::bail!("dispatch relay stopped unexpectedly");
         }
+        result = &mut admission_task => {
+            daemon_task.abort();
+            relay_task.abort();
+            result??;
+            anyhow::bail!("admission consumer stopped unexpectedly");
+        }
     };
     if let Some(path) = &ready_file {
         let _ = tokio::fs::remove_file(path).await;
@@ -206,6 +224,7 @@ async fn run_daemon() -> anyhow::Result<()> {
     shutdown_tx.send(true).ok();
     daemon_task.await??;
     relay_task.abort();
+    let _ = admission_task.await;
     let _ = mission_task.await;
     let _ = observer_task.await;
 

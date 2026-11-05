@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     components::ContractId,
-    jobs::NativeServiceTarget,
+    context::ExecutionContext,
+    jobs::{NativeServiceTarget, TypedObjectRef},
     objects::{SignedObjectRef, validate_token},
 };
 
@@ -37,6 +38,11 @@ pub struct WorkflowRoute {
     pub descriptor_ref: Option<SignedObjectRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_service: Option<NativeServiceTarget>,
+    /// Set for a route into a catalog transform service. Such a route is
+    /// never dispatched directly: Valled admits each job and pins the active
+    /// revision of this definition atomically with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +60,36 @@ pub struct WorkflowState {
     pub plan: WorkflowPlan,
     #[serde(default)]
     pub trail: Vec<WorkflowCompletion>,
+}
+
+/// One routed job a workflow router asks Valled to admit, instead of
+/// dispatching it itself, because its target runs catalog transforms.
+///
+/// Nothing here selects a definition or revision: the route in the active
+/// deployment names the definition, and Valled pins its active revision
+/// atomically with the job. `dispatch_id` is the router's deterministic id for
+/// (deployment, upstream job, route, output) and is the idempotency key, so a
+/// redelivered result returns the job admitted the first time.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoutedAdmission {
+    pub world_id: String,
+    pub route_id: String,
+    pub dispatch_id: String,
+    pub execution: ExecutionContext,
+    pub input: TypedObjectRef,
+    /// The next workflow state, including the completion that produced
+    /// `input`. Its plan must name the active deployment and route.
+    pub workflow: WorkflowState,
+}
+
+impl RoutedAdmission {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        validate_token("world id", &self.world_id)?;
+        validate_token("workflow route id", &self.route_id)?;
+        validate_token("dispatch id", &self.dispatch_id)?;
+        self.workflow.validate()
+    }
 }
 
 impl WorkflowPlan {
@@ -92,6 +128,16 @@ impl WorkflowPlan {
                 (Some(descriptor), None) => descriptor.validate()?,
                 (None, Some(service)) => service.validate()?,
                 _ => anyhow::bail!("workflow route must pin exactly one target"),
+            }
+            if let Some(transform_id) = &route.transform_id {
+                crate::services::validate_transform_id(transform_id)?;
+                anyhow::ensure!(
+                    route
+                        .native_service
+                        .as_ref()
+                        .is_some_and(|service| service.transform.is_none()),
+                    "a transform route targets a native service and pins no revision itself"
+                );
             }
         }
         Ok(())
@@ -138,13 +184,69 @@ pub fn normalize_subject_token(value: &str, max: usize) -> String {
     }
 }
 
+/// Produces a readable but identity-preserving token for a runner.
+///
+/// Plain lowercase DNS labels stay unchanged. Any normalization or
+/// truncation appends a digest of the original bytes, so distinct legal
+/// Valle identifiers such as `foo.bar`, `foo_bar`, and `foo-bar` cannot
+/// collapse onto one Kubernetes object or JetStream consumer.
+pub fn runner_token(value: &str, maximum: usize) -> String {
+    let normalized = normalize_runner(value);
+    if normalized == value && normalized.len() <= maximum {
+        return normalized;
+    }
+
+    let hash = blake3::hash(value.as_bytes()).to_hex()[..8].to_owned();
+    let head_capacity = maximum.saturating_sub(hash.len() + 1);
+    let head = normalized
+        .chars()
+        .take(head_capacity)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_owned();
+    if head.is_empty() {
+        hash
+    } else {
+        format!("{head}-{hash}")
+    }
+}
+
+fn normalize_runner(value: &str) -> String {
+    let normalized = value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    let normalized = normalized.trim_matches('-');
+    if normalized.is_empty() {
+        "valle".to_owned()
+    } else {
+        normalized.to_owned()
+    }
+}
+
 pub fn source_commands_subject(deployment_id: &str, runner_id: &str) -> String {
     let dep = match uuid::Uuid::parse_str(deployment_id) {
         Ok(u) => u.simple().to_string(),
         Err(_) => normalize_subject_token(deployment_id, MAX_LABEL),
     };
-    let run = normalize_subject_token(runner_id, MAX_LABEL);
+    let run = runner_token(runner_id, MAX_LABEL);
     format!("{DEPLOYMENT_SUBJECT_ROOT}.{dep}.runners.{run}.commands")
+}
+
+/// Where a router sends a `RoutedAdmission` for Valled to admit. One subject
+/// per deployment, so admission requests never mix with runner work.
+pub fn admission_subject(deployment_id: &str) -> String {
+    let dep = match uuid::Uuid::parse_str(deployment_id) {
+        Ok(u) => u.simple().to_string(),
+        Err(_) => normalize_subject_token(deployment_id, MAX_LABEL),
+    };
+    format!("{DEPLOYMENT_SUBJECT_ROOT}.{dep}.admissions")
 }
 
 pub fn workflow_consumer_name(deployment_id: &str, runner_id: &str) -> String {
@@ -152,7 +254,7 @@ pub fn workflow_consumer_name(deployment_id: &str, runner_id: &str) -> String {
         Ok(u) => u.simple().to_string(),
         Err(_) => normalize_subject_token(deployment_id, MAX_LABEL),
     };
-    let run = normalize_subject_token(runner_id, MAX_LABEL);
+    let run = runner_token(runner_id, MAX_LABEL);
     format!("vroster-{dep}-{run}")
 }
 
@@ -161,6 +263,6 @@ pub fn dead_letter_subject(deployment_id: &str, runner_id: &str) -> String {
         Ok(u) => u.simple().to_string(),
         Err(_) => normalize_subject_token(deployment_id, MAX_LABEL),
     };
-    let run = normalize_subject_token(runner_id, MAX_LABEL);
+    let run = runner_token(runner_id, MAX_LABEL);
     format!("{DEPLOYMENT_SUBJECT_ROOT}.{dep}.runners.{run}.commands.dead")
 }

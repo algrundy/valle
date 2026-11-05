@@ -156,6 +156,10 @@ pub enum ServiceResourceKind {
     Minio,
     Postgres,
     Clickhouse,
+    /// One pinned HTTP origin, its request headers and optional proxy. The
+    /// origin is deployment configuration: jobs name a path under it, never a
+    /// host or a credential.
+    HttpTarget,
 }
 
 impl std::fmt::Display for ServiceResourceKind {
@@ -164,6 +168,7 @@ impl std::fmt::Display for ServiceResourceKind {
             Self::Minio => "minio",
             Self::Postgres => "postgres",
             Self::Clickhouse => "clickhouse",
+            Self::HttpTarget => "http_target",
         };
         formatter.write_str(name)
     }
@@ -716,6 +721,31 @@ mod tests {
 
         descriptor.http.readiness_path = "/health/ready?token=x".into();
         assert!(descriptor.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn resource_kinds_keep_their_wire_names() -> anyhow::Result<()> {
+        for (kind, name) in [
+            (ServiceResourceKind::Minio, "minio"),
+            (ServiceResourceKind::Postgres, "postgres"),
+            (ServiceResourceKind::Clickhouse, "clickhouse"),
+            (ServiceResourceKind::HttpTarget, "http_target"),
+        ] {
+            assert_eq!(serde_json::to_value(kind)?, name);
+            assert_eq!(kind.to_string(), name);
+            assert_eq!(
+                serde_json::from_value::<ServiceResourceKind>(name.into())?,
+                kind
+            );
+        }
+        assert!(serde_json::from_value::<ServiceResourceKind>("http-target".into()).is_err());
+        let kinds: BTreeSet<ServiceResourceKind> =
+            serde_json::from_str(r#"["http_target","minio"]"#)?;
+        assert_eq!(
+            kinds,
+            BTreeSet::from([ServiceResourceKind::Minio, ServiceResourceKind::HttpTarget])
+        );
         Ok(())
     }
 }

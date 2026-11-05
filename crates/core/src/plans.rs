@@ -63,6 +63,10 @@ pub struct OutboundRoute {
     /// The target runner's deployment-scoped `.runs` subject.
     pub target_subject: String,
     pub delivery: RouteDelivery,
+    /// The catalog definition a routed transform job runs. Never a revision:
+    /// Valled pins the active revision when it admits each job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,7 +82,11 @@ impl OutboundRoute {
         validate_token("route source binding id", &self.source_binding_id)?;
         validate_token("route target binding id", &self.target_binding_id)?;
         validate_token("route target tram id", &self.target_tram_id)?;
-        validate_token("route target subject", &self.target_subject)
+        validate_token("route target subject", &self.target_subject)?;
+        if let Some(transform_id) = &self.transform_id {
+            crate::services::validate_transform_id(transform_id)?;
+        }
+        Ok(())
     }
 }
 

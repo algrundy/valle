@@ -8,7 +8,7 @@ use valle_core::{
 
 use crate::{
     data::pgsql::postgres::PostgresRepository,
-    proto::{deploy::DeploymentPlan, error::ControlPlaneError},
+    proto::{deploy::DeploymentPlan, error::ControlPlaneError, transform::native_transform_binding},
 };
 
 pub const DEFAULT_MAX_HOPS: u32 = 16;
@@ -67,6 +67,27 @@ pub async fn build_workflow_plan(
                     let native = service_cfg
                         .native_for(target_binding)
                         .map_err(|e| ControlPlaneError::Invalid(e.to_string()))?;
+                    // A catalog transform target is admitted by Valled per job,
+                    // so its route must say which definition; nothing else may.
+                    let transform_target = native_transform_binding(
+                        &deployment.world_id,
+                        &target_runner.plan.tram_id,
+                        native,
+                        &target_binding.id,
+                    )
+                    .map_err(|e| ControlPlaneError::Invalid(e.to_string()))?
+                    .is_some();
+                    if transform_target != route.transform_id.is_some() {
+                        return Err(ControlPlaneError::Invalid(format!(
+                            "route `{}` {} a transform id",
+                            route.route_id,
+                            if transform_target {
+                                "targets a catalog transform service and must name"
+                            } else {
+                                "does not target a catalog transform service and cannot name"
+                            }
+                        )));
+                    }
                     let target = NativeServiceTarget {
                         service_id: native.descriptor.service_id.clone(),
                         version: native.descriptor.version.clone(),
@@ -96,6 +117,7 @@ pub async fn build_workflow_plan(
                 to_subject: route.target_subject.clone(),
                 descriptor_ref,
                 native_service,
+                transform_id: route.transform_id.clone(),
             });
         }
     }
