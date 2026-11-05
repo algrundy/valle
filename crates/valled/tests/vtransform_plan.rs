@@ -252,11 +252,22 @@ async fn published(store: &InMemory) -> usize {
 #[tokio::test]
 async fn transform_bindings_are_checked_before_anything_is_published() -> anyhow::Result<()> {
     let manifest = manifest()?;
+    // This test isolates catalog preflight; satisfy the earlier schema gate
+    // with real pinned fixture bytes instead of bypassing production checks.
+    let (reference, bytes) = valled::deploy::schemas::object_schema_fixture(
+        "valle-services",
+        "schemas/transform-test.json",
+    )?;
+    let mut native = descriptor()?;
+    native.configuration_schema = reference.clone();
+    let schemas =
+        Arc::new(valled::deploy::schemas::MemorySchemas::default().with(&reference, bytes));
 
     // No catalog configured at all.
     let store = Arc::new(InMemory::new());
-    let deployer =
-        Deployer::with_store(config(), store.clone()).with_native_services(vec![descriptor()?]);
+    let deployer = Deployer::with_store(config(), store.clone())
+        .with_native_services(vec![native.clone()])
+        .with_schema_source(schemas.clone());
     let error = deployer.deploy("manifest", &manifest).await.unwrap_err();
     assert!(
         error.to_string().contains("no transform catalog"),
@@ -267,7 +278,8 @@ async fn transform_bindings_are_checked_before_anything_is_published() -> anyhow
     // A catalog with nothing active and compatible in the namespace.
     let catalog = Arc::new(FakeCatalog::default());
     let deployer = Deployer::with_store(config(), store.clone())
-        .with_native_services(vec![descriptor()?])
+        .with_native_services(vec![native.clone()])
+        .with_schema_source(schemas.clone())
         .with_transform_catalog(catalog.clone());
     let error = deployer.deploy("manifest", &manifest).await.unwrap_err();
     assert!(
@@ -284,7 +296,8 @@ async fn transform_bindings_are_checked_before_anything_is_published() -> anyhow
         ..FakeCatalog::default()
     });
     let deployer = Deployer::with_store(config(), store.clone())
-        .with_native_services(vec![descriptor()?])
+        .with_native_services(vec![native.clone()])
+        .with_schema_source(schemas.clone())
         .with_transform_catalog(catalog);
     let error = deployer.deploy("manifest", &manifest).await.unwrap_err();
     assert!(error.to_string().contains("credentials"), "{error}");

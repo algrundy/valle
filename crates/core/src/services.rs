@@ -286,9 +286,9 @@ impl TransformNamespace {
     }
 }
 
-/// Trusted, versioned transform owned by an operator, never by a work
-/// envelope. Its SQL is executable code: parsing and digesting it does not make
-/// it safe to run, and nothing here does run it.
+/// Operator-owned immutable definition, never supplied by a work envelope.
+/// Schema 1 carries SQL (execution is adapter-owned); schema 2 carries a
+/// declarative fact blueprint and cannot carry SQL.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransformDefinition {
@@ -297,14 +297,28 @@ pub struct TransformDefinition {
     pub revision: u32,
     pub input_contract: ContractId,
     pub output_contract: ContractId,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sql: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fact_blueprint: Option<crate::fact_blueprints::FactBlueprint>,
 }
 
 impl TransformDefinition {
     pub fn validate(&self) -> anyhow::Result<()> {
+        if self.schema_version == 2 {
+            anyhow::ensure!(self.sql.is_empty(), "fact definitions cannot carry SQL");
+            let blueprint = self
+                .fact_blueprint
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("fact definition requires fact_blueprint"))?;
+            validate_transform_identifier("transform id", &self.id)?;
+            anyhow::ensure!(self.revision > 0, "transform revision must be positive");
+            return blueprint.validate();
+        }
         anyhow::ensure!(
-            self.schema_version == TRANSFORM_DEFINITION_SCHEMA_VERSION,
-            "unsupported transform schema version"
+            self.schema_version == TRANSFORM_DEFINITION_SCHEMA_VERSION
+                && self.fact_blueprint.is_none(),
+            "unsupported transform schema version or mixed definition modes"
         );
         validate_transform_identifier("transform id", &self.id)?;
         anyhow::ensure!(self.revision > 0, "transform revision must be positive");

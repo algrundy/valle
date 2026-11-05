@@ -8,6 +8,7 @@ evidence for that run; verify the present deployment before relying on it.
 | Need | Guide |
 | --- | --- |
 | Bulk PDF ingestion, recovery and an explicit Wallace handoff | [Bulk reports](bulk-reports.md) |
+| Deploy versioned fact definitions and the resident fact service | [Fact service](fact-service.md) |
 | Find implemented capabilities and integration gaps | [Code map](code-map.md) |
 | Operate the existing in-cluster document pipeline | [k3s pipeline](k3s-pipeline.md) |
 | Bootstrap infrastructure / earlier CSV smoke path | [k3s development](k3s-development.md) |

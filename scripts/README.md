@@ -5,6 +5,7 @@ controller mode for a workflow before running a launcher.
 
 | Script | Purpose / status |
 | --- | --- |
+| `facts-dev.py`, `facts-proof.py` | Build/deploy the resident fact service, register definitions and run the fresh complaint-to-facts proof. Changes the existing development controller and adds a separate fact world. See [fact service](../docs/fact-service.md). |
 | `bulk-reports.py` | Bounded manifest-driven PDF batches, recovery journal, verified text export. Uses an existing deployed world; no deployment or model invocation. See [bulk guide](../docs/bulk-reports.md). |
 | `test_bulk_reports.py` | Offline provenance, recovery and tamper checks for the batch driver. |
 | `k3s-control-dev.sh` | Maintained in-cluster Valled/Vroster deployment, status and complaint proof. `deploy` refuses active older host controller units. |
