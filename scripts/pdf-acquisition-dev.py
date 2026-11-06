@@ -298,11 +298,16 @@ def prove():
         restore = True
         second = record('definition-v2.json', dev.register(2))
         assert second['revision'] != original_active['revision'] or second['digest'] != original_active['digest']
+        def admission_idle():
+            info = json.loads(nats('consumer', 'info', 'VALLE_ADMISSIONS', 'valled-admissions', '--json'))
+            return info if info['num_pending'] == 0 and info['num_ack_pending'] == 0 else None
+        admission_baseline = record('admission-replay.baseline.json',
+                                  wait(admission_idle, 'the admission consumer to be idle', 120))
         nats('publish', outbox['subject'], '--jetstream', '--force-stdin', '--no-templates',
              data=json.dumps(outbox['envelope']).encode())
         def admitted_again():
-            info = json.loads(nats('consumer', 'info', 'VALLE_ADMISSIONS', 'valled-admissions', '--json'))
-            return info if info['num_pending'] == 0 and info['num_ack_pending'] == 0 else None
+            info = admission_idle()
+            return info if info and info['ack_floor']['consumer_seq'] > admission_baseline['ack_floor']['consumer_seq'] else None
         record('admission-replay.consumer.json', wait(admitted_again, 'the repeated admission to be processed', 120))
         selections = int(dev.sql(f"SELECT count(*) FROM transform_job_selections WHERE world_id='{WORLD}' "
                                  f"AND idempotency_key='{selection['idempotency_key']}'"))
@@ -331,6 +336,10 @@ def prove():
 
         dev.execute(CONTROLLER, 'valled', 'transform', 'activate', '--transform-id', DEFINITION,
                     '--revision', str(original_active['revision']), '--tenant-id', 'local', '--space-id', 'facts-lab')
+        restored = json.loads(dev.execute(CONTROLLER, 'valled', 'transform', 'show', '--transform-id', DEFINITION,
+                                         '--tenant-id', 'local', '--space-id', 'facts-lab'))
+        assert restored['revision'] == original_active['revision'] and restored['digest'] == original_active['digest']
+        record('definition-restored.json', restored)
         restore = False
         report = {
             'passed': True, 'execution_id': run_id, 'trace_id': run_id, 'deployment_id': plan['deployment_id'],
