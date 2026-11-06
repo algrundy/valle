@@ -13,7 +13,7 @@ evidence for that run; verify the present deployment before relying on it.
 | Operate the existing in-cluster document pipeline | [k3s pipeline](k3s-pipeline.md) |
 | Bootstrap infrastructure / earlier CSV smoke path | [k3s development](k3s-development.md) |
 | Understand deployment state and replacement | [Deployment lifecycle](deployment-lifecycle.md) |
-| Read-only MCP capability discovery and its limits | [Wallace MCP](wallace-mcp.md) |
+| Read-only MCP discovery, stored assertion queries and local setup | [Wallace MCP](wallace-mcp.md) |
 | Choose a script without mixing controller modes | [Script index](../scripts/README.md) |
 | Maintain these guides | [Documentation maintenance](documenting-code.md) |
 

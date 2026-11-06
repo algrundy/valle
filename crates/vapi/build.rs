@@ -10,6 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "proto/valle/v1/vapi.proto",
                 "proto/valle/v1/composer.proto",
                 "proto/valle/v1/mission.proto",
+                "proto/valle/v1/facts.proto",
             ],
             &["proto"],
         )?;
@@ -17,5 +18,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=proto/valle/v1/vapi.proto");
     println!("cargo:rerun-if-changed=proto/valle/v1/composer.proto");
     println!("cargo:rerun-if-changed=proto/valle/v1/mission.proto");
+    println!("cargo:rerun-if-changed=proto/valle/v1/facts.proto");
     Ok(())
 }

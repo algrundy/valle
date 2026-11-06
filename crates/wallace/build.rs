@@ -3,7 +3,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // server/runtime dependencies into this adapter.
     let root = "../vapi/proto";
     let composer = "../vapi/proto/valle/v1/composer.proto";
-    tonic_prost_build::configure().compile_protos(&[composer], &[root])?;
+    let facts = "../vapi/proto/valle/v1/facts.proto";
+    tonic_prost_build::configure().compile_protos(&[composer, facts], &[root])?;
     println!("cargo:rerun-if-changed={composer}");
+    println!("cargo:rerun-if-changed={facts}");
     Ok(())
 }

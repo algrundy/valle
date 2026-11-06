@@ -16,11 +16,21 @@ def main():
     parser.add_argument("--space", required=True)
     parser.add_argument("--vapi-url", default="http://127.0.0.1:50051")
     parser.add_argument("--query", default="")
+    parser.add_argument("--tool", choices=["capabilities", "facts"], default="capabilities")
+    parser.add_argument("--local-facts", action="store_true", help="launch the existing-deployment fact bridge automatically")
+    parser.add_argument("--print-result", action="store_true")
+    parser.add_argument("--subject")
+    parser.add_argument("--predicate")
+    parser.add_argument("--after")
     parser.add_argument("--limit", type=int, default=5)
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     env = {**os.environ, "VALLE_MCP_SPACE_ID": args.space, "VALLE_MCP_VAPI_URL": args.vapi_url}
-    process = subprocess.Popen([str(args.binary.resolve())], env=env, text=True,
+    command = ([sys.executable, str(Path(__file__).resolve().parent / "wallace-query-dev.py"), "mcp"]
+               if args.local_facts else [str(args.binary.resolve())])
+    if args.local_facts and (args.tool != "facts" or args.space != "facts-lab"):
+        parser.error("--local-facts requires --tool facts --space facts-lab")
+    process = subprocess.Popen(command, env=env, text=True,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     responses = Queue()
 
@@ -63,10 +73,12 @@ def main():
         write({"jsonrpc": "2.0", "method": "notifications/initialized"})
         tools = request(2, "tools/list", {})["tools"]
         names = [tool["name"] for tool in tools]
-        if names != ["valle_list_capabilities"]:
+        if sorted(names) != ["valle_list_capabilities", "valle_query_facts"]:
             raise RuntimeError("Unexpected MCP tool surface: " + repr(names))
-        result = request(3, "tools/call", {"name": "valle_list_capabilities",
-                         "arguments": {"query": args.query, "limit": args.limit}})
+        tool = "valle_query_facts" if args.tool == "facts" else "valle_list_capabilities"
+        arguments = ({"subject": args.subject, "predicate": args.predicate, "after": args.after,
+                      "limit": args.limit} if args.tool == "facts" else {"query": args.query, "limit": args.limit})
+        result = request(3, "tools/call", {"name": tool, "arguments": arguments})
         report = {"server": initialized["serverInfo"], "tools": names, "result": result}
         if args.report:
             args.report.parent.mkdir(parents=True, exist_ok=True)
@@ -75,8 +87,14 @@ def main():
         if result.get("isError"):
             print("MCP connected; VAPI read failed: " + json.dumps(data.get("error", {})), file=sys.stderr)
             return 1
-        print(f"MCP catalog read succeeded: {len(data['capabilities'])} returned, "
-              f"{data['matched_count']} matched; digest {data['catalog_digest']}")
+        if args.tool == "facts":
+            print(f"MCP stored-fact read succeeded: {len(data['facts'])} assertions; "
+                  f"more pages: {data['next_after'] is not None}")
+        else:
+            print(f"MCP catalog read succeeded: {len(data['capabilities'])} returned, "
+                  f"{data['matched_count']} matched; digest {data['catalog_digest']}")
+        if args.print_result:
+            print(json.dumps(data, indent=2))
         return 0
     finally:
         if process.stdin:

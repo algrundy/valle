@@ -15,7 +15,8 @@ controller mode for a workflow before running a launcher.
 | `ch-robinson-dev.sh` | Earlier host-controller complaint setup, result export and Vux import. `setup`, `daemon`, `roster` start host controllers. |
 | `local-investigation.sh` | Older all-in-one host-controller launcher. Do not use `up`/`servers` beside the cluster controllers for the same world. |
 | `composer-dev.sh` | VGate/VAPI/Vux builder helper; check its host-controller assumptions before using `up`. |
-| `mcp-smoke.py` | Real MCP catalog call against an existing VAPI. A successful handshake alone is not a backend proof. |
+| `mcp-smoke.py` | Real MCP catalog or stored-fact call against an existing VAPI. A successful handshake alone is not a backend proof. |
+| `wallace-query-dev.py` | Prove or serve a local, read-only MCP/VAPI bridge to the existing deployed fact service. |
 | `check-code-maps.py` | Offline navigation checks across sibling repositories. |
 | `sensing-array-dev.py`, `test_sensing_array_dev.py` | Separate sensing development path with explicit live-stack opt-in and offline boundary tests. |
 | `local-vworker-demo.sh` | Maintained older CSV worker demo. |

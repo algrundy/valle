@@ -1,7 +1,10 @@
-//! Only the read-only VAPI catalog RPC is reachable through this module.
+//! Only read-only VAPI catalog and fact RPCs are reachable here.
 use crate::{
     Config,
-    proto::{Catalog, GetCatalogRequest, composer_service_client::ComposerServiceClient},
+    proto::{
+        Catalog, GetCatalogRequest, QueryFactsRequest, QueryFactsResponse,
+        composer_service_client::ComposerServiceClient, fact_service_client::FactServiceClient,
+    },
 };
 use std::time::Duration;
 
@@ -28,6 +31,26 @@ impl CatalogClient {
 
     pub(crate) fn space_id(&self) -> &str {
         &self.config.space_id
+    }
+
+    pub(crate) async fn facts(
+        &self,
+        mut query: QueryFactsRequest,
+    ) -> Result<QueryFactsResponse, Status> {
+        query.space_id = self.config.space_id.clone();
+        let mut request = Request::new(query);
+        request.set_timeout(self.config.timeout + Duration::from_secs(1));
+        if let Some(token) = &self.config.token {
+            request
+                .metadata_mut()
+                .insert("authorization", token.clone());
+        }
+        let mut client =
+            FactServiceClient::new(self.channel.clone()).max_decoding_message_size(64 * 1024);
+        tokio::time::timeout(self.config.timeout, client.query_facts(request))
+            .await
+            .map_err(|_| Status::deadline_exceeded("VAPI fact query deadline"))?
+            .map(tonic::Response::into_inner)
     }
 
     pub(crate) async fn catalog(&self) -> Result<Catalog, Status> {

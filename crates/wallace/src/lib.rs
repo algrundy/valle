@@ -2,8 +2,8 @@
 //!
 //! OpenClaw owns inference and conversations. VAPI owns its capability catalog;
 //! core owns predicates/facts and their eventual access policy. This crate
-//! presents supported reads without inventing semantic definitions or exposing
-//! the fixture-backed query endpoint as a real knowledge store.
+//! presents catalog and bounded stored-assertion reads without inventing semantic
+//! definitions or exposing fixture-backed query views as a knowledge store.
 
 pub mod config;
 pub mod mcp;

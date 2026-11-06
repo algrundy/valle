@@ -20,7 +20,36 @@ use tonic::{Request, Response, Status, transport::Server};
 use wallace::proto::{
     self as p,
     composer_service_server::{ComposerService, ComposerServiceServer},
+    fact_service_server::{FactService, FactServiceServer},
 };
+
+#[derive(Clone, Default)]
+struct FactsService {
+    observed: Arc<Mutex<Vec<p::QueryFactsRequest>>>,
+    mode: Arc<AtomicUsize>,
+}
+#[tonic::async_trait]
+impl FactService for FactsService {
+    async fn query_facts(
+        &self,
+        request: Request<p::QueryFactsRequest>,
+    ) -> Result<Response<p::QueryFactsResponse>, Status> {
+        self.observed.lock().unwrap().push(request.into_inner());
+        match self.mode.load(Ordering::SeqCst) {
+            1 => return Err(Status::permission_denied("PRIVATE token=SECRET")),
+            2 => {
+                return Ok(Response::new(p::QueryFactsResponse {
+                    page_json: b"not json".to_vec(),
+                }));
+            }
+            _ => {}
+        }
+        Ok(Response::new(p::QueryFactsResponse { page_json: serde_json::to_vec(&json!({"facts": [{
+            "fact_id":"fact:test-only", "subject":"document:test", "predicate":"mentions_identifier", "object":"usdot:913300",
+            "review_status":"unreviewed", "evidence":{"page":1,"text":"USDOT# 913300"}, "definition":{"revision":1}}],
+            "next_after":"fact:test-only"})).unwrap() }))
+    }
+}
 
 #[derive(Clone, Default)]
 struct CatalogService {
@@ -185,13 +214,16 @@ impl McpClient {
 #[tokio::test]
 async fn stdio_handshake_catalog_bounds_errors_and_scope_reach_real_grpc_transport() {
     let service = CatalogService::default();
+    let facts = FactsService::default();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop_tx, stop_rx) = oneshot::channel();
     let server_service = service.clone();
+    let server_facts = facts.clone();
     let server = tokio::spawn(async move {
         Server::builder()
             .add_service(ComposerServiceServer::new(server_service))
+            .add_service(FactServiceServer::new(server_facts))
             .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
                 let _ = stop_rx.await;
             })
@@ -219,12 +251,15 @@ async fn stdio_handshake_catalog_bounds_errors_and_scope_reach_real_grpc_transpo
         .await;
     let tools = client.request(2, "tools/list", json!({})).await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 1);
-    assert_eq!(tools[0]["name"], "valle_list_capabilities");
-    assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
-    assert_eq!(tools[0]["inputSchema"]["additionalProperties"], false);
+    assert_eq!(tools.len(), 2);
+    let catalog_tool = tools
+        .iter()
+        .find(|t| t["name"] == "valle_list_capabilities")
+        .unwrap();
+    assert_eq!(catalog_tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(catalog_tool["inputSchema"]["additionalProperties"], false);
     assert_eq!(
-        tools[0]["inputSchema"]["properties"]["limit"]["maximum"],
+        catalog_tool["inputSchema"]["properties"]["limit"]["maximum"],
         50
     );
     let result = client
@@ -274,7 +309,7 @@ async fn stdio_handshake_catalog_bounds_errors_and_scope_reach_real_grpc_transpo
         .request(
             6,
             "tools/call",
-            json!({"name":"valle_query_facts","arguments":{}}),
+            json!({"name":"valle_get_evidence","arguments":{}}),
         )
         .await;
     assert!(
@@ -346,10 +381,109 @@ async fn stdio_handshake_catalog_bounds_errors_and_scope_reach_real_grpc_transpo
         "backend_unavailable"
     );
     assert_eq!(service.calls.load(Ordering::SeqCst), 4);
+    let page = client.request(11, "tools/call", json!({"name":"valle_query_facts", "arguments":{
+        "subject":"document:test", "predicate":"mentions_identifier", "after":"fact:previous", "limit":1}})).await;
+    // The test server has been stopped: this must fail, never become empty success.
+    assert_eq!(
+        page["result"]["structuredContent"]["error"]["code"],
+        "backend_unavailable"
+    );
     drop(client);
     let exit = tokio::time::timeout(Duration::from_secs(4), child.wait())
         .await
         .unwrap()
         .unwrap();
     assert!(exit.success());
+}
+
+#[tokio::test]
+async fn stdio_fact_query_preserves_scope_cursors_review_status_and_safe_errors() {
+    let facts = FactsService::default();
+    let server_facts = facts.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        Server::builder()
+            .add_service(FactServiceServer::new(server_facts))
+            .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
+                let _ = stop_rx.await;
+            })
+            .await
+            .unwrap();
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_valle-mcp"))
+        .env("VALLE_MCP_VAPI_URL", format!("http://{address}"))
+        .env("VALLE_MCP_SPACE_ID", "case-a")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut client = McpClient {
+        input: child.stdin.take().unwrap(),
+        output: BufReader::new(child.stdout.take().unwrap()),
+    };
+    client.request(1, "initialize", json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fact-test","version":"1"}})).await;
+    client
+        .write(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+        .await;
+    let page = client.request(2, "tools/call", json!({"name":"valle_query_facts", "arguments":{
+        "subject":"document:test", "predicate":"mentions_identifier", "after":"fact:previous", "limit":1}})).await;
+    assert_eq!(page["result"]["isError"], false);
+    let content = &page["result"]["structuredContent"];
+    assert_eq!(content["facts"][0]["review_status"], "unreviewed");
+    assert_eq!(content["facts"][0]["evidence"]["text"], "USDOT# 913300");
+    assert_eq!(content["next_after"], "fact:test-only");
+    assert_eq!(content["evidence_content_verified_by_this_tool"], false);
+    let requests = facts.observed.lock().unwrap().clone();
+    assert_eq!(requests[0].space_id, "case-a");
+    assert_eq!(requests[0].subject.as_deref(), Some("document:test"));
+    assert_eq!(requests[0].after.as_deref(), Some("fact:previous"));
+    for args in [
+        json!({"limit":51}),
+        json!({"subject":"bad\nfilter"}),
+        json!({"space_id":"other"}),
+        json!({"sql":"SELECT *"}),
+    ] {
+        let rejected = client
+            .request(
+                3,
+                "tools/call",
+                json!({"name":"valle_query_facts", "arguments":args}),
+            )
+            .await;
+        assert!(rejected.get("error").is_some() || rejected["result"]["isError"] == true);
+    }
+    assert_eq!(facts.observed.lock().unwrap().len(), 1);
+    facts.mode.store(1, Ordering::SeqCst);
+    let denied = client
+        .request(
+            4,
+            "tools/call",
+            json!({"name":"valle_query_facts", "arguments":{}}),
+        )
+        .await;
+    assert_eq!(
+        denied["result"]["structuredContent"]["error"]["code"],
+        "permission_denied"
+    );
+    assert!(!denied.to_string().contains("SECRET"));
+    facts.mode.store(2, Ordering::SeqCst);
+    let invalid = client
+        .request(
+            5,
+            "tools/call",
+            json!({"name":"valle_query_facts", "arguments":{}}),
+        )
+        .await;
+    assert_eq!(
+        invalid["result"]["structuredContent"]["error"]["code"],
+        "invalid_backend_response"
+    );
+    drop(client);
+    child.wait().await.unwrap();
+    let _ = stop_tx.send(());
+    server.await.unwrap();
 }

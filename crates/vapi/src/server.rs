@@ -13,9 +13,9 @@ use crate::{
     proto::{
         FILE_DESCRIPTOR_SET, build_service_server::BuildServiceServer,
         composer_service_server::ComposerServiceServer,
-        mission_service_server::MissionServiceServer,
         document_service_server::DocumentServiceServer,
-        execution_service_server::ExecutionServiceServer, query_service_server::QueryServiceServer,
+        execution_service_server::ExecutionServiceServer,
+        mission_service_server::MissionServiceServer, query_service_server::QueryServiceServer,
         tram_service_server::TramServiceServer, upload_service_server::UploadServiceServer,
     },
     services::{
@@ -40,6 +40,14 @@ impl ServerConfig {
 }
 
 pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> {
+    let facts = crate::services::FactApi::from_env()?;
+    anyhow::ensure!(
+        !facts.enabled() || config.address.ip().is_loopback(),
+        "fact queries currently require a loopback VAPI_ADDRESS"
+    );
+    if std::env::var("VAPI_FACTS_ONLY").is_ok_and(|value| value == "true") {
+        return crate::services::serve_facts(config, facts).await;
+    }
     let upload = UploadApi::from_env()?;
     anyhow::ensure!(
         !upload.enabled() || config.address.ip().is_loopback(),
@@ -135,6 +143,9 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
         .layer(cors)
         .layer(tonic_web::GrpcWebLayer::new())
         .add_service(health_service)
+        .add_service(crate::proto::fact_service_server::FactServiceServer::new(
+            facts,
+        ))
         .add_service(reflection)
         .add_service(QueryServiceServer::new(QueryApi(state.clone())))
         .add_service(TramServiceServer::new(TramApi(state.clone())))

@@ -1,6 +1,6 @@
 # Valle MCP adapter
 
-Status: implemented read-only stdio scaffold in the existing `wallace` crate.
+Status: implemented read-only stdio catalog and stored-assertion queries in the existing `wallace` crate.
 The `valle-mcp` binary is agent-neutral: OpenClaw/Wallace and other MCP clients
 can launch it. It does not run a model, own conversations, or create a new store.
 
@@ -33,6 +33,126 @@ with structured `code`, `message` and `retryable` fields. Raw upstream messages,
 credentials and query text are not logged. Local stderr observations record the
 operation, duration and outcome; durable Snoop audit publication is not wired.
 
+## Stored assertion queries
+
+An MCP server describes callable tools, checks their arguments, and returns
+structured results. The model chooses when to call a tool; it does not run
+inside this server. Our existing Rust `rmcp` server handles the protocol and
+stdio transport. This slice adds one read:
+
+```text
+Wallace / another MCP client
+  → valle_query_facts (argument validation)
+  → VAPI FactService.QueryFacts (fixed operator context)
+  → resident fact service /v1/facts/query (authenticated, bounded read)
+  → stored assertions in the fact ledger
+```
+
+`valle_query_facts` accepts optional exact `subject` and `predicate` filters,
+an optional `after` cursor, and `limit` (default 10, range 1–50). Omit filters
+to browse. Copy IDs and predicates from results; do not invent their meanings.
+For example, tool arguments can be:
+
+```json
+{"predicate":"mentions_identifier","limit":5}
+```
+
+Results preserve the native `facts` and `next_after` page, including definition
+revisions/digests, source object references, evidence locators, and review status.
+Empty results are successful empty pages. Backend failure is a structured error.
+This tool does not open or independently verify original evidence; the explicit
+`evidence_content_verified_by_this_tool` field is false. `unreviewed` assertions
+must not be presented as reviewed conclusions. Pagination reads current data,
+not a frozen snapshot; concurrent inserts require a fresh browse for completeness.
+
+The new RPC is separate from the fixture-backed generic `QueryService`.
+Backend responses are streamed with a 60 KiB cap and a four-second deadline;
+MCP has a five-second deadline and 64 KiB structured-result cap. Reduce `limit`
+on a size error; fields are never silently dropped. No automatic retries occur.
+
+### Try the deployed ledger locally
+
+From the Valle checkout, using the existing `pdf-acquisition` deployment:
+
+```sh
+cargo build --offline --locked -p vapi --bin vapi -p wallace --bin valle-mcp
+python3 scripts/wallace-query-dev.py prove
+python3 scripts/wallace-query-dev.py serve
+```
+
+For one command that starts the local bridge, queries it, prints the result,
+and closes the local processes:
+
+```sh
+python3 scripts/mcp-smoke.py --local-facts --tool facts --space facts-lab \
+  --predicate mentions_identifier --limit 5 --print-result
+```
+
+For an MCP client that launches its own server, use this command instead of
+manually copying the temporary port printed by `serve`:
+
+```json
+{
+  "command": "python3",
+  "args": ["/absolute/path/to/valle/scripts/wallace-query-dev.py", "mcp"]
+}
+```
+
+In OpenClaw put this command/args under `mcp.servers.valle`, filter to
+`valle_query_facts`, and allow `valle__valle_query_facts` in its tool profile.
+The wrapper obtains temporary ports/credentials and forwards MCP over stdio;
+it writes no setup messages to protocol stdout. It does not edit agent settings.
+
+`prove` launches a temporary loopback port-forward and facts-only VAPI profile,
+calls the actual stdio MCP binary, checks the known 2E assertion, verifies an
+unknown subject returns empty, and follows one-record pages without duplicates.
+It saves results under `.local-k3s/wallace-query/proofs/` and closes both local
+processes. It neither invokes a model nor changes cluster deployments or data.
+
+`serve` keeps that bridge open and prints the two MCP environment values.
+Keep it running while an MCP client launches `target/debug/valle-mcp` with
+those values. Ctrl-C closes the bridge and removes temporary credentials.
+For the facts-only profile, allow `valle_query_facts` in the client's tool
+filter; the catalog operation is unavailable in this profile.
+
+### Operator configuration
+
+For another local setup, set `VAPI_FACT_SERVICE_CONFIG` to a private JSON file:
+
+```json
+{
+  "endpoint": "http://127.0.0.1:18086",
+  "token_file": "/private/path/fact-service-token",
+  "principal_id": "valle:vworker",
+  "space_id": "valle:public",
+  "deployment_id": "00000000-0000-0000-0000-000000000001",
+  "binding_id": "document_facts",
+  "context_space_id": "facts-lab"
+}
+```
+
+The deployment ID and token must match the actual service. The example UUID
+is a placeholder. The launcher obtains current values from the existing local
+example deployment. Keep configuration/token files private (0600).
+
+The endpoint must be loopback HTTP without credentials, path, query or fragment.
+Redirects and proxy inheritance are disabled. Headers fix the upstream authority;
+the native service enforces its binding's configured scope. `context_space_id`
+is the local VAPI/MCP context and must match `VALLE_MCP_SPACE_ID`; it is distinct
+from the worker's `space_id` header and the fact catalog namespace. The request
+cannot change any of these settings or submit SQL.
+
+VAPI refuses a non-loopback listener when fact access is configured.
+`VAPI_FACTS_ONLY=true` starts only this read RPC without VGate/composer,
+database migrations, fixture views, or scheduling endpoints. Without that mode,
+the read RPC is also available in normally configured VAPI. Missing backend
+configuration returns unavailable, never synthetic records.
+
+This remains trusted local operator access, not multi-user authorization.
+The forwarded service token is a service credential with broader native-service
+authority; it stays in VAPI's private file and never enters MCP responses.
+The facts-only gateway exposes just the query route. Do not expose it remotely.
+
 ## Current backend gaps
 
 The proposed predicate tools are deliberately absent from `tools/list`:
@@ -41,9 +161,8 @@ The proposed predicate tools are deliberately absent from `tools/list`:
   definition registry API was found. Component catalog entries, fact row strings,
   Valang blueprints and scalar query filters are not interchangeable with a
   registry of relationship meanings, types, constraints and aliases.
-- `valle_query_facts`: current `QueryApi::execute_query` compiles a contract and
-  selects a fixture-backed view. This adapter does not present that as a real
-  stored-fact query.
+- Semantic or arbitrary fact queries: `valle_query_facts` supports only the
+  exact filters above. `QueryApi::execute_query` still selects fixture views.
 - `valle_get_evidence`: no production evidence read/provenance API is connected
   to the adapter. The current document view API also uses application fixtures.
 
@@ -108,16 +227,16 @@ path and space. Preserve existing settings and secrets:
           "VALLE_MCP_VAPI_URL": "http://127.0.0.1:50051"
         },
         "requestTimeoutMs": 10000,
-        "toolFilter": { "include": ["valle_list_capabilities"] }
+        "toolFilter": { "include": ["valle_list_capabilities", "valle_query_facts"] }
       }
     }
   },
-  "tools": { "alsoAllow": ["valle__valle_list_capabilities"] }
+  "tools": { "alsoAllow": ["valle__valle_list_capabilities", "valle__valle_query_facts"] }
 }
 ```
 
 The existing minimal tool profile hides MCP tools unless explicitly allowed;
-allow only the tool above instead of broadly enabling shell/filesystem tools.
+allow only the selected tools instead of broadly enabling shell/filesystem tools.
 For sandboxed sessions, the sandbox tool gate may also need this exact tool or
 `bundle-mcp` allowed. Check the installed version's tool policy documentation.
 This scaffold does not edit the active OpenClaw configuration or restart it.
@@ -183,6 +302,10 @@ outside this architecture document.
 - [Configuration](../crates/wallace/src/config.rs): fixed operator scope and loopback boundary.
 - [MCP tools](../crates/wallace/src/mcp.rs): schemas, bounded projection, structured errors.
 - [VAPI client](../crates/wallace/src/vapi.rs): deadline and read-only RPC invocation.
+- [Fact read bridge](../crates/vapi/src/services/facts.rs): authenticated native query,
+  fixed binding/scope, response bounds and local-only server profile.
+- [Fact RPC schema](../crates/vapi/proto/valle/v1/facts.proto): canonical query contract.
+- [Local query launcher](../scripts/wallace-query-dev.py): existing-deployment proof and local bridge.
 - [Build contract](../crates/wallace/build.rs): generates types from the
   [canonical composer schema](../crates/vapi/proto/valle/v1/composer.proto),
   without linking the VAPI server and deployment runtime into this binary.
