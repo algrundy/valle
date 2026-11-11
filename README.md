@@ -25,6 +25,15 @@ limits across Valle, Sact, Vact, Valagent and Vux. Use the
 
 ## Run and verify a deployment
 
+On the prepared local k3s development stack, launch Vux, Wallace, VGate and VAPI
+with `./run-valle.sh`. Use `./run-valle.sh --check` to verify the live catalog,
+fact query and OpenClaw tool discovery without opening Vux. Both modes register
+the two read-only tools in the local OpenClaw profile.
+
+The launcher uses the existing `pdf-acquisition` deployment and fact service.
+Closing Vux stops the launcher’s VAPI and VGate units. The cluster and Wallace
+services remain available. See [desktop launcher setup](docs/wallace-mcp.md#start-valle-vux-and-wallace-together).
+
 Follow [k3s development](docs/k3s-development.md) for infrastructure and the initial
 worker deployment. Use [the deployed pipeline guide](docs/k3s-pipeline.md) for
 routed work, recovery checks and operational procedures. The older

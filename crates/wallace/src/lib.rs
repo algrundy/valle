@@ -7,6 +7,7 @@
 
 pub mod config;
 pub mod mcp;
+mod tools;
 mod vapi;
 
 #[doc(hidden)]

@@ -20,8 +20,8 @@ import time
 from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMESPACE = 'valle-dev'
-STATE = ROOT / '.local-k3s' / 'wallace-query'
+NAMESPACE = os.environ.get('VALLE_K3S_DEV_NAMESPACE', 'valle-dev')
+STATE = Path(os.environ.get('VALLE_K3S_DEV_STATE_DIR', ROOT / '.local-k3s')) / 'wallace-query'
 SOURCE_SUBJECT = 'document:sha256:ce637bb4f249b47e0726e8e8a11808231a2ea7336120732d2b39a651bbd60885'
 
 
@@ -54,7 +54,11 @@ def wait_port(port, process):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['prove', 'serve', 'mcp'])
+    parser.add_argument('--full-vapi', action='store_true',
+                        help='serve the fact bridge alongside the configured VAPI services')
     args = parser.parse_args()
+    if args.full_vapi and args.command != 'serve':
+        parser.error('--full-vapi requires serve')
     os.umask(0o077)
     STATE.mkdir(parents=True, exist_ok=True)
     for name in ['vapi', 'valle-mcp']:
@@ -62,18 +66,29 @@ def main():
             raise RuntimeError('Build vapi and valle-mcp first; see docs/wallace-mcp.md')
     # The example plan fixes the intended deployment; never select another
     # world's service merely because its pod happens to be ready first.
-    plan = json.loads((ROOT / '.local-k3s/pdf-acquisition/workflow-plan.json').read_text())
+    kc = ['kubectl', '--namespace', NAMESPACE, '--request-timeout=10s']
+    if args.full_vapi:
+        plan = json.loads(run([*kc, 'exec', 'deployment/valle-valled', '--', 'valled',
+                               'workflow-plan', '--world-id', 'pdf-acquisition']))
+    else:
+        plan = json.loads((STATE.parent / 'pdf-acquisition/workflow-plan.json').read_text())
     deployment = plan['deployment_id']
     route = next(r for r in plan['routes'] if r['id'] == 'prose-to-facts')
     binding = route['to_binding_id']
-    kc = ['kubectl', '--namespace', NAMESPACE, '--request-timeout=10s']
     pods = json.loads(run([*kc, 'get', 'pods', '-l', f'valle.dev/deployment-id={deployment}', '-o', 'json']))['items']
     pod = next(p for p in pods if not p['metadata'].get('deletionTimestamp')
                and any('sact/vtransform@' in c['image'] for c in p['spec']['containers'])
                and any(c['type'] == 'Ready' and c['status'] == 'True' for c in p['status'].get('conditions', [])))
     token = run([*kc, 'exec', pod['metadata']['name'], '-c', 'service', '--', 'sh', '-c',
                  'cat "$SACT_AUTH_TOKEN_FILE"']).decode().rstrip('\n')
-    port, api_port = free_port(), free_port()
+    api_address = os.environ.get('VAPI_ADDRESS', '127.0.0.1:50051') if args.full_vapi else f'127.0.0.1:{free_port()}'
+    api_host, _, api_port_text = api_address.rpartition(':')
+    if api_host != '127.0.0.1' or not api_port_text.isdecimal() or not 1 <= int(api_port_text) <= 65535:
+        raise RuntimeError('The query bridge requires VAPI_ADDRESS=127.0.0.1:<port>')
+    api_port = int(api_port_text)
+    port = free_port()
+    while port == api_port:
+        port = free_port()
     processes = []
     def interrupted(*_):
         raise KeyboardInterrupt
@@ -94,8 +109,9 @@ def main():
                 processes.append(forward)
                 wait_port(port, forward)
                 api = subprocess.Popen([str(ROOT / 'target/debug/vapi')], cwd=ROOT,
-                    env={**os.environ, 'VAPI_FACT_SERVICE_CONFIG': str(config_file), 'VAPI_FACTS_ONLY': 'true',
-                         'VAPI_ADDRESS': f'127.0.0.1:{api_port}'}, stdout=log, stderr=log)
+                    env={**os.environ, 'VAPI_FACT_SERVICE_CONFIG': str(config_file),
+                         'VAPI_FACTS_ONLY': 'false' if args.full_vapi else 'true',
+                         'VAPI_ADDRESS': api_address}, stdout=log, stderr=log)
                 processes.append(api)
                 wait_port(api_port, api)
                 endpoint = f'http://127.0.0.1:{api_port}'

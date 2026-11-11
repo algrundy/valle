@@ -209,7 +209,28 @@ must already be configured/running for catalog reads. The adapter never starts
 or redeploys them. MCP initialization/tool listing work even when VAPI is down;
 a tool call then reports a backend error, not an empty successful catalog.
 
-## Connect OpenClaw / Wallace
+## Start Valle, Vux and Wallace together
+
+Run `./run-valle.sh` from the Valle checkout. It checks the prepared local k3s
+deployment, builds the local binaries from cached dependencies, starts VGate
+and one full VAPI, and connects VAPI to the active `pdf-acquisition` fact binding.
+Both MCP reads go through that API. The launcher starts Wallace and opens the
+existing Vux desktop with the local API configured.
+
+The command requires the existing k3s dev cluster, signed development release,
+deployed acquisition world, sibling Vux checkout and `wallace`/`openclaw`
+commands. Existing listeners on the VGate or VAPI ports are reported before
+startup. Closing Vux or interrupting the launcher stops its VGate and VAPI
+units, including the fact forward. The k3s workloads, shared infrastructure
+forwards and Wallace services have their own lifecycle.
+
+The launcher saves the `valle` server registration and two tool allowances in
+OpenClaw’s active profile. It reuses matching configuration on later runs and
+reports a conflicting existing `valle` registration for operator review.
+Use `./run-valle.sh --check` to test the two backend reads and OpenClaw discovery
+without opening the desktop. The read tools are available while VAPI is running.
+
+## Connect OpenClaw / Wallace manually
 
 The installed OpenClaw documentation describes outbound servers under
 `mcp.servers` (distinct from `openclaw mcp serve`, which exposes OpenClaw itself).
@@ -279,7 +300,7 @@ python3 scripts/mcp-smoke.py --space ch-robinson --query document \
   --report /tmp/valle-mcp-proof.json
 ```
 
-[Unit tests](../crates/wallace/src/mcp.rs) exercise lexical filtering, paging,
+[Unit tests](../crates/wallace/src/tools.rs) exercise lexical filtering, paging,
 empty results, bounds and omission of setting defaults.
 [Configuration tests](../crates/wallace/src/config.rs) reject remote endpoints,
 embedded credentials and invalid space IDs.
@@ -296,11 +317,27 @@ unavailable backend and optionally saves the full response for review. It does
 not use fixtures or invoke a language model. Keep dated workstation proof results
 outside this architecture document.
 
+## Adding a read tool
+
+The [tool inventory](../crates/wallace/src/tools.rs) keeps the argument structs,
+descriptions, validation, and calls together. Add an argument struct that
+derives `Deserialize` and `JsonSchema` and rejects unknown fields. Implement
+`ReadTool` with its name, description, validation, and one bounded backend read.
+Register the struct in `tools::router` to expose it to MCP clients.
+
+The shared wrapper builds the input schema with `rmcp`, declares read-only
+annotations, rejects invalid arguments, bounds the structured response, and
+reports safe errors and timings. The typed VAPI client still owns request scope,
+credentials, and transport deadlines. Each tool's `read` implementation picks
+the approved backend operation and projects the result for the model.
+
 ## Implementation path
 
 - [Binary](../crates/wallace/src/bin/valle-mcp.rs): stdio lifecycle and stderr logging.
 - [Configuration](../crates/wallace/src/config.rs): fixed operator scope and loopback boundary.
-- [MCP tools](../crates/wallace/src/mcp.rs): schemas, bounded projection, structured errors.
+- [MCP server](../crates/wallace/src/mcp.rs) delegates tool listing and invocation
+  to the router. [Tool definitions](../crates/wallace/src/tools.rs) own the
+  inventory and shared read behavior.
 - [VAPI client](../crates/wallace/src/vapi.rs): deadline and read-only RPC invocation.
 - [Fact read bridge](../crates/vapi/src/services/facts.rs): authenticated native query,
   fixed binding/scope, response bounds and local-only server profile.
