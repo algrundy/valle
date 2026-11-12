@@ -142,7 +142,12 @@ descriptors() {
        catalog: {reference: "catalog/\($name)", display_name: $name, description: $text,
          kind: "service", execution_mode: "resident", role: "extractor",
          default_pool: "documents", inputs: [port($in; true)], outputs: [port($out; false)],
-         configuration: [], tags: []}};
+         configuration: (if $name == "vextract" then [{
+           name: "document_text", label: "Document text bindings",
+           description: "Page-addressed PDF extraction settings.",
+           kind: "object", required: false, default_value: null,
+           choices: [], sensitive: false, apply_mode: "deployment"
+         }] else [] end), tags: []}};
     [descriptor("sact.vextract"; "vextract"; $vextract; "/usr/local/bin/vextract"; ["serve"];
        8083; $vextract_schema; "document.pdf"; "document-text-v1";
        "Bounded PDF text-layer extraction into page-addressed canonical text. No OCR."),

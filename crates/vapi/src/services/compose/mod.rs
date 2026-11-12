@@ -13,11 +13,14 @@
 mod aux;
 mod feedback;
 mod lower;
+pub(crate) use lower::lower_with_components;
 mod manifest;
 mod proto;
 pub mod store;
 pub(crate) mod submissions;
 
+#[cfg(test)]
+mod config_roundtrip_tests;
 #[cfg(test)]
 mod handoff_test;
 #[cfg(test)]
@@ -26,6 +29,9 @@ mod revision_tests;
 mod store_db_tests;
 #[cfg(test)]
 mod submission_tests;
+pub(crate) mod templates;
+#[cfg(test)]
+mod template_tests;
 #[cfg(test)]
 mod tests;
 mod validation;
@@ -36,7 +42,7 @@ use anyhow::Result;
 use tonic::{Request, Response, Status};
 
 use crate::services::compose::aux::{now, with_diagnostic};
-use crate::services::compose::manifest::resolve_with_components;
+use crate::services::compose::manifest::{NativeSchemas, resolve_with_schemas};
 use crate::services::compose::store::{
     CompositionStore, MemoryCompositionStore, SaveResult, StoredRevision, content_digest,
     validate_ids,
@@ -50,8 +56,11 @@ use crate::{
         ListDeployedSystemsResponse, LoadCompositionRequest, PlanCompositionRequest,
         SaveCompositionRequest, SaveCompositionResponse, composer_service_server::ComposerService,
     },
-    vgate::{ComponentMap, VgateClient},
+    catalog::ComponentMap,
+    packs::PackRegistry,
+    vgate::VgateClient,
 };
+use valled::deploy::schemas::{NoSchemas, SchemaSource};
 
 /// Drafts live in a [`CompositionStore`]: PostgreSQL when Vapi has
 /// `VAPI_DATABASE_URL`, memory otherwise. Deployment submissions and
@@ -63,6 +72,8 @@ pub struct ComposerApi {
     store: Arc<dyn CompositionStore>,
     inbox: Option<Arc<dyn submissions::SubmissionInbox>>,
     vgate: Option<Arc<VgateClient>>,
+    packs: Arc<PackRegistry>,
+    schemas: Arc<dyn SchemaSource>,
 }
 
 impl ComposerApi {
@@ -72,7 +83,84 @@ impl ComposerApi {
             store: Arc::new(MemoryCompositionStore::default()),
             inbox: None,
             vgate: None,
+            packs: Arc::new(PackRegistry::default()),
+            schemas: Arc::new(NoSchemas),
         }
+    }
+
+    /// Installs the assembled packs; their native services join the catalog.
+    pub fn with_packs(mut self, packs: Arc<PackRegistry>) -> Self {
+        self.packs = packs;
+        self
+    }
+
+    /// Where pinned native-service configuration schemas are read from.
+    pub fn with_schema_source(mut self, schemas: Arc<dyn SchemaSource>) -> Self {
+        self.schemas = schemas;
+        self
+    }
+
+    pub fn packs(&self) -> &PackRegistry {
+        &self.packs
+    }
+
+    pub(crate) fn store(&self) -> &dyn CompositionStore {
+        self.store.as_ref()
+    }
+
+    fn template(
+        &self,
+        pack_id: &str,
+        template_id: &str,
+    ) -> Result<&valle_core::packs::BlueprintTemplate, Status> {
+        self.packs.template(pack_id, template_id).ok_or_else(|| {
+            Status::not_found(format!("no template `{template_id}` in pack `{pack_id}`"))
+        })
+    }
+
+    /// Fetches, verifies, and compiles the schema of every native service the
+    /// composition installs. Failures are kept per service so planning can
+    /// report them on the symbols they affect.
+    async fn native_schemas(
+        &self,
+        composition: &crate::proto::Composition,
+        components: &ComponentMap,
+    ) -> NativeSchemas {
+        let mut schemas = NativeSchemas::new();
+        for symbol in &composition.symbols {
+            let Some(descriptor) =
+                catalog::find(&symbol.catalog_ref, components).and_then(|release| release.native())
+            else {
+                continue;
+            };
+            let id = descriptor.service_id.as_str().to_owned();
+            if schemas.contains_key(&id) {
+                continue;
+            }
+            let reference = &descriptor.configuration_schema;
+            let compiled = match self.schemas.fetch(reference).await {
+                Ok(bytes) => valle_core::config_schema::ConfigurationSchema::from_pinned_bytes(
+                    reference, &bytes,
+                )
+                .map(Arc::new)
+                .map_err(|error| error.to_string()),
+                Err(error) => {
+                    tracing::warn!(service = %id, error = ?error, "could not fetch configuration schema");
+                    Err("the pinned schema could not be read".to_owned())
+                }
+            };
+            schemas.insert(id, compiled);
+        }
+        schemas
+    }
+
+    async fn plan(
+        &self,
+        composition: &crate::proto::Composition,
+        components: &ComponentMap,
+    ) -> CompositionPlan {
+        let schemas = self.native_schemas(composition, components).await;
+        resolve_with_schemas(composition, components, &schemas)
     }
 
     pub fn with_store(mut self, store: Arc<dyn CompositionStore>) -> Self {
@@ -125,12 +213,28 @@ impl ComposerApi {
         self
     }
 
-    async fn component_map(&self) -> Result<ComponentMap, Status> {
+    /// VGate's current Wasm releases plus the native services the loaded
+    /// packs registered.
+    pub(crate) async fn component_map(&self) -> Result<ComponentMap, Status> {
+        let mut components = self.vgate_components().await?;
+        for (id, release) in self.packs.native_releases() {
+            components
+                .entry(id.clone())
+                .or_insert_with(|| release.clone());
+        }
+        Ok(components)
+    }
+
+    async fn vgate_components(&self) -> Result<ComponentMap, Status> {
         if let Some(vgate) = &self.vgate {
-            return vgate.get_component_map().await.map_err(|error| {
-                tracing::error!(error = ?error, "could not load VGate component map");
-                Status::unavailable("The component catalog is temporarily unavailable.")
-            });
+            return vgate
+                .get_component_map()
+                .await
+                .map(catalog::components)
+                .map_err(|error| {
+                    tracing::error!(error = ?error, "could not load VGate component map");
+                    Status::unavailable("The component catalog is temporarily unavailable.")
+                });
         }
         #[cfg(test)]
         {
@@ -147,7 +251,7 @@ impl ComposerApi {
         self
     }
 
-    fn inbox(&self) -> Result<&dyn submissions::SubmissionInbox, Status> {
+    pub(crate) fn inbox(&self) -> Result<&dyn submissions::SubmissionInbox, Status> {
         self.inbox.as_deref().ok_or_else(|| Status::failed_precondition(
             "Deployment is not configured: set VAPI_DATABASE_URL to Valled's database and restart Vapi.",
         ))
@@ -243,10 +347,7 @@ impl ComposerService for ComposerApi {
             .composition
             .ok_or_else(|| Status::invalid_argument("a plan needs a composition"))?;
         let components = self.component_map().await?;
-        Ok(Response::new(resolve_with_components(
-            &composition,
-            &components,
-        )))
+        Ok(Response::new(self.plan(&composition, &components).await))
     }
 
     async fn commit_composition(
@@ -291,7 +392,7 @@ impl ComposerService for ComposerApi {
         let composition = stored.composition;
 
         let components = self.component_map().await?;
-        let plan = resolve_with_components(&composition, &components);
+        let plan = self.plan(&composition, &components).await;
 
         if let Some(sent) = &request.composition
             && content_digest(sent) != stored.content_digest
@@ -457,6 +558,132 @@ impl ComposerService for ComposerApi {
                     source: source.clone(),
                 })
                 .collect(),
+        }))
+    }
+
+    async fn list_templates(
+        &self,
+        _request: Request<crate::proto::ListTemplatesRequest>,
+    ) -> Result<Response<crate::proto::ListTemplatesResponse>, Status> {
+        Ok(Response::new(crate::proto::ListTemplatesResponse {
+            templates: self
+                .packs
+                .packs()
+                .iter()
+                .flat_map(|pack| {
+                    pack.templates
+                        .iter()
+                        .map(|template| templates::summary(&pack.pack_id, template))
+                })
+                .collect(),
+        }))
+    }
+
+    async fn apply_template(
+        &self,
+        request: Request<crate::proto::ApplyTemplateRequest>,
+    ) -> Result<Response<crate::proto::ApplyTemplateResponse>, Status> {
+        let request = request.into_inner();
+        validate_ids(&request.space_id, &request.composition_id)?;
+        let template = self.template(&request.pack_id, &request.template_id)?;
+        let base = if request.base_revision == 0 {
+            None
+        } else {
+            Some(
+                self.store
+                    .load(
+                        &request.space_id,
+                        &request.composition_id,
+                        Some(request.base_revision),
+                    )
+                    .await?
+                    .ok_or_else(|| {
+                        Status::not_found(format!(
+                            "composition `{}` has no revision {}",
+                            request.composition_id, request.base_revision
+                        ))
+                    })?,
+            )
+        };
+        let parameters = request
+            .parameters
+            .as_ref()
+            .map(catalog::struct_to_json)
+            .unwrap_or_default();
+        let instance = template
+            .instantiate(
+                &parameters,
+                base.as_ref()
+                    .map(|stored| templates::instance_of(&stored.composition)),
+            )
+            .map_err(|error| Status::invalid_argument(error.to_string()))?;
+        let components = self.component_map().await?;
+        let composition = templates::composition_of(
+            &instance,
+            template,
+            base.as_ref().map(|stored| &stored.composition),
+            &components,
+            &request.space_id,
+            &request.composition_id,
+            &request.title,
+        );
+        let layout = base
+            .as_ref()
+            .map(|stored| stored.layout.clone())
+            .unwrap_or_default();
+        let values = catalog::json_to_struct(&template.extract(&instance));
+        match self
+            .store
+            .save(&composition, &layout, request.base_revision)
+            .await?
+        {
+            SaveResult::Saved {
+                revision,
+                content_digest,
+                ..
+            } => Ok(Response::new(crate::proto::ApplyTemplateResponse {
+                conflict: false,
+                revision,
+                content_digest,
+                plan: Some(self.plan(&composition, &components).await),
+                parameters: Some(values),
+            })),
+            SaveResult::Conflict { current } => {
+                Ok(Response::new(crate::proto::ApplyTemplateResponse {
+                    conflict: true,
+                    revision: current.map(|stored| stored.revision).unwrap_or_default(),
+                    ..Default::default()
+                }))
+            }
+        }
+    }
+
+    async fn read_template_parameters(
+        &self,
+        request: Request<crate::proto::ReadTemplateParametersRequest>,
+    ) -> Result<Response<crate::proto::ReadTemplateParametersResponse>, Status> {
+        let request = request.into_inner();
+        validate_ids(&request.space_id, &request.composition_id)?;
+        let template = self.template(&request.pack_id, &request.template_id)?;
+        let revision = (request.revision != 0).then_some(request.revision);
+        let stored = self
+            .store
+            .load(&request.space_id, &request.composition_id, revision)
+            .await?;
+        let (found, revision, instance) = match &stored {
+            Some(stored) => (
+                true,
+                stored.revision,
+                templates::instance_of(&stored.composition),
+            ),
+            None => (false, 0, template.defaults()),
+        };
+        let values = template.extract(&instance);
+        Ok(Response::new(crate::proto::ReadTemplateParametersResponse {
+            found,
+            revision,
+            advanced_parameters: templates::advanced_parameters(template, &values),
+            parameters: Some(catalog::json_to_struct(&values)),
         }))
     }
 

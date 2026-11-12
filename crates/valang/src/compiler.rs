@@ -623,7 +623,7 @@ fn route(
     declaration: &ParsedDeclaration,
     source: &str,
 ) -> Result<RouteManifest, CompileError> {
-    const KNOWN: [&str; 5] = ["id", "from", "to", "contract", "delivery"];
+    const KNOWN: [&str; 6] = ["id", "from", "to", "contract", "delivery", "transform"];
 
     let Some(fields) = value.as_object() else {
         return err(
@@ -706,12 +706,17 @@ fn route(
             }
         },
     };
+    let transform = match fields.get("transform") {
+        None => None,
+        Some(_) => Some(text("transform")?),
+    };
     Ok(RouteManifest {
         id,
         from,
         to,
         contract,
         delivery,
+        transform,
     })
 }
 
@@ -1140,6 +1145,7 @@ fn to_config(value: &Value) -> ConfigValue {
         }
         Value::VersionedIdent { name, version } => ConfigValue::Text(format!("{name}@{version}")),
         Value::Int(number) => ConfigValue::Int(*number),
+        Value::Float(number) => ConfigValue::Float(*number),
         Value::Bool(flag) => ConfigValue::Bool(*flag),
         Value::List(items) => ConfigValue::List(items.iter().map(to_config).collect()),
         Value::Object(entries) => ConfigValue::Object(

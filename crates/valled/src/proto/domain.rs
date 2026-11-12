@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+pub use valle_core::workflow::RoutedAdmission;
 use valle_core::{context::ExecutionContext, jobs::TypedObjectRef, transport::WorkEnvelope};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

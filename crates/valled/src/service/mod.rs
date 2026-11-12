@@ -8,13 +8,16 @@ use valle_core::{components::ComponentType, releases::ComponentRelease, workflow
 
 use crate::{
     data::pgsql::{
-        pgpieces::jobs::{ScheduledJobSelection, TransformJobSelection},
+        pgpieces::{
+            jobs::{ScheduledJobSelection, TransformJobSelection},
+            system_plans::ActiveNativeService,
+        },
         postgres::PostgresRepository,
     },
     proto::{
-        domain::{DispatchJob, ScheduleRequest},
+        domain::{DispatchJob, RoutedAdmission, ScheduleRequest},
         error::ControlPlaneError,
-        transform::native_transform_binding,
+        transform::{TransformBindingAuthority, native_transform_binding},
     },
     service::{
         aux::{
@@ -88,7 +91,7 @@ impl ControlPlane {
             .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
 
         if binding.component_type == ComponentType::Service {
-            return self.schedule_service(request).await;
+            return self.schedule_service(request, None).await;
         }
         if request.transform_id.is_some() {
             return Err(ControlPlaneError::Invalid(format!(
@@ -151,6 +154,17 @@ impl ControlPlane {
             .await
     }
 
+    /// Admit work for a native entry system of a particular active deployment.
+    pub async fn schedule_native_in_deployment(
+        &self,
+        request: ScheduleRequest,
+        deployment_id: Uuid,
+    ) -> Result<DispatchJob, ControlPlaneError> {
+        validate_subject_segment("world", &request.world_id)?;
+        validate_subject_segment("system", &request.system_id)?;
+        self.schedule_service(request, Some(deployment_id)).await
+    }
+
     /// The service lane: authority is the native service the promoted
     /// deployment pinned for this binding. A transform service additionally
     /// resolves the requested transform inside the binding's namespace and
@@ -158,11 +172,17 @@ impl ControlPlane {
     async fn schedule_service(
         &self,
         request: ScheduleRequest,
+        expected_deployment: Option<Uuid>,
     ) -> Result<DispatchJob, ControlPlaneError> {
         let service = self
             .repository
             .resolve_active_native_service(&request.world_id, &request.system_id)
             .await?;
+        if expected_deployment.is_some_and(|expected| service.deployment_id != expected) {
+            return Err(ControlPlaneError::Conflict(
+                "the selected pipeline deployment is no longer active".into(),
+            ));
+        }
         let transform_binding = native_transform_binding(
             &request.world_id,
             &service.runner_id,
@@ -175,6 +195,13 @@ impl ControlPlane {
             .repository
             .resolve_active_deployment_plan(&request.world_id)
             .await?;
+        if expected_deployment.is_some_and(|expected| {
+            active_dep.as_ref().is_none_or(|plan| plan.deployment_id != expected)
+        }) {
+            return Err(ControlPlaneError::Conflict(
+                "the selected pipeline deployment is no longer active".into(),
+            ));
+        }
         let workflow_plan = match &active_dep {
             Some(dep) => workflow::build_workflow_plan(&self.repository, dep).await?,
             None => None,
@@ -228,30 +255,142 @@ impl ControlPlane {
                 request.system_id
             ))),
             (Some(authority), Some(transform_id)) => {
-                valle_core::services::validate_transform_id(transform_id)
-                    .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
-                let selection = TransformJobSelection {
-                    binding: &authority,
-                    transform_id,
-                    scope_key: idempotency_scope(&request.execution.scope),
-                    idempotency_key: &request.idempotency_key,
-                    request_digest: transform_request_digest(&request, transform_id)?,
-                };
-                self.repository
-                    .enqueue_transform_job(selection, |record| {
-                        let job = build_service_job(
-                            &service.plan,
-                            &request,
-                            dispatch_id,
-                            &service.native,
-                            Some((&authority, record.reference.clone())),
-                            workflow_state,
-                        )?;
-                        dispatch(&service.plan, dispatch_id, job)
-                    })
+                self.enqueue_transform(&service, &authority, &request, transform_id, workflow_state)
                     .await
             }
         }
+    }
+
+    /// Admits one routed job whose target runs catalog transforms.
+    ///
+    /// The router has already verified the upstream result against its pinned
+    /// plan; this re-checks the route against the world's *active* deployment,
+    /// so a router cannot name a route, deployment or contract that is not
+    /// live. The definition comes from that route, its revision from the
+    /// catalog's active pointer at first admission, and the workflow trail and
+    /// execution scope pass through unchanged.
+    pub async fn admit_routed(
+        &self,
+        admission: RoutedAdmission,
+    ) -> Result<DispatchJob, ControlPlaneError> {
+        let invalid = |message: String| ControlPlaneError::Invalid(message);
+        validate_subject_segment("world", &admission.world_id)?;
+        admission
+            .workflow
+            .validate()
+            .map_err(|error| invalid(error.to_string()))?;
+        let deployment = self
+            .repository
+            .resolve_active_deployment_plan(&admission.world_id)
+            .await?
+            .ok_or_else(|| {
+                ControlPlaneError::Conflict(format!(
+                    "world `{}` has no active deployment",
+                    admission.world_id
+                ))
+            })?;
+        let active = workflow::build_workflow_plan(&self.repository, &deployment)
+            .await?
+            .ok_or_else(|| invalid(format!("world `{}` has no routes", admission.world_id)))?;
+        let plan = &admission.workflow.plan;
+        if plan.deployment_id != active.deployment_id || plan.world_id != active.world_id {
+            return Err(ControlPlaneError::Conflict(
+                "routed job belongs to a deployment that is not active".into(),
+            ));
+        }
+        let route = active
+            .routes
+            .iter()
+            .find(|route| route.id == admission.route_id)
+            .ok_or_else(|| invalid(format!("route `{}` is not active", admission.route_id)))?;
+        if plan.routes.iter().find(|candidate| candidate.id == route.id) != Some(route) {
+            return Err(ControlPlaneError::Conflict(format!(
+                "route `{}` differs from the active deployment",
+                route.id
+            )));
+        }
+        let transform_id = route.transform_id.as_deref().ok_or_else(|| {
+            invalid(format!("route `{}` does not admit transform jobs", route.id))
+        })?;
+        let produced = admission.workflow.trail.last().ok_or_else(|| {
+            invalid("a routed job needs the completion that produced its input".into())
+        })?;
+        if produced.binding_id != route.from_binding_id
+            || produced.contract != route.contract
+            || admission.input.contract != route.contract
+        {
+            return Err(invalid(format!(
+                "routed input does not match route `{}`",
+                route.id
+            )));
+        }
+        if admission.workflow.trail.len() >= plan.max_hops as usize {
+            return Err(invalid("workflow hop limit reached".into()));
+        }
+
+        let request = ScheduleRequest {
+            execution: admission.execution,
+            world_id: admission.world_id,
+            system_id: route.to_binding_id.clone(),
+            inputs: vec![admission.input],
+            idempotency_key: admission.dispatch_id,
+            transform_id: Some(transform_id.to_owned()),
+        };
+        let service = self
+            .repository
+            .resolve_active_native_service(&request.world_id, &request.system_id)
+            .await?;
+        let authority = native_transform_binding(
+            &request.world_id,
+            &service.runner_id,
+            &service.native,
+            &request.system_id,
+        )
+        .map_err(|error| invalid(error.to_string()))?
+        .ok_or_else(|| invalid(format!("`{}` does not run catalog transforms", request.system_id)))?;
+        self.enqueue_transform(
+            &service,
+            &authority,
+            &request,
+            transform_id,
+            Some(admission.workflow),
+        )
+        .await
+    }
+
+    /// Pins the active revision of `transform_id` in the binding's namespace
+    /// atomically with the job; a replay of the key returns the stored job.
+    async fn enqueue_transform(
+        &self,
+        service: &ActiveNativeService,
+        authority: &TransformBindingAuthority,
+        request: &ScheduleRequest,
+        transform_id: &str,
+        workflow_state: Option<WorkflowState>,
+    ) -> Result<DispatchJob, ControlPlaneError> {
+        valle_core::services::validate_transform_id(transform_id)
+            .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
+        let dispatch_id = Uuid::now_v7();
+        let selection = TransformJobSelection {
+            binding: authority,
+            transform_id,
+            scope_key: idempotency_scope(&request.execution.scope),
+            idempotency_key: &request.idempotency_key,
+            request_digest: transform_request_digest(request, transform_id)?,
+        };
+        self.repository
+            .enqueue_transform_job(selection, |record| {
+                let job = build_service_job(
+                    &service.plan,
+                    request,
+                    dispatch_id,
+                    &service.native,
+                    Some((authority, record.reference.clone())),
+                    workflow_state,
+                )?;
+                dispatch(&service.plan, dispatch_id, job)
+            })
+            .await
     }
 }
 
@@ -468,6 +607,7 @@ mod tests {
                 to_subject: "valle.deployments.dep1.runners.sink.runs".into(),
                 descriptor_ref: Some(release.descriptor_ref.clone()),
                 native_service: None,
+                transform_id: None,
             }],
         };
         let workflow_state = Some(WorkflowState {

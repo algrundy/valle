@@ -110,9 +110,17 @@ TOML
 }
 
 vapi() {
+  local mode=${1:-}
+  [[ -z "$mode" || "$mode" == --facts ]] || die 'usage: composer-dev.sh vapi [--facts]'
   load_infra
   prepare_state
   umask 077
+  local command=("$valle_root/target/debug/vapi")
+  if [[ "$mode" == --facts ]]; then
+    kubectl -n "$namespace" --request-timeout=10s get configmap valle-valled-env \
+      -o jsonpath='{.data.VALLED_NATIVE_SERVICE_DESCRIPTORS_JSON}' > "$state/native-services.json"
+    command=("$(command -v python3)" "$script_dir/wallace-query-dev.py" serve --full-vapi)
+  fi
   {
     printf "VAPI_ADDRESS='%s'\n" "$vapi_address"
     printf "VAPI_VGATE_ENDPOINT='http://%s'\n" "$vgate_bind"
@@ -121,10 +129,15 @@ vapi() {
     printf "VAPI_LOCAL_SCHEDULING='true'\n"
     printf "MINIO_ENDPOINT='%s'\nMINIO_REGION='us-east-1'\nMINIO_ALLOW_HTTP='true'\n" "$MINIO_ENDPOINT"
     printf "MINIO_ACCESS_KEY='%s'\nMINIO_SECRET_KEY='%s'\n" "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY"
+    if [[ "$mode" == --facts ]]; then
+      printf "VAPI_NATIVE_SERVICE_DESCRIPTORS_FILE='%s'\n" "$state/native-services.json"
+      printf "VALLE_K3S_DEV_NAMESPACE='%s'\nVALLE_K3S_DEV_STATE_DIR='%s'\n" "$namespace" "$state_root"
+      if [[ -n ${KUBECONFIG:-} ]]; then printf "KUBECONFIG='%s'\n" "$KUBECONFIG"; fi
+    fi
     printf "RUST_LOG='vapi=info,info'\n"
   } > "$state/vapi.env"
   say "Starting Vapi on $vapi_address (journalctl --user -u valle-dev-vapi)"
-  start_unit valle-dev-vapi "$state/vapi.env" "$valle_root" "$valle_root/target/debug/vapi"
+  start_unit valle-dev-vapi "$state/vapi.env" "$valle_root" "${command[@]}"
   wait_for "http://$vapi_address" Vapi valle-dev-vapi
 }
 
@@ -211,7 +224,7 @@ case ${1:-} in
   build) build ;;
   up) build; vgate; vapi; vux ;;
   vgate) vgate ;;
-  vapi) vapi ;;
+  vapi) vapi "${@:2}" ;;
   vux) vux ;;
   restart) vapi; vux ;;
   stop) stop ;;

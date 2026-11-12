@@ -543,7 +543,7 @@ impl DelayedNativeService {
             while let Ok((stream, _)) = listener.accept().await {
                 let recorder = Arc::clone(&requests);
                 tokio::spawn(async move {
-                    let _ = serve_one(stream, MockBehavior::ok("{}"), recorder).await;
+                    let _ = serve_one(stream, MockBehavior::ok("{}"), recorder, Arc::default()).await;
                 });
             }
         });
@@ -646,6 +646,9 @@ impl RecordedRequest {
 /// a framework would not let it produce.
 pub struct MockNativeService {
     pub requests: Arc<Mutex<Vec<RecordedRequest>>>,
+    /// Hung invocations whose caller closed the connection, which is how a
+    /// real service learns the work was abandoned.
+    pub abandoned: Arc<std::sync::atomic::AtomicUsize>,
     base_url: String,
     token_file: PathBuf,
     _directory: TempDir,
@@ -659,14 +662,17 @@ impl MockNativeService {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let abandoned = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
         let recorder = Arc::clone(&requests);
+        let closed = Arc::clone(&abandoned);
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let recorder = Arc::clone(&recorder);
+                let closed = Arc::clone(&closed);
                 let behavior = behavior.clone();
                 tokio::spawn(async move {
-                    let _ = serve_one(stream, behavior, recorder).await;
+                    let _ = serve_one(stream, behavior, recorder, closed).await;
                 });
             }
         });
@@ -676,6 +682,7 @@ impl MockNativeService {
         std::fs::write(&token_file, format!("{MOCK_AUTH_TOKEN}\n"))?;
         Ok(Self {
             requests,
+            abandoned,
             base_url: format!("http://{address}"),
             token_file,
             _directory: directory,
@@ -711,6 +718,7 @@ async fn serve_one(
     mut stream: tokio::net::TcpStream,
     behavior: MockBehavior,
     recorder: Arc<Mutex<Vec<RecordedRequest>>>,
+    abandoned: Arc<std::sync::atomic::AtomicUsize>,
 ) -> anyhow::Result<()> {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -784,7 +792,15 @@ async fn serve_one(
             Ok(())
         }
         MockBehavior::Hang => {
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let mut probe = [0_u8; 1];
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+                read = stream.read(&mut probe) => {
+                    if matches!(read, Ok(0) | Err(_)) {
+                        abandoned.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            }
             Ok(())
         }
         // An identity-only behavior answers the handshake above; anything

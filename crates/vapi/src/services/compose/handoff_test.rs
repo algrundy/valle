@@ -186,12 +186,9 @@ async fn composer_inbox_daemon_publishes_plans_and_reports_actuation_failure(poo
                 .await
                 .unwrap()
                 .into_inner();
-            if status.status == "rejected"
-                || status
-                    .deployments
-                    .iter()
-                    .any(|deployment| deployment.status == "failed")
-            {
+            // Wait for the terminal submission, including candidate cleanup.
+            // A failed runner alone is an intermediate observation.
+            if status.status == "rejected" {
                 return status;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -205,14 +202,16 @@ async fn composer_inbox_daemon_publishes_plans_and_reports_actuation_failure(poo
         .unwrap()
         .unwrap();
     let observed = observed.expect("daemon consumes the API's durable submission");
-    assert_eq!(observed.status, "compiled", "{observed:?}");
+    assert_eq!(observed.status, "rejected", "{observed:?}");
+    assert!(observed.diagnostic.contains("did not become healthy"));
     assert_eq!(observed.deployments.len(), 1);
+    assert_eq!(observed.deployments[0].status, "failed");
     assert_eq!(observed.deployments[0].runners.len(), 2);
     assert!(
         observed.deployments[0]
             .runners
             .iter()
-            .all(|runner| runner.status == "failed"
+            .all(|runner| runner.status == "stopped"
                 && runner.last_error.contains("test actuation failure"))
     );
     let status = repository

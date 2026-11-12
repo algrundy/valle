@@ -176,7 +176,11 @@ fn resolve_native_service<'a>(
     }
 }
 
-fn native_service_configuration(
+/// Renders the `service.json` mounted beside a resident service: Valled-owned
+/// envelope fields plus the system's `with` map, values unchanged. VAPI calls
+/// this with a placeholder deployment id to validate a draft against the
+/// same document Valled will validate and mount.
+pub fn native_service_configuration(
     deployment_id: Uuid,
     system: &SystemManifest,
     descriptor: &NativeServiceDescriptor,
@@ -220,6 +224,7 @@ fn config_value(value: &ConfigValue) -> Value {
     match value {
         ConfigValue::Text(value) => Value::String(value.clone()),
         ConfigValue::Int(value) => json!(value),
+        ConfigValue::Float(value) => json!(value.get()),
         ConfigValue::Bool(value) => json!(value),
         ConfigValue::List(values) => Value::Array(values.iter().map(config_value).collect()),
         ConfigValue::Object(values) => Value::Object(

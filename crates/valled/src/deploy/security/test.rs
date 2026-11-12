@@ -367,6 +367,101 @@ mod tests {
         Ok(())
     }
 
+    /// Hands back the store and two HTTP origins, the way a component with
+    /// several sealed targets is configured.
+    struct SeveralOrigins;
+
+    #[async_trait]
+    impl ServiceResourceProvider for SeveralOrigins {
+        async fn resources_for(
+            &self,
+            _service: &ServiceIdentity,
+        ) -> anyhow::Result<Vec<ServiceResourceSecret>> {
+            let resource = |alias: &str, kind: ServiceResourceKind, kind_name: &str| {
+                ServiceResourceSecret::new(
+                    alias,
+                    alias,
+                    kind,
+                    1,
+                    None,
+                    format!(r#"{{"schema_version":1,"resource_id":"{alias}","kind":"{kind_name}"}}"#)
+                        .into_bytes(),
+                )
+            };
+            Ok(vec![
+                resource("origin-b", ServiceResourceKind::HttpTarget, "http_target"),
+                resource("minio-primary", ServiceResourceKind::Minio, "minio"),
+                resource("origin-a", ServiceResourceKind::HttpTarget, "http_target"),
+            ])
+        }
+    }
+
+    fn name_connections(
+        deployments: &mut [crate::proto::deploy::DeploymentPlan],
+        connections: serde_json::Value,
+    ) {
+        let native = deployments[0]
+            .runners
+            .iter_mut()
+            .find_map(|runner| runner.service.as_mut())
+            .and_then(|service| service.native.as_mut())
+            .expect("the world contains a native service runner");
+        native.configuration["bindings"] = serde_json::json!({ "fetch": connections });
+    }
+
+    #[tokio::test]
+    async fn a_service_is_sealed_only_the_connections_its_configuration_names()
+    -> anyhow::Result<()> {
+        let mut deployments = service_deployment()?;
+        name_connections(
+            &mut deployments,
+            serde_json::json!({"store_connection_id": "minio-primary",
+                               "target_connection_id": "origin-a"}),
+        );
+        let security = ServiceSecurity::new(
+            Arc::new(SeveralOrigins),
+            Arc::new(recipient_keys()?.1),
+            Arc::new(AgeX25519Encryptor),
+        );
+
+        security.configure(&mut deployments).await?;
+
+        let aliases: Vec<_> = deployments[0]
+            .runners
+            .iter()
+            .find_map(|runner| runner.service.as_ref())
+            .unwrap()
+            .sealed_resources
+            .iter()
+            .map(|envelope| envelope.context.resource_alias.clone())
+            .collect();
+        assert_eq!(aliases, ["minio-primary", "origin-a"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_named_connection_without_a_resource_is_refused() -> anyhow::Result<()> {
+        let mut deployments = service_deployment()?;
+        name_connections(
+            &mut deployments,
+            serde_json::json!({"store_connection_id": "minio-primary",
+                               "target_connection_id": "origin-c"}),
+        );
+        let security = ServiceSecurity::new(
+            Arc::new(SeveralOrigins),
+            Arc::new(recipient_keys()?.1),
+            Arc::new(AgeX25519Encryptor),
+        );
+
+        let error = security
+            .configure(&mut deployments)
+            .await
+            .expect_err("an unresolvable connection must not deploy")
+            .to_string();
+        assert!(error.contains("origin-c"), "{error}");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_provider_failure_aborts_before_anything_is_sealed() -> anyhow::Result<()> {
         struct Broken;
@@ -439,6 +534,20 @@ mod tests {
         Ok(())
     }
 
+    fn fact_store_schema() -> anyhow::Result<(valle_core::objects::ObjectRef, Vec<u8>)> {
+        crate::deploy::schemas::object_schema_fixture(
+            "valle-services",
+            "schemas/fact-store/1.0.0/config.schema.json",
+        )
+    }
+
+    fn fact_store_schemas() -> anyhow::Result<Arc<crate::deploy::schemas::MemorySchemas>> {
+        let (reference, bytes) = fact_store_schema()?;
+        Ok(Arc::new(
+            crate::deploy::schemas::MemorySchemas::default().with(&reference, bytes),
+        ))
+    }
+
     #[tokio::test]
     async fn a_credentialed_service_never_reaches_plan_publication_without_security()
     -> anyhow::Result<()> {
@@ -446,7 +555,8 @@ mod tests {
         let manifest = service_manifest()?;
         let deployer =
             crate::deploy::actuate::Deployer::with_store(deployment_config(), plans.clone())
-                .with_native_services(vec![minio_descriptor()?]);
+                .with_native_services(vec![minio_descriptor()?])
+                .with_schema_source(fact_store_schemas()?);
 
         let error = deployer
             .deploy("manifest", &manifest)
@@ -479,7 +589,8 @@ mod tests {
         descriptor.required_resources.clear();
         let deployer =
             crate::deploy::actuate::Deployer::with_store(deployment_config(), plans.clone())
-                .with_native_services(vec![descriptor]);
+                .with_native_services(vec![descriptor])
+                .with_schema_source(fact_store_schemas()?);
 
         let deployments = deployer.deploy("manifest", &service_manifest()?).await?;
 
@@ -663,10 +774,9 @@ world demo { version: 1.0.0
                 ComponentCatalog, ComponentCatalogKind, ComponentExecutionMode, ComponentId,
                 ComponentVersion, ContractId,
             },
-            objects::{ContentDigest, ObjectRef},
+            objects::ContentDigest,
             services::{
-                NativeServiceDescriptor, OciImageReference,
-                SERVICE_CONFIGURATION_SCHEMA_MEDIA_TYPE, ServiceHttpEndpoint, ServiceStartup,
+                NativeServiceDescriptor, OciImageReference, ServiceHttpEndpoint, ServiceStartup,
             },
         };
 
@@ -688,14 +798,7 @@ world demo { version: 1.0.0
                 liveness_path: "/health/live".into(),
                 readiness_path: "/health/ready".into(),
             },
-            configuration_schema: ObjectRef::immutable(
-                "primary",
-                "valle-services",
-                "schemas/fact-store/1.0.0/config.schema.json",
-                ContentDigest::blake3("a".repeat(64))?,
-                512,
-                SERVICE_CONFIGURATION_SCHEMA_MEDIA_TYPE,
-            )?,
+            configuration_schema: fact_store_schema()?.0,
             required_resources: BTreeSet::from([ServiceResourceKind::Minio]),
             accepts: accepts.clone(),
             emits: emits.clone(),
@@ -769,5 +872,254 @@ world demo { version: 1.0.0
         assert!(plaintext.starts_with(valle_core::security::SEALED_PAYLOAD_MAGIC));
         assert!(plaintext.ends_with(br#"{"url":"postgres://secret"}"#));
         Ok(())
+    }
+
+    fn http_target(resource: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+          "schema_version": 1,
+          "components": {
+            "valle:fact-store": [
+              {
+                "resource_alias": "minio-primary",
+                "resource_id": "minio-primary",
+                "resource": {
+                  "schema_version": 1,
+                  "resource_id": "minio-primary",
+                  "kind": "minio",
+                  "endpoint": "http://minio:9000",
+                  "region": "us-east-1",
+                  "access_key_id": "a",
+                  "secret_access_key": "b",
+                  "allow_http": true
+                }
+              },
+              {
+                "resource_alias": "target",
+                "resource_id": "records-api",
+                "resource": resource
+              }
+            ]
+          }
+        })
+    }
+
+    fn records_api() -> serde_json::Value {
+        serde_json::json!({
+          "schema_version": 1,
+          "resource_id": "records-api",
+          "kind": "http_target",
+          "base_url": "https://records.example.org",
+          "headers": { "x-api-key": "target-secret-value" },
+          "proxy_url": "https://egress-proxy.valle.svc:3128",
+          "allow_http": false
+        })
+    }
+
+    fn http_target_deployment() -> anyhow::Result<Vec<crate::proto::deploy::DeploymentPlan>> {
+        let manifest = service_manifest()?;
+        let mut descriptor = minio_descriptor()?;
+        descriptor.required_resources =
+            BTreeSet::from([ServiceResourceKind::Minio, ServiceResourceKind::HttpTarget]);
+        let mut deployments = planner::compile("manifest", &manifest, &deployment_config())?;
+        planner::attach_native_services(&manifest, &mut deployments, &[descriptor])?;
+        Ok(deployments)
+    }
+
+    #[tokio::test]
+    async fn an_http_target_is_sealed_only_for_its_component() -> anyhow::Result<()> {
+        let document = serde_json::to_vec(&http_target(records_api()))?;
+        let provider = MountedServiceResourceProvider::from_slice(&document)?;
+
+        let resources = provider
+            .resources_for(&service_identity("valle:fact-store", None))
+            .await?;
+        let target = resources
+            .iter()
+            .find(|resource| resource.resource_alias == "target")
+            .expect("the target resource is supplied");
+        assert_eq!(target.kind, ServiceResourceKind::HttpTarget);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&target.secret)?,
+            records_api()
+        );
+        assert!(
+            provider
+                .resources_for(&service_identity("valle:other", None))
+                .await?
+                .is_empty()
+        );
+
+        let (identity, keys) = recipient_keys()?;
+        let mut deployments = http_target_deployment()?;
+        ServiceSecurity::new(
+            Arc::new(provider),
+            Arc::new(keys),
+            Arc::new(AgeX25519Encryptor),
+        )
+        .configure(&mut deployments)
+        .await?;
+        let service = deployments[0]
+            .runners
+            .iter()
+            .find_map(|runner| runner.service.as_ref())
+            .expect("the world contains a service runner");
+        assert_eq!(service.sealed_resources.len(), 2);
+        let envelope = service
+            .sealed_resources
+            .iter()
+            .find(|envelope| envelope.context.resource_alias == "target")
+            .expect("the target is sealed");
+        assert_eq!(envelope.context.resource_id, "records-api");
+        assert!(!envelope.ciphertext_base64.contains("records.example.org"));
+        let plaintext = age::decrypt(&identity, &envelope.ciphertext()?)?;
+        assert!(plaintext.ends_with(&serde_json::to_vec(&records_api())?));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_service_requiring_an_http_target_does_not_deploy_without_one() -> anyhow::Result<()>
+    {
+        let mut deployments = http_target_deployment()?;
+        let provider = MountedServiceResourceProvider::from_slice(resource_document().as_bytes())?;
+        let error = ServiceSecurity::new(
+            Arc::new(provider),
+            Arc::new(recipient_keys()?.1),
+            Arc::new(AgeX25519Encryptor),
+        )
+        .configure(&mut deployments)
+        .await
+        .expect_err("a missing http_target must stop deployment")
+        .to_string();
+        assert!(error.contains("http_target"), "{error}");
+        assert!(!error.contains("minio,"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_invalid_http_target_is_refused_without_quoting_it() {
+        let accepted = [
+            serde_json::json!({}),
+            serde_json::json!({ "headers": {}, "proxy_url": null }),
+            serde_json::json!({ "base_url": "http://127.0.0.1:8080", "allow_http": true }),
+            serde_json::json!({
+                "proxy_token": "runner-egress-token-0123456789",
+                "proxy_ca_pem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+            }),
+        ];
+        for (index, change) in accepted.into_iter().enumerate() {
+            let mut resource = records_api();
+            for (key, value) in change.as_object().unwrap() {
+                if value.is_null() {
+                    resource.as_object_mut().unwrap().remove(key);
+                } else {
+                    resource[key] = value.clone();
+                }
+            }
+            let document = serde_json::to_vec(&http_target(resource)).unwrap();
+            MountedServiceResourceProvider::from_slice(&document)
+                .unwrap_or_else(|error| panic!("case {index} must be accepted: {error}"));
+        }
+
+        let refused = [
+            (
+                serde_json::json!({ "base_url": "http://records.example.org" }),
+                "base_url",
+            ),
+            (
+                serde_json::json!({ "base_url": "https://records.example.org/api" }),
+                "not an origin",
+            ),
+            (
+                serde_json::json!({ "base_url": "https://records.example.org/?a=1" }),
+                "base_url",
+            ),
+            (
+                serde_json::json!({ "base_url": "https://u:p@records.example.org" }),
+                "base_url",
+            ),
+            (
+                serde_json::json!({ "base_url": "ftp://records.example.org" }),
+                "base_url",
+            ),
+            (serde_json::json!({ "base_url": null }), "no base_url"),
+            (serde_json::json!({ "allow_http": "yes" }), "allow_http"),
+            (
+                serde_json::json!({ "proxy_url": "http://egress:3128" }),
+                "proxy_url",
+            ),
+            (
+                serde_json::json!({ "proxy_url": "https://u:p@egress:3128" }),
+                "proxy_url",
+            ),
+            (
+                serde_json::json!({ "headers": { "Host": "evil" } }),
+                "header",
+            ),
+            (
+                serde_json::json!({ "headers": { "Proxy-Authorization": "x" } }),
+                "header",
+            ),
+            (
+                serde_json::json!({ "headers": { "x-api-key": "target-secret-value\r\nX: y" } }),
+                "header",
+            ),
+            (
+                serde_json::json!({ "headers": { "bad name": "target-secret-value" } }),
+                "header",
+            ),
+            (
+                serde_json::json!({ "headers": { "x-api-key": 7 } }),
+                "header",
+            ),
+            (serde_json::json!({ "headers": [] }), "headers"),
+            (
+                serde_json::json!({ "proxy_token": "target-secret-value" , "proxy_url": null }),
+                "proxy_token",
+            ),
+            (
+                serde_json::json!({ "proxy_token": "short" }),
+                "proxy_token",
+            ),
+            (
+                serde_json::json!({ "proxy_token": "target-secret-value has spaces" }),
+                "proxy_token",
+            ),
+            (
+                serde_json::json!({ "proxy_ca_pem": "not a certificate" }),
+                "proxy_ca_pem",
+            ),
+            (
+                serde_json::json!({ "endpoint": "https://minio" }),
+                "unknown field `endpoint`",
+            ),
+        ];
+        for (change, expected) in refused {
+            let mut resource = records_api();
+            for (key, value) in change.as_object().unwrap() {
+                if value.is_null() {
+                    resource.as_object_mut().unwrap().remove(key);
+                } else {
+                    resource[key] = value.clone();
+                }
+            }
+            let document = serde_json::to_vec(&http_target(resource)).unwrap();
+            let error = MountedServiceResourceProvider::from_slice(&document)
+                .expect_err("the http_target must be refused")
+                .to_string();
+            assert!(error.contains(expected), "expected {expected}: {error}");
+            assert!(!error.contains("target-secret-value"), "{error}");
+            assert!(!error.contains("records.example.org"), "{error}");
+        }
+
+        let many: serde_json::Map<String, serde_json::Value> = (0..17)
+            .map(|index| (format!("x-h{index}"), serde_json::json!("v")))
+            .collect();
+        let mut resource = records_api();
+        resource["headers"] = serde_json::Value::Object(many);
+        let document = serde_json::to_vec(&http_target(resource)).unwrap();
+        let error = MountedServiceResourceProvider::from_slice(&document)
+            .expect_err("too many headers must be refused")
+            .to_string();
+        assert!(error.contains("more than 16"), "{error}");
     }
 }

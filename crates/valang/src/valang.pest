@@ -15,7 +15,7 @@ field       = { identifier ~ horizontal* ~ ":" ~ horizontal* ~ value ~ horizonta
 // doesn't own. It is ordered last so every more specific shape gets a
 // chance first; `value_boundary` is what makes that ordering safe (see
 // below) rather than silently truncating longer expressions.
-value = _{ object | list | quoted | versioned_ident | boolean | number | plain_ident | expression }
+value = _{ object | list | quoted | versioned_ident | boolean | float | number | plain_ident | expression }
 
 object       = { "{" ~ body_gap* ~ (object_entry ~ body_gap*)* ~ "}" }
 object_entry = { identifier ~ horizontal* ~ ":" ~ horizontal* ~ value ~ horizontal* ~ comma? }
@@ -39,6 +39,10 @@ value_boundary = _{ &(horizontal* ~ (NEWLINE | "," | "}" | "]" | EOI)) }
 
 versioned_ident    = @{ plain_ident_chars ~ "@" ~ plain_ident_chars ~ value_boundary }
 boolean            = @{ ("true" | "false") ~ value_boundary }
+// Exactly one decimal point. `value_boundary` makes a dotted version such as
+// `1.0.0` fail here and continue to `plain_ident`, so existing sources and
+// their digests are unchanged; `12.5` is a number rather than the text "12.5".
+float              = @{ "-"? ~ ASCII_DIGIT+ ~ "." ~ ASCII_DIGIT+ ~ value_boundary }
 number             = @{ "-"? ~ ASCII_DIGIT+ ~ value_boundary }
 plain_ident        = @{ plain_ident_chars ~ value_boundary }
 // Deliberately wider than `identifier` below: values need to carry things

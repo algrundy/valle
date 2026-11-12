@@ -1,0 +1,222 @@
+{
+  "schema_version": 1,
+  "pack_id": "sensing-array",
+  "version": "0.1.0",
+  "display_name": "Sensing Array",
+  "description": "Bounded sensing missions. The first capability is receive-only RF acquisition by Sact vrf; its catalog metadata and configuration schema stay on the vrf descriptor.",
+  "native_services": [
+    {
+      "service_id": "sact.vrf",
+      "version": "0.1.0"
+    }
+  ],
+  "templates": [
+    {
+      "template_id": "rf-bounded-capture",
+      "mode": "mission",
+      "display_name": "Bounded RF capture",
+      "description": "One receive-only receiver binding. Mission parameters set the permitted band, sample rates and ceilings; gains, settle time and scan points remain Engineering Mode settings.",
+      "scope": "public",
+      "parameters_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "title": "Receiver backend",
+            "enum": [
+              "fixture",
+              "hackrf",
+              "rtlsdr"
+            ]
+          },
+          "serial": {
+            "title": "Receiver serial",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "minimum_hz": {
+            "title": "Lowest permitted frequency (Hz)",
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "maximum_hz": {
+            "title": "Highest permitted frequency (Hz)",
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "sample_rates_hz": {
+            "title": "Permitted sample rates (Hz)",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 40000000
+            }
+          },
+          "bandwidth_hz": {
+            "title": "Analog bandwidth (Hz)",
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "maximum_duration_ms": {
+            "title": "Capture duration ceiling (ms)",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60000
+          },
+          "maximum_samples": {
+            "title": "Sample ceiling per capture",
+            "type": "integer",
+            "minimum": 1
+          },
+          "maximum_iq_bytes": {
+            "title": "IQ byte ceiling per capture",
+            "type": "integer",
+            "minimum": 8,
+            "maximum": 33554432
+          }
+        }
+      },
+      "symbols": [
+        {
+          "id": "receiver",
+          "label": "RF receiver",
+          "catalog_ref": "catalog/vrf",
+          "settings": {
+            "bindings": {
+              "receiver": {
+                "space_id": "valle:public",
+                "execution_scope": {
+                  "visibility": "public"
+                },
+                "backend": "fixture",
+                "serial": "fixture-1",
+                "input": {
+                  "connection_id": "minio-primary",
+                  "store_id": "primary",
+                  "bucket": "rf-evidence",
+                  "prefix": "vrf"
+                },
+                "output": {
+                  "connection_id": "minio-primary",
+                  "store_id": "primary",
+                  "bucket": "rf-evidence",
+                  "prefix": "vrf"
+                },
+                "minimum_hz": 88000000,
+                "maximum_hz": 108000000,
+                "sample_rates_hz": [
+                  250000,
+                  2048000
+                ],
+                "gains_db": {},
+                "bandwidth_hz": 200000,
+                "settle_ms": 5,
+                "maximum_duration_ms": 30000,
+                "maximum_samples": 4194304,
+                "maximum_iq_bytes": 33554432,
+                "maximum_scan_points": 8
+              }
+            }
+          }
+        }
+      ],
+      "parameters": [
+        {
+          "name": "backend",
+          "symbol_id": "receiver",
+          "pointer": "/bindings/receiver/backend"
+        },
+        {
+          "name": "serial",
+          "symbol_id": "receiver",
+          "pointer": "/bindings/receiver/serial"
+        },
+        {
+          "name": "minimum_hz",
+          "symbol_id": "receiver",
+          "pointer": "/bindings/receiver/minimum_hz"
+        },
+        {
+          "name": "maximum_hz",
+          "symbol_id": "receiver",
+          "pointer": "/bindings/receiver/maximum_hz"
+        },
+        {
+          "name": "sample_rates_hz",
+          "symbol_id": "receiver",
+          "pointer": "/bindings/receiver/sample_rates_hz"
+        },
+        {
+          "name": "bandwidth_hz",
+          "symbol_id": "receiver",
+          "pointer": "/bindings/receiver/bandwidth_hz"
+        },
+        {
+          "name": "maximum_duration_ms",
+          "symbol_id": "receiver",
+          "pointer": "/bindings/receiver/maximum_duration_ms"
+        },
+        {
+          "name": "maximum_samples",
+          "symbol_id": "receiver",
+          "pointer": "/bindings/receiver/maximum_samples"
+        },
+        {
+          "name": "maximum_iq_bytes",
+          "symbol_id": "receiver",
+          "pointer": "/bindings/receiver/maximum_iq_bytes"
+        }
+      ],
+      "mission": {
+        "symbol_id": "receiver",
+        "bindings_pointer": "/bindings",
+        "request_contract": "rf.capture-request.v1",
+        "request_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "title": "rf.capture-request.v1",
+          "description": "Vrf re-checks every request against the deployed binding (band, permitted rates, sample and duration ceilings) before it reserves or opens the receiver.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "centers_hz",
+            "sample_rate_hz",
+            "samples_per_center"
+          ],
+          "properties": {
+            "schema_version": {
+              "const": 1
+            },
+            "centers_hz": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "items": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            },
+            "sample_rate_hz": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "samples_per_center": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "resource_key": [
+          "/backend",
+          "/serial"
+        ],
+        "input_scope": "/input",
+        "maximum_deadline_seconds": 3600
+      }
+    }
+  ]
+}

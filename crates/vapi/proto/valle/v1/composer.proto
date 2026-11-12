@@ -60,6 +60,15 @@ service ComposerService {
   rpc GetCompositionSubmission(GetCompositionSubmissionRequest) returns (CompositionSubmission);
   // Current running systems in a space, including their runtime observations.
   rpc ListDeployedSystems(ListDeployedSystemsRequest) returns (ListDeployedSystemsResponse);
+
+  // Mode → blueprint. A high-level mode fills a pack template's parameters;
+  // the result is an ordinary saved `Composition` revision, planned and
+  // deployed exactly like one drawn in the builder, and opened there as is.
+  rpc ListTemplates(ListTemplatesRequest) returns (ListTemplatesResponse);
+  rpc ApplyTemplate(ApplyTemplateRequest) returns (ApplyTemplateResponse);
+  // A mode form opened on an existing revision reads its current values
+  // here, including ones set in the builder that the form cannot express.
+  rpc ReadTemplateParameters(ReadTemplateParametersRequest) returns (ReadTemplateParametersResponse);
 }
 
 // ---------------------------------------------------------------------------
@@ -268,6 +277,11 @@ enum SettingKind {
   SETTING_KIND_TOGGLE = 3;
   SETTING_KIND_CHOICE = 4;
   SETTING_KIND_TEXT_LIST = 5;
+  // A JSON object; its shape comes from the release's schema. Values cross
+  // the wire as google.protobuf.Struct and are lowered without loss.
+  SETTING_KIND_OBJECT = 6;
+  // A JSON array of any setting values (numbers, booleans, objects, text).
+  SETTING_KIND_LIST = 7;
 }
 
 // ---------------------------------------------------------------------------
@@ -473,4 +487,70 @@ message CompositionRunner {
   string lane = 2;
   string status = 3;
   string last_error = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Mode templates
+// ---------------------------------------------------------------------------
+
+message ListTemplatesRequest { string space_id = 1; }
+
+message ListTemplatesResponse { repeated BlueprintTemplate templates = 1; }
+
+message BlueprintTemplate {
+  string pack_id = 1;
+  string template_id = 2;
+  // `mission` or `intelligence`.
+  string mode = 3;
+  string display_name = 4;
+  string description = 5;
+  // Draft 2020-12 JSON Schema of the mode form, as JSON text.
+  string parameters_schema_json = 6;
+  // Parameter values the template starts with.
+  google.protobuf.Struct defaults = 7;
+  // Present when the blueprint runs missions; the request schema as JSON text.
+  string mission_request_schema_json = 8;
+  uint32 maximum_deadline_seconds = 9;
+  repeated string required_catalog_refs = 10;
+}
+
+message ApplyTemplateRequest {
+  string space_id = 1;
+  string composition_id = 2;
+  string title = 3;
+  string pack_id = 4;
+  string template_id = 5;
+  // Only the parameters given are written; every other setting of the base
+  // revision is kept exactly.
+  google.protobuf.Struct parameters = 6;
+  // 0 creates the composition. Otherwise the revision the form was opened
+  // on; a newer saved revision is a conflict, never an overwrite.
+  uint64 base_revision = 7;
+}
+
+message ApplyTemplateResponse {
+  bool conflict = 1;
+  uint64 revision = 2;
+  string content_digest = 3;
+  CompositionPlan plan = 4;
+  // Every parameter's value in the saved revision.
+  google.protobuf.Struct parameters = 5;
+}
+
+message ReadTemplateParametersRequest {
+  string space_id = 1;
+  string composition_id = 2;
+  string pack_id = 3;
+  string template_id = 4;
+  // 0 reads the latest revision.
+  uint64 revision = 5;
+}
+
+message ReadTemplateParametersResponse {
+  bool found = 1;
+  uint64 revision = 2;
+  google.protobuf.Struct parameters = 3;
+  // Parameters whose current value the mode form cannot express (set in the
+  // builder). They are kept unless the form explicitly replaces them.
+  repeated string advanced_parameters = 4;
 }

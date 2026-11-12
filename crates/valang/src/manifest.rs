@@ -79,6 +79,64 @@ pub enum ConfigValue {
     Bool(bool),
     List(Vec<ConfigValue>),
     Object(BTreeMap<String, ConfigValue>),
+    /// A decimal literal such as `12.5`. Ordered after `Int` so an integer
+    /// JSON token deserializes as `Int`, and after the container shapes so it
+    /// never shadows them. Manifests without decimals serialize unchanged.
+    Float(FiniteF64),
+}
+
+/// A finite `f64` with total equality, so configuration containing decimals
+/// can live in `Eq` manifests and digest deterministically.
+///
+/// `NaN` and infinities are unrepresentable (they have no JSON or Valang
+/// spelling), and `-0.0` is normalized to `0.0` so equal values always share
+/// one bit pattern.
+#[derive(Debug, Clone, Copy)]
+pub struct FiniteF64(f64);
+
+impl FiniteF64 {
+    pub fn new(value: f64) -> Option<Self> {
+        value
+            .is_finite()
+            .then_some(Self(if value == 0.0 { 0.0 } else { value }))
+    }
+
+    pub fn get(self) -> f64 {
+        self.0
+    }
+
+    /// Valang source spelling: always contains a decimal point and never an
+    /// exponent, matching the grammar's `float` rule. Rust's `Display` gives
+    /// the shortest text that parses back to the same bits.
+    pub fn to_source(self) -> String {
+        let text = self.0.to_string();
+        if text.contains('.') {
+            text
+        } else {
+            format!("{text}.0")
+        }
+    }
+}
+
+impl PartialEq for FiniteF64 {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for FiniteF64 {}
+
+impl Serialize for FiniteF64 {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for FiniteF64 {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = f64::deserialize(deserializer)?;
+        Self::new(value).ok_or_else(|| serde::de::Error::custom("number must be finite"))
+    }
 }
 
 /// An inert, typed data component. Executable fields intentionally do not
@@ -191,6 +249,10 @@ pub struct RouteManifest {
     pub contract: BlueprintRef,
     #[serde(default)]
     pub delivery: RouteDelivery,
+    /// For a route into a catalog transform service: the definition id each
+    /// routed job runs. Valled pins its active revision when it admits the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<String>,
 }
 
 /// How a route's messages are delivered to the target.

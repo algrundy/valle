@@ -5,7 +5,8 @@ use std::{collections::BTreeMap, time::Duration};
 use anyhow::Context;
 use valle_core::releases::ComponentRelease;
 
-pub type ComponentMap = BTreeMap<String, ComponentRelease>;
+/// VGate's current selection: one active signed release per component.
+pub type ComponentReleases = BTreeMap<String, ComponentRelease>;
 
 #[derive(Clone)]
 pub struct VgateClient {
@@ -41,7 +42,7 @@ impl VgateClient {
         })
     }
 
-    pub async fn get_component_map(&self) -> anyhow::Result<ComponentMap> {
+    pub async fn get_component_map(&self) -> anyhow::Result<ComponentReleases> {
         let response = self
             .client
             .get(self.component_map_url.clone())
@@ -51,7 +52,7 @@ impl VgateClient {
             .context("VGate component-map request failed")?
             .error_for_status()
             .context("VGate rejected the component-map request")?;
-        let components: ComponentMap = response
+        let components: ComponentReleases = response
             .json()
             .await
             .context("VGate returned an invalid component map")?;

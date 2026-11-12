@@ -208,10 +208,31 @@ impl NativeServiceExecutor {
         )
         .await?;
 
-        let timeout = Duration::from_millis(binding.limits.timeout_ms);
+        // The binding's ceiling, shortened to the job's own deadline. Work
+        // whose deadline has passed is never started, and a failure at or
+        // after the deadline is final: retrying it would only run late.
+        let ceiling = Duration::from_millis(binding.limits.timeout_ms);
+        let timeout = match job.execution.deadline_unix_ms {
+            Some(deadline) => {
+                let remaining = deadline.saturating_sub(now_unix_ms());
+                if remaining == 0 {
+                    return Err(WorkerError::DeadlineExceeded(
+                        "the deadline passed before the service was invoked".into(),
+                    ));
+                }
+                ceiling.min(Duration::from_millis(remaining))
+            }
+            None => ceiling,
+        };
         let result = match self.client.invoke(job, timeout).await {
             Ok(result) => result,
             Err(error) => {
+                let error = match job.execution.deadline_unix_ms {
+                    Some(deadline) if now_unix_ms() >= deadline => {
+                        WorkerError::DeadlineExceeded(error.to_string())
+                    }
+                    _ => error,
+                };
                 self.record_job_audit(
                     job,
                     AuditEventKind::ComponentFailed {
@@ -289,6 +310,13 @@ impl NativeServiceExecutor {
             Err(error) => Err(WorkerError::Audit(error.to_string())),
         }
     }
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// Confirms a job's native-service target is the service its binding pins.

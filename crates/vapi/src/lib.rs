@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod fixtures;
+pub mod packs;
 pub mod query_contract;
 pub mod server;
 pub mod services;

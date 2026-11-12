@@ -8,7 +8,7 @@ use tokio::sync::{Semaphore, watch};
 use valle_core::{
     jobs::{Job, TypedObjectRef},
     transport::{ResultEnvelope, WorkEnvelope},
-    workflow::{WorkflowCompletion, WorkflowPlan},
+    workflow::{RoutedAdmission, WorkflowCompletion, WorkflowPlan, admission_subject},
 };
 
 use crate::store::RosterStore;
@@ -35,7 +35,17 @@ pub struct WorkflowDispatch {
     pub route_id: String,
     pub output_index: u32,
     pub subject: String,
-    pub envelope: WorkEnvelope,
+    pub payload: DispatchPayload,
+}
+
+/// What the outbox relays. Ordinary routes carry the next job itself; a
+/// route into a catalog transform service carries a request for Valled to
+/// admit it, because only Valled may pin the definition revision.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum DispatchPayload {
+    Work(WorkEnvelope),
+    Admission(RoutedAdmission),
 }
 
 pub use valle_core::workflow::{
@@ -111,6 +121,28 @@ pub fn plan_result(
             }
             identity.update(&output_index.to_le_bytes());
             let dispatch_id = format!("route-{}", identity.finalize().to_hex());
+            if route.transform_id.is_some() {
+                let admission = RoutedAdmission {
+                    world_id: pinned.world_id.clone(),
+                    route_id: route.id.clone(),
+                    dispatch_id: dispatch_id.clone(),
+                    execution: execution.clone(),
+                    input: TypedObjectRef {
+                        contract: output.contract.clone(),
+                        object: output.object.clone(),
+                    },
+                    workflow: next,
+                };
+                admission.validate()?;
+                planned.push(WorkflowDispatch {
+                    dispatch_id,
+                    route_id: route.id.clone(),
+                    output_index,
+                    subject: admission_subject(&pinned.deployment_id),
+                    payload: DispatchPayload::Admission(admission),
+                });
+                continue;
+            }
             let job = Job {
                 schema_version: 2,
                 id: dispatch_id.clone(),
@@ -132,12 +164,12 @@ pub fn plan_result(
                 route_id: route.id.clone(),
                 output_index,
                 subject: route.to_subject.clone(),
-                envelope: WorkEnvelope {
+                payload: DispatchPayload::Work(WorkEnvelope {
                     schema_version: 1,
                     system_id: pinned.world_id.clone(),
                     tram_id: route.to_tram_id.clone(),
                     job,
-                },
+                }),
             });
         }
     }
@@ -355,12 +387,17 @@ pub async fn verify_workflow_streams_and_consumers(
     plan.validate()?;
 
     for route in &plan.routes {
+        // A transform route's jobs are admitted by Valled, so what must be
+        // durable here is the admission subject, not the runner's queue.
+        let subject = if route.transform_id.is_some() {
+            admission_subject(&plan.deployment_id)
+        } else {
+            route.to_subject.clone()
+        };
         let stream_name = js
-            .stream_by_subject(&route.to_subject)
+            .stream_by_subject(&subject)
             .await
-            .with_context(|| {
-                format!("target stream for subject `{}` not found", route.to_subject)
-            })?;
+            .with_context(|| format!("target stream for subject `{subject}` not found"))?;
         let stream = js.get_stream(stream_name).await?;
         let cfg = &stream.cached_info().config;
         ensure!(
@@ -557,6 +594,55 @@ mod tests {
         workflow::{WorkflowPlan, WorkflowRoute, WorkflowState},
     };
 
+    fn work(dispatch: &WorkflowDispatch) -> &WorkEnvelope {
+        match &dispatch.payload {
+            DispatchPayload::Work(envelope) => envelope,
+            DispatchPayload::Admission(_) => panic!("expected a work dispatch"),
+        }
+    }
+
+    #[test]
+    fn a_transform_route_requests_admission_instead_of_dispatching() {
+        let (mut plan, mut result) = fixture();
+        plan.routes[1].transform_id = Some("document-mentions-usdot".into());
+        result.workflow.as_mut().unwrap().plan = plan.clone();
+        let dispatches = plan_result(&result, &plan).unwrap();
+        assert_eq!(dispatches.len(), 2);
+
+        // The ordinary route still carries its job directly.
+        assert_eq!(dispatches[0].subject, plan.routes[0].to_subject);
+        assert!(work(&dispatches[0]).job.native_service.as_ref().unwrap().transform.is_none());
+
+        // The transform route asks Valled, never pinning a revision itself.
+        let dispatch = &dispatches[1];
+        assert_eq!(dispatch.subject, admission_subject(&plan.deployment_id));
+        let DispatchPayload::Admission(admission) = &dispatch.payload else {
+            panic!("expected an admission request");
+        };
+        assert_eq!(admission.dispatch_id, dispatch.dispatch_id);
+        assert_eq!(admission.route_id, "index");
+        assert_eq!(admission.world_id, plan.world_id);
+        assert_eq!(Some(&admission.execution), result.execution.as_ref());
+        assert_eq!(admission.input.object, result.outputs[0].object);
+        assert_eq!(admission.workflow.trail.len(), 1);
+        assert_eq!(admission.workflow.trail[0].job_id, result.job_id);
+        assert!(!serde_json::to_string(admission).unwrap().contains("revision"));
+
+        // Redelivery of the same result produces the same admission identity
+        // and bytes, which the outbox and Valled both treat as one job.
+        let again = plan_result(&result, &plan).unwrap();
+        assert_eq!(again[1].dispatch_id, dispatch.dispatch_id);
+        assert_eq!(
+            serde_json::to_value(&again[1].payload).unwrap(),
+            serde_json::to_value(&dispatch.payload).unwrap()
+        );
+        // An ordinary work dispatch still serializes as the bare envelope.
+        assert_eq!(
+            serde_json::to_value(&dispatches[0].payload).unwrap(),
+            serde_json::to_value(work(&dispatches[0])).unwrap()
+        );
+    }
+
     fn fixture() -> (WorkflowPlan, ResultEnvelope) {
         let contract = ContractId::declared("document.text").unwrap();
         let target = NativeServiceTarget {
@@ -579,6 +665,7 @@ mod tests {
             to_subject: format!("valle.deployments.demo.runners.{id}.runs"),
             descriptor_ref: None,
             native_service: Some(target.clone()),
+            transform_id: None,
         });
         let plan = WorkflowPlan {
             schema_version: 1,
@@ -629,15 +716,12 @@ mod tests {
         );
         assert_ne!(first[0].dispatch_id, first[1].dispatch_id);
         for dispatch in first {
-            dispatch
-                .envelope
-                .validate_for("investigation", &dispatch.envelope.tram_id)
+            let envelope = work(&dispatch);
+            envelope
+                .validate_for("investigation", &envelope.tram_id)
                 .unwrap();
-            assert_eq!(
-                dispatch.envelope.job.inputs[0].object,
-                result.outputs[0].object
-            );
-            assert_eq!(dispatch.envelope.job.workflow.unwrap().trail.len(), 1);
+            assert_eq!(envelope.job.inputs[0].object, result.outputs[0].object);
+            assert_eq!(envelope.job.workflow.as_ref().unwrap().trail.len(), 1);
         }
     }
 
@@ -753,7 +837,7 @@ mod tests {
         assert_eq!(dispatches.len(), 2);
         for dispatch in &dispatches {
             assert_eq!(
-                dispatch.envelope.job.execution.scope,
+                work(dispatch).job.execution.scope,
                 valle_core::context::DataScope::Private {
                     tenant: tenant.clone(),
                 }

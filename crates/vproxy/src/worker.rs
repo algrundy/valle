@@ -313,7 +313,7 @@ async fn publish(js: &jetstream::Context, subject: &str, id: &str, payload: Vec<
     Ok(())
 }
 
-async fn publish_capture(
+pub(crate) async fn publish_capture(
     shared: &Shared,
     js: &jetstream::Context,
     capture: &CaptureRef,

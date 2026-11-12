@@ -10,7 +10,11 @@ use valle_core::{
     services::{NativeServiceDescriptor, ServiceResourceKind},
 };
 
-use crate::deploy::{planner, security::service::provider::ServiceSecurity};
+use crate::deploy::{
+    planner,
+    schemas::{NoSchemas, ObjectStoreSchemas, SchemaSource, validate_native_configurations},
+    security::service::provider::ServiceSecurity,
+};
 use crate::proto::{
     deploy::{DeploymentConfig, DeploymentPlan},
     transform::{TransformBindingAuthority, deployment_transform_bindings},
@@ -29,6 +33,7 @@ pub struct Deployer {
     plans: Arc<dyn ObjectStore>,
     service_security: Option<Arc<ServiceSecurity>>,
     native_services: Vec<NativeServiceDescriptor>,
+    schemas: Arc<dyn SchemaSource>,
     transform_catalog: Option<Arc<dyn TransformCatalogPreflight>>,
 }
 
@@ -44,7 +49,10 @@ impl Deployer {
             .with_virtual_hosted_style_request(false)
             .build()?;
         let native_services = native_services_from_environment()?;
-        Ok(Self::with_store(config, Arc::new(plans)).with_native_services(native_services))
+        let schemas = Arc::new(ObjectStoreSchemas::new(config.clone()));
+        Ok(Self::with_store(config, Arc::new(plans))
+            .with_native_services(native_services)
+            .with_schema_source(schemas))
     }
 
     pub fn with_store(config: DeploymentConfig, plans: Arc<dyn ObjectStore>) -> Self {
@@ -53,8 +61,16 @@ impl Deployer {
             plans,
             service_security: None,
             native_services: Vec::new(),
+            schemas: Arc::new(NoSchemas),
             transform_catalog: None,
         }
+    }
+
+    /// Installs where pinned configuration schemas are read from. Without
+    /// one, any deployment containing a native service is refused.
+    pub fn with_schema_source(mut self, schemas: Arc<dyn SchemaSource>) -> Self {
+        self.schemas = schemas;
+        self
     }
 
     /// Installs the transform catalog consulted before publication. Without
@@ -103,6 +119,10 @@ impl Deployer {
             }
         }
         planner::attach_native_services(manifest, &mut deployments, &self.native_services)?;
+        // Valled is the last process to see a service's configuration before
+        // it is mounted, so the pinned schema is enforced here, not trusted to
+        // VAPI's earlier check.
+        validate_native_configurations(&deployments, self.schemas.as_ref()).await?;
         self.preflight_transforms(&deployments).await?;
         match &self.service_security {
             Some(security) => security.configure(&mut deployments).await?,

@@ -112,6 +112,14 @@ impl RuntimeActuator for K3sActuator {
         self.workloads().apply(deployment).await
     }
 
+    async fn start_router(
+        &self,
+        deployment: &DeploymentPlan,
+        plan: &valle_core::workflow::WorkflowPlan,
+    ) -> anyhow::Result<()> {
+        self.workloads().start_router(deployment, plan).await
+    }
+
     async fn converge(
         &self,
         deployment: &DeploymentPlan,
@@ -243,6 +251,37 @@ impl Workloads<'_> {
             return Ok(outcomes);
         }
         Ok(outcomes)
+    }
+
+    /// Applies the revision's router and waits for its rollout. A failed
+    /// rollout is returned as an error; the caller aborts the candidate,
+    /// which removes these resources with the rest of the revision.
+    pub(crate) async fn start_router(
+        &self,
+        deployment: &DeploymentPlan,
+        plan: &valle_core::workflow::WorkflowPlan,
+    ) -> anyhow::Result<()> {
+        let router = self.config.router.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "deployment {} of `{}` has workflow routes, but no router image is configured; \
+                 set VALLE_ROUTER_IMAGE to the digest-pinned control image",
+                deployment.deployment_id,
+                deployment.world_id
+            )
+        })?;
+        let resources = super::router::render_router(
+            deployment,
+            plan,
+            router,
+            &self.config.namespace,
+            &self.config.kubernetes.nats_url,
+        )?;
+        self.client().apply_json(&resources).await?;
+        let name = super::router::router_name(deployment.deployment_id);
+        self.client()
+            .rollout_status(&name, self.config.rollout_timeout)
+            .await?
+            .map_err(|reason| anyhow::anyhow!("workflow router `{name}` did not start: {reason}"))
     }
 
     /// Restores each named runner's controller desired state and reports what

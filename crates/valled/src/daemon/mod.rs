@@ -19,6 +19,7 @@ use crate::{
         runtime::{RunnerHealth, RunnerOutcome, RuntimeActuator},
     },
     proto::{deploy::DeploymentPlan, domain::ValangSubmission},
+    service::workflow::{WorkflowReadinessCheck, build_workflow_plan},
     transport::runtime_events::{DeadlineMonitor, RuntimeEventConsumer},
 };
 
@@ -37,6 +38,9 @@ pub struct VDaemon {
     /// wake channel submissions use.
     runtime_events: Option<Arc<RuntimeEventConsumer>>,
     deadlines: Option<Arc<DeadlineMonitor>>,
+    /// Confirms a routed candidate's router is consuming before promotion.
+    /// Without one, a routed deployment cannot activate.
+    router_readiness: Option<Arc<dyn WorkflowReadinessCheck>>,
 }
 
 impl VDaemon {
@@ -67,12 +71,19 @@ impl VDaemon {
             actuator: None,
             runtime_events: None,
             deadlines: None,
+            router_readiness: None,
         })
     }
 
     /// Attaches the runtime that makes published plans real.
     pub fn with_actuator(mut self, actuator: Arc<dyn RuntimeActuator>) -> Self {
         self.actuator = Some(actuator);
+        self
+    }
+
+    /// Attaches the check that a routed candidate's router is ready.
+    pub fn with_router_readiness(mut self, readiness: Arc<dyn WorkflowReadinessCheck>) -> Self {
+        self.router_readiness = Some(readiness);
         self
     }
 
@@ -331,8 +342,78 @@ impl VDaemon {
         let Some(actuator) = &self.actuator else {
             return Ok(());
         };
-
         let deadline = tokio::time::Instant::now() + self.config.activation_timeout;
+        self.actuate_runners(actuator.as_ref(), deployments, deadline)
+            .await?;
+        for deployment in deployments {
+            if let Err(reason) = self
+                .start_router(actuator.as_ref(), deployment, deadline)
+                .await
+            {
+                tracing::error!(
+                    deployment_id = %deployment.deployment_id,
+                    world_id = %deployment.world_id,
+                    %reason,
+                    "workflow router did not become ready"
+                );
+                self.record_deployment_failure(deployment, &reason).await;
+                return Err(reason);
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts and checks the router of one routed candidate. The plan comes
+    /// from the same [`build_workflow_plan`] the scheduler stamps into every
+    /// job, so the router validates results against exactly that plan.
+    /// Readiness is the scheduler's own check: the router's per-runner result
+    /// consumers exist for this deployment.
+    async fn start_router(
+        &self,
+        actuator: &dyn RuntimeActuator,
+        deployment: &DeploymentPlan,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), String> {
+        let plan = build_workflow_plan(&self.repository, deployment)
+            .await
+            .map_err(|error| format!("could not build the workflow plan: {error}"))?;
+        let Some(plan) = plan else {
+            return Ok(());
+        };
+        let readiness = self.router_readiness.as_ref().ok_or_else(|| {
+            "deployment has workflow routes, but no router readiness check is configured"
+                .to_owned()
+        })?;
+        actuator
+            .start_router(deployment, &plan)
+            .await
+            .map_err(|error| error.to_string())?;
+        loop {
+            match readiness.check_ready(&plan).await {
+                Ok(()) => {
+                    tracing::info!(
+                        deployment_id = %deployment.deployment_id,
+                        routes = plan.routes.len(),
+                        "workflow router is ready"
+                    );
+                    return Ok(());
+                }
+                Err(error) if tokio::time::Instant::now() >= deadline => {
+                    return Err(format!(
+                        "workflow router was not ready before the activation deadline: {error}"
+                    ));
+                }
+                Err(_) => tokio::time::sleep(std::time::Duration::from_secs(1)).await,
+            }
+        }
+    }
+
+    async fn actuate_runners(
+        &self,
+        actuator: &dyn RuntimeActuator,
+        deployments: &[DeploymentPlan],
+        deadline: tokio::time::Instant,
+    ) -> Result<(), String> {
         let mut all_healthy = true;
 
         for deployment in deployments {

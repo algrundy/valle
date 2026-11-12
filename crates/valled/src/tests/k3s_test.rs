@@ -395,6 +395,24 @@ world demo {
         volume["name"] == "service-identity"
             && volume["secret"]["items"][0]["key"] == "service-identity"
     }));
+    // The service's root filesystem stays read-only; its only writable path
+    // is a bounded scratch volume the worker container never sees.
+    assert_eq!(native["securityContext"]["readOnlyRootFilesystem"], true);
+    assert!(native["volumeMounts"].as_array().unwrap().iter().any(|mount| {
+        mount["name"] == "service-scratch"
+            && mount["mountPath"] == crate::deploy::kubernetes::SERVICE_SCRATCH_DIR
+            && mount["readOnly"].is_null()
+    }));
+    assert!(
+        !pod["containers"][0]["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|mount| mount["name"] == "service-scratch")
+    );
+    assert!(pod["volumes"].as_array().unwrap().iter().any(|volume| {
+        volume["name"] == "service-scratch" && volume["emptyDir"]["sizeLimit"] == "256Mi"
+    }));
     Ok(())
 }
 

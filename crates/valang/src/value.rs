@@ -19,6 +19,8 @@ pub enum Value {
     String(String),
     /// A bare integer literal.
     Int(i64),
+    /// A decimal literal with one decimal point, e.g. `12.5`.
+    Float(crate::manifest::FiniteF64),
     /// `true` / `false`.
     Bool(bool),
     /// `[ ... ]`, recursively typed.
@@ -41,6 +43,7 @@ impl Value {
             Value::VersionedIdent { .. } => "a versioned identifier (`name@version`)",
             Value::String(_) => "a string",
             Value::Int(_) => "an integer",
+            Value::Float(_) => "a decimal number",
             Value::Bool(_) => "a boolean",
             Value::List(_) => "a list",
             Value::Object(_) => "an object",
@@ -118,6 +121,7 @@ impl Value {
             Value::VersionedIdent { name, version } => format!("{name}@{version}"),
             Value::String(value) => format!("{value:?}"),
             Value::Int(value) => value.to_string(),
+            Value::Float(value) => value.to_source(),
             Value::Bool(value) => value.to_string(),
             Value::List(values) => {
                 let items = values.iter().map(Value::render).collect::<Vec<_>>();

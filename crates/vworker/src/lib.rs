@@ -1,3 +1,11 @@
+//! Execution of jobs authorized by pinned Valle plans.
+//!
+//! `bootstrap`/`runtime_assembly` build a worker; `authorizer` and `executor`
+//! handle Wasm work, while `native_service_executor` invokes a resident service.
+//! Both runner lanes share delivery/retry mechanics in `runner::common`.
+//! Native outputs are already stored references; Wasm outputs are materialized
+//! through host-owned I/O. Valled owns deployment and scheduling authority.
+
 pub mod adapters;
 mod authorizer;
 mod bootstrap;

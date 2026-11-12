@@ -6,17 +6,18 @@ use crate::{
     services::compose::{
         aux::{comma, settings_block, slug, symbol_anchor},
         proto::Lowering,
-        validation::composition::is_entry,
+        validation::{aux::resolve_port, composition::is_entry},
     },
-    vgate::ComponentMap,
+    catalog::ComponentMap,
 };
 
 /// Turns a drawing into Valang.
 ///
-/// A link is what creates a blueprint: when A's `records` port feeds B, both
-/// sides name the same blueprint, derived from the *producer* so two symbols
-/// emitting "records" never collide. That rule is the whole translation —
-/// everything else is naming and configuration.
+/// Systems read and write the contracts their catalog ports declare, so the
+/// bindings Valled compiles authorize exactly what the release accepts and
+/// emits. A link is a declared `routes` entry from producer to consumer on the
+/// producer port's contract; Valled dispatches only along declared routes.
+/// Everything else is naming and lossless configuration.
 pub fn lower_with_components(
     composition: &Composition,
     components: &ComponentMap,
@@ -36,36 +37,35 @@ pub fn lower_with_components(
         names.insert(symbol.id.clone(), name);
     }
 
-    // Blueprints, keyed by the link that creates them.
-    let mut writes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut reads: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let release_of = |symbol_id: &str| {
+        composition
+            .symbols
+            .iter()
+            .find(|symbol| symbol.id == symbol_id)
+            .and_then(|symbol| catalog::find(&symbol.catalog_ref, components))
+    };
+
+    // Routes, keyed by (producer, consumer, contract): the runtime treats
+    // those three as one edge, so a second link with the same triple adds
+    // nothing.
+    let mut routes: BTreeSet<(String, String, String)> = BTreeSet::new();
+    let mut fed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for link in &composition.links {
-        let Some(producer) = names.get(&link.from_symbol_id) else {
+        let (Some(producer), Some(consumer)) =
+            (names.get(&link.from_symbol_id), names.get(&link.to_symbol_id))
+        else {
             continue;
         };
-        let port = if link.from_port.is_empty() {
-            composition
-                .symbols
-                .iter()
-                .find(|symbol| symbol.id == link.from_symbol_id)
-                .and_then(|symbol| catalog::find(&symbol.catalog_ref, components))
-                .and_then(|release| {
-                    let outputs = &release.descriptor.catalog.outputs;
-                    (outputs.len() == 1).then(|| outputs[0].name.as_str())
-                })
-                .unwrap_or("out")
-        } else {
-            &link.from_port
+        let Some(port) = release_of(&link.from_symbol_id).and_then(|release| {
+            resolve_port(&release.catalog().outputs, &link.from_port, "source").ok()
+        }) else {
+            continue;
         };
-        let blueprint = format!("{producer}-{}", slug(port, "port"));
-        writes
-            .entry(link.from_symbol_id.clone())
+        let contract = port.contract.as_str().to_owned();
+        fed.entry(link.to_symbol_id.clone())
             .or_default()
-            .insert(blueprint.clone());
-        reads
-            .entry(link.to_symbol_id.clone())
-            .or_default()
-            .insert(blueprint);
+            .insert(contract.clone());
+        routes.insert((producer.clone(), consumer.clone(), contract));
     }
 
     let mut source = String::new();
@@ -77,45 +77,48 @@ pub fn lower_with_components(
             anchor: Some(symbol_anchor(&symbol.id)),
             remedy: "Publish and activate this component in VGate before deploying it.".into(),
         })?;
-        let item = &release.descriptor.catalog;
+        let item = release.catalog();
         let component = catalog::component_reference(release);
         let name = &names[&symbol.id];
+        let resident = item.execution_mode == valle_core::components::ComponentExecutionMode::Resident;
 
         source.push_str(&format!("system {name} {{\n"));
         source.push_str("    version: 1.0.0\n");
         source.push_str(&format!("    uses: {component}\n"));
         source.push_str(&format!(
             "    lane: {}\n",
-            if item.execution_mode == valle_core::components::ComponentExecutionMode::Resident {
-                "service"
-            } else {
-                "system"
-            }
+            if resident { "service" } else { "system" }
         ));
         source.push_str(&format!("    role: {}\n", item.role));
 
-        let mut read_list = reads.get(&symbol.id).cloned().unwrap_or_default();
-        // A source is invoked explicitly; deployment itself does not enqueue
-        // work. Its request object gives the scheduler a real input contract.
+        let mut read_list: BTreeSet<String> = fed.get(&symbol.id).cloned().unwrap_or_default();
         if item.inputs.is_empty() {
+            // A source is invoked explicitly; deployment itself does not
+            // enqueue work. Its request object gives the scheduler a real
+            // input contract.
             read_list.insert(format!("{name}-request"));
-        } else if is_entry(composition, &symbol.id) {
-            // Nothing upstream: scheduled work carries the declared inputs.
+        } else if is_entry(composition, &symbol.id) || resident {
+            // Scheduled work carries the declared inputs. A resident service
+            // also accepts its whole declared contract, as its descriptor
+            // must be a subset of the binding.
             for port in &item.inputs {
                 read_list.insert(port.contract.as_str().to_owned());
             }
         }
-        let mut write_list = writes.get(&symbol.id).cloned().unwrap_or_default();
-        // Unconnected outputs remain part of the component's contract.
-        for port in &item.outputs {
-            write_list.insert(format!("{name}-{}", slug(&port.name, "port")));
-        }
+        // Every declared output stays part of the binding, connected or not.
+        let write_list: BTreeSet<String> = item
+            .outputs
+            .iter()
+            .map(|port| port.contract.as_str().to_owned())
+            .collect();
 
         if !read_list.is_empty() {
-            source.push_str(&format!(
-                "    match: {{\n        all: [{}]\n    }}\n",
-                comma(&read_list)
-            ));
+            if !resident {
+                source.push_str(&format!(
+                    "    match: {{\n        all: [{}]\n    }}\n",
+                    comma(&read_list)
+                ));
+            }
             source.push_str(&format!("    reads: [{}]\n", comma(&read_list)));
         }
         if !write_list.is_empty() {
@@ -123,7 +126,7 @@ pub fn lower_with_components(
         }
         source.push_str(&format!("    run-on: {}\n", item.default_pool));
 
-        let settings = settings_block(symbol);
+        let settings = settings_block(symbol)?;
         if !settings.is_empty() {
             source.push_str("    with: {\n");
             for line in settings {
@@ -152,9 +155,22 @@ pub fn lower_with_components(
         .map(|name| format!("{name}@1.0.0"))
         .collect::<Vec<_>>()
         .join(", ");
-    source.push_str(&format!(
-        "world {world_id} {{\n    version: 1.0.0\n    systems: [{bound}]\n}}\n"
-    ));
+    source.push_str(&format!("world {world_id} {{\n    version: 1.0.0\n"));
+    if let Some(scope) = world_scope(composition)? {
+        source.push_str(&format!("    scope: {scope}\n"));
+    }
+    source.push_str(&format!("    systems: [{bound}]\n"));
+    if !routes.is_empty() {
+        source.push_str("    routes: [\n");
+        for (index, (from, to, contract)) in routes.iter().enumerate() {
+            source.push_str(&format!(
+                "        {{id: route-{}, from: {from}, to: {to}, contract: {contract}, delivery: direct}}\n",
+                index + 1
+            ));
+        }
+        source.push_str("    ]\n");
+    }
+    source.push_str("}\n");
 
     let digest = blake3::hash(source.as_bytes()).to_hex().to_string();
     Ok(Lowering {
@@ -163,6 +179,31 @@ pub fn lower_with_components(
         digest,
         system_of: names,
     })
+}
+
+/// Composition-wide `scope` (`public` or `tenant`). Absent keeps Valang's
+/// tenant default and the exact source older compositions lowered to.
+pub fn world_scope(composition: &Composition) -> Result<Option<&'static str>, Diagnostic> {
+    use prost_types::value::Kind;
+
+    let Some(value) = composition
+        .settings
+        .as_ref()
+        .and_then(|settings| settings.fields.get("scope"))
+    else {
+        return Ok(None);
+    };
+    match &value.kind {
+        Some(Kind::StringValue(scope)) if scope == "public" => Ok(Some("public")),
+        Some(Kind::StringValue(scope)) if scope == "tenant" => Ok(Some("tenant")),
+        _ => Err(Diagnostic {
+            code: "invalid_world_scope".into(),
+            message: "The composition's data scope must be `public` or `tenant`.".into(),
+            severity: Severity::Error as i32,
+            anchor: None,
+            remedy: "Choose public or tenant visibility for this world.".into(),
+        }),
+    }
 }
 
 #[cfg(test)]

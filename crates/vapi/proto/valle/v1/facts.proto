@@ -1,0 +1,24 @@
+syntax = "proto3";
+package valle.v1;
+
+// Trusted-local read access to one operator-configured fact-service binding.
+// This is separate from QueryService's fixture-backed view execution.
+service FactService {
+  rpc QueryFacts(QueryFactsRequest) returns (QueryFactsResponse);
+}
+
+message QueryFactsRequest {
+  string space_id = 1;
+  optional string subject = 2;
+  optional string predicate = 3;
+  optional string after = 4;
+  uint32 limit = 5; // 1–50; an explicit bound is required.
+  optional string object = 6; // Exact stored object value.
+}
+
+message QueryFactsResponse {
+  // UTF-8 JSON of the resident service's FactPage: {facts: [...], next_after}.
+  // Preserve its assertions, definition pins, review status and evidence
+  // locators verbatim. At most 60 KiB; no inferred or fixture facts.
+  bytes page_json = 1;
+}

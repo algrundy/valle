@@ -6,16 +6,21 @@
 
 pub mod artifacts;
 pub mod audit;
+pub mod cancellation;
 pub mod components;
+pub mod config_schema;
 pub mod context;
 #[path = "ecs.rs"]
 pub mod world;
 // Source-compatible bridge for callers using the earlier implementation term.
 #[doc(hidden)]
 pub use world as ecs;
+pub mod fact_blueprints;
+pub mod label_mappings;
 pub mod facts;
 pub mod jobs;
 pub mod objects;
+pub mod packs;
 pub mod plans;
 pub mod policy;
 pub mod releases;

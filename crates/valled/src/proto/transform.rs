@@ -11,7 +11,7 @@ use serde::Deserialize;
 use valle_core::{
     components::ContractId,
     objects::ContentDigest,
-    services::{TransformNamespace, TransformRef, VerifiedTransformDefinition},
+    services::{FACT_PROVENANCE_CONTRACT, TransformNamespace, TransformRef, VerifiedTransformDefinition},
 };
 
 use crate::proto::{deploy::DeploymentPlan, security::NativeServiceRuntime};
@@ -28,6 +28,7 @@ pub struct TransformBindingAuthority {
     pub namespace: TransformNamespace,
     pub input_contract: ContractId,
     pub output_contract: ContractId,
+    pub requires_provenance: bool,
 }
 
 /// Only the fields Valled needs from one vtransform binding; the service
@@ -37,6 +38,12 @@ struct BindingWire {
     transform_namespace: TransformNamespace,
     input_contract: ContractId,
     output_contract: ContractId,
+    facts: Option<FactWire>,
+}
+
+#[derive(Deserialize)]
+struct FactWire {
+    provenance: Option<serde_json::Value>,
 }
 
 /// Every transform binding the deployment's resolved native services carry.
@@ -64,6 +71,7 @@ pub fn deployment_transform_bindings(
                 namespace: binding.0,
                 input_contract: binding.1,
                 output_contract: binding.2,
+                requires_provenance: binding.3,
             });
         }
     }
@@ -82,7 +90,7 @@ pub fn native_transform_binding(
         return Ok(None);
     }
     let mut bindings = native_transform_bindings(native)?;
-    let (namespace, input_contract, output_contract) =
+    let (namespace, input_contract, output_contract, requires_provenance) =
         bindings.remove(binding_id).ok_or_else(|| {
             anyhow::anyhow!("transform service configuration has no binding `{binding_id}`")
         })?;
@@ -93,10 +101,11 @@ pub fn native_transform_binding(
         namespace,
         input_contract,
         output_contract,
+        requires_provenance,
     }))
 }
 
-type BindingShape = (TransformNamespace, ContractId, ContractId);
+type BindingShape = (TransformNamespace, ContractId, ContractId, bool);
 
 fn native_transform_bindings(
     native: &NativeServiceRuntime,
@@ -117,6 +126,12 @@ fn native_transform_bindings(
             anyhow::anyhow!("transform binding `{binding_id}` is not authorizable: {error}")
         })?;
         wire.transform_namespace.validate()?;
+        let requires_provenance = wire.facts.is_some_and(|facts| facts.provenance.is_some());
+        anyhow::ensure!(
+            !requires_provenance || descriptor.accepts.iter()
+                .any(|contract| contract.as_str() == FACT_PROVENANCE_CONTRACT),
+            "transform binding `{binding_id}` uses capture provenance its service does not declare"
+        );
         anyhow::ensure!(
             descriptor.accepts.contains(&wire.input_contract)
                 && descriptor.emits.contains(&wire.output_contract),
@@ -128,6 +143,7 @@ fn native_transform_bindings(
                 wire.transform_namespace,
                 wire.input_contract,
                 wire.output_contract,
+                requires_provenance,
             ),
         );
     }
@@ -170,6 +186,9 @@ impl TransformRevisionRecord {
         self.namespace == binding.namespace
             && self.input_contract == binding.input_contract
             && self.output_contract == binding.output_contract
+            && self.verify().is_ok_and(|verified| {
+                verified.definition.uses_fact_provenance() == binding.requires_provenance
+            })
     }
 }
 

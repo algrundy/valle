@@ -9,12 +9,15 @@ description = "Policy-bound Pingora egress that executes admitted page fetches a
 anyhow = "1"
 async-nats = "0.50"
 async-trait = "0.1"
+base64 = "0.22"
+blake3 = "1"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 hex = "0.4"
 http = "1"
+httparse = "1"
 http-body-util = "0.1"
 httpdate = "1"
 hyper = { version = "1", features = ["client", "http1"] }
@@ -37,7 +40,6 @@ vcapture = { path = "../vcapture" }
 
 [dev-dependencies]
 arrow-array = "58"
-blake3 = "1"
 parquet = { version = "58", features = ["arrow"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres"] }
 valle_core = { package = "core", path = "../core" }

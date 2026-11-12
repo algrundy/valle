@@ -1,0 +1,168 @@
+{
+  "schema_version": 1,
+  "pack_id": "investigation",
+  "version": "0.1.0",
+  "display_name": "Investigation",
+  "description": "Document processing for investigations.",
+  "native_services": [
+    {
+      "service_id": "sact.vextract",
+      "version": "0.2.0"
+    },
+    {
+      "service_id": "sact.vhttp",
+      "version": "0.1.0"
+    }
+  ],
+  "templates": [
+    {
+      "template_id": "pdf-text",
+      "mode": "intelligence",
+      "display_name": "PDF text extraction",
+      "description": "Extract page-addressed text from an imported PDF.",
+      "scope": "public",
+      "parameters_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false
+      },
+      "symbols": [
+        {
+          "id": "vextract",
+          "label": "vextract",
+          "catalog_ref": "catalog/vextract",
+          "settings": {
+            "document_text": {
+              "vextract": {
+                "space_id": "valle:public",
+                "execution_scope": {
+                  "visibility": "public"
+                },
+                "input_contract": "document.pdf",
+                "output_contract": "document-text-v1",
+                "reader": "poppler-pdftotext-layout-v1",
+                "input": {
+                  "connection_id": "minio-primary",
+                  "store_id": "primary",
+                  "bucket": "valle-evidence",
+                  "prefix": "sources"
+                },
+                "output": {
+                  "connection_id": "minio-primary",
+                  "store_id": "primary",
+                  "bucket": "valle-evidence",
+                  "prefix": "document-text"
+                },
+                "limits": {
+                  "maximum_input_bytes": 3145728,
+                  "maximum_pages": 100,
+                  "maximum_text_chars": 1000000,
+                  "maximum_output_bytes": 8388608,
+                  "timeout_seconds": 25
+                }
+              }
+            }
+          }
+        }
+      ],
+      "parameters": []
+    },
+    {
+      "template_id": "texas-filing-pdf",
+      "mode": "intelligence",
+      "display_name": "Texas campaign-finance filing",
+      "description": "Fetch Texas Ethics Commission filings 101040189 and 101035303 (filer 00019652) from their sealed origin, keep the verified PDF, and extract page-addressed text.",
+      "scope": "public",
+      "parameters_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false
+      },
+      "symbols": [
+        {
+          "id": "vhttp",
+          "label": "vhttp",
+          "catalog_ref": "catalog/vhttp",
+          "settings": {
+            "bindings": {
+              "vhttp": {
+                "input_contract": "target-job-v1",
+                "output_contract": "target-capture-v1",
+                "target_connection_id": "tec-efile-archive",
+                "require_archive": true,
+                "store_connection_id": "minio-primary",
+                "store_id": "primary",
+                "bucket": "valle-evidence",
+                "input_prefix": "targets/jobs",
+                "output_prefix": "targets/captures",
+                "allowed_paths": [
+                  "/public/cf/2026/pdfs/ScrubbedReport_101040189.PDF",
+                  "/public/cf/2026/pdfs/ScrubbedReport_101035303.PDF"
+                ],
+                "methods": [
+                  "GET"
+                ],
+                "user_agent": "ValleTarget/0.1",
+                "maximum_input_bytes": 4096,
+                "maximum_output_bytes": 8388608,
+                "timeout_ms": 20000,
+                "document_pdf": {
+                  "output_contract": "document.pdf",
+                  "output_prefix": "sources",
+                  "maximum_document_bytes": 3145728
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "vextract",
+          "label": "vextract",
+          "catalog_ref": "catalog/vextract",
+          "settings": {
+            "document_text": {
+              "vextract": {
+                "space_id": "valle:public",
+                "execution_scope": {
+                  "visibility": "public"
+                },
+                "input_contract": "document.pdf",
+                "output_contract": "document-text-v1",
+                "reader": "poppler-pdftotext-layout-v1",
+                "input": {
+                  "connection_id": "minio-primary",
+                  "store_id": "primary",
+                  "bucket": "valle-evidence",
+                  "prefix": "sources"
+                },
+                "output": {
+                  "connection_id": "minio-primary",
+                  "store_id": "primary",
+                  "bucket": "valle-evidence",
+                  "prefix": "document-text"
+                },
+                "limits": {
+                  "maximum_input_bytes": 3145728,
+                  "maximum_pages": 100,
+                  "maximum_text_chars": 1000000,
+                  "maximum_output_bytes": 8388608,
+                  "timeout_seconds": 25
+                }
+              }
+            }
+          }
+        }
+      ],
+      "links": [
+        {
+          "id": "filing-pdf-to-text",
+          "from_symbol_id": "vhttp",
+          "from_port": "document.pdf",
+          "to_symbol_id": "vextract",
+          "to_port": "document.pdf"
+        }
+      ],
+      "parameters": []
+    }
+  ]
+}

@@ -163,6 +163,7 @@ pub fn attach(
                 target_subject: runner_input_subject(deployment_id, &target_runner),
                 target_tram_id: target_runner,
                 delivery,
+                transform_id: route.transform.clone(),
             },
         ));
     }

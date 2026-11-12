@@ -1,0 +1,60 @@
+# Proxy-only internet egress for the Sact acquisition runners (Vhttp, Vbrowser).
+#
+# Runner pods (Valled labels them `valle.dev/runner-id`) may open connections
+# only to: cluster DNS, the Vworker sidecar's NATS and MinIO, and Vproxy's
+# runner-egress listener. Every other destination, including the internet, is
+# dropped, so the only route out is Vproxy's authenticated CONNECT tunnel to
+# its one configured target. Ingress is unchanged. The Vworker sidecar reaches
+# the native service over localhost, which NetworkPolicy does not filter.
+#
+# k3s enforces NetworkPolicy with its embedded kube-router controller (on
+# unless the server runs with --disable-network-policy).
+#
+#   kubectl apply -f scripts/k3s-runner-egress-policy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: acquisition-runners-proxy-only-egress
+  namespace: valle-dev
+  labels:
+    app.kubernetes.io/part-of: valle
+spec:
+  podSelector:
+    matchExpressions:
+      - key: valle.dev/runner-id
+        operator: In
+        values: ["vhttp", "vbrowser"]
+  policyTypes: ["Egress"]
+  egress:
+    # Cluster DNS (the runners resolve only in-cluster names; Vproxy resolves
+    # the target itself).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    # Vworker sidecar: JetStream and the object store.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: valle-dev-nats
+      ports:
+        - { protocol: TCP, port: 4222 }
+    - to:
+        - podSelector:
+            matchLabels:
+              app: valle-dev-minio
+      ports:
+        - { protocol: TCP, port: 9000 }
+    # Vproxy runner-egress listener (TLS CONNECT + POST /v1/captures).
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vproxy
+      ports:
+        - { protocol: TCP, port: 3129 }

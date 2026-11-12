@@ -24,6 +24,7 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["serde", "v7"] }
+url = "2"
 zeroize = "1"
 valle_core = { package = "core", path = "../core" }
 valang = { path = "../valang" }
@@ -31,3 +32,4 @@ async-trait = "0.1.92"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["sync", "test-util"] }
+vroster = { path = "../vroster" }

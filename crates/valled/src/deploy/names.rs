@@ -66,32 +66,7 @@ fn revision_scoped_name(deployment_id: Uuid, runner_id: &str, suffix: &str) -> S
     format!("{prefix}-{fragment}{suffix}")
 }
 
-/// Produces a readable but identity-preserving token for a runner.
-///
-/// Plain lowercase DNS labels stay unchanged. Any normalization or
-/// truncation appends a digest of the original bytes, so distinct legal
-/// Valle identifiers such as `foo.bar`, `foo_bar`, and `foo-bar` cannot
-/// collapse onto one Kubernetes object or JetStream consumer.
-fn runner_token(value: &str, maximum: usize) -> String {
-    let normalized = normalize(value);
-    if normalized == value && normalized.len() <= maximum {
-        return normalized;
-    }
-
-    let hash = blake3::hash(value.as_bytes()).to_hex()[..8].to_owned();
-    let head_capacity = maximum.saturating_sub(hash.len() + 1);
-    let head = normalized
-        .chars()
-        .take(head_capacity)
-        .collect::<String>()
-        .trim_end_matches('-')
-        .to_owned();
-    if head.is_empty() {
-        hash
-    } else {
-        format!("{head}-{hash}")
-    }
-}
+pub use valle_core::workflow::runner_token;
 
 /// Produces a DNS-label-safe Kubernetes resource name.
 
@@ -130,6 +105,21 @@ mod tests {
 
     fn deployment_id() -> Uuid {
         Uuid::parse_str("01a0899b-a20a-7300-ae40-730ee4e6704b").unwrap()
+    }
+
+    #[test]
+    fn routers_name_the_same_subjects_valled_publishes() {
+        let id = deployment_id();
+        for runner in ["documents", "document_facts", "Foo.Bar", &"x".repeat(80)] {
+            assert_eq!(
+                valle_core::workflow::source_commands_subject(&id.to_string(), runner),
+                runner_output_subject(id, runner)
+            );
+            assert_eq!(
+                valle_core::workflow::dead_letter_subject(&id.to_string(), runner),
+                format!("{}.dead", runner_output_subject(id, runner))
+            );
+        }
     }
 
     #[test]

@@ -100,7 +100,7 @@ impl RosterStore {
         .await?;
         ensure!(stored == digest, "conflicting replay for workflow result");
         for dispatch in &dispatches {
-            let envelope = serde_json::to_value(&dispatch.envelope)?;
+            let envelope = serde_json::to_value(&dispatch.payload)?;
             sqlx::query(
                 "INSERT INTO vroster_workflow_outbox \
                  (dispatch_id, deployment_id, source_job_id, route_id, output_index, subject, envelope) \
@@ -210,10 +210,13 @@ impl RosterStore {
             let subject: String = row.try_get("subject")?;
             let envelope: serde_json::Value = row.try_get("envelope")?;
             ensure!(
-                pinned
-                    .routes
-                    .iter()
-                    .any(|route| route.to_subject == subject),
+                pinned.routes.iter().any(|route| {
+                    if route.transform_id.is_some() {
+                        subject == valle_core::workflow::admission_subject(&pinned.deployment_id)
+                    } else {
+                        route.to_subject == subject
+                    }
+                }),
                 "pending workflow dispatch has an unpinned destination"
             );
             let payload = serde_json::to_vec(&envelope)?;

@@ -25,7 +25,8 @@ commit: [`crates/vnet/README.md`](../vnet/README.md).
 
 ## Inside the process
 
-One Pingora `Server` runs three services:
+One Pingora `Server` runs three services, plus the optional runner listener
+([below](#https-boundary-and-the-runner-listener)):
 
 1. **Egress proxy** (`src/egress.rs`, a `ProxyHttp` implementation). It
    listens **only** on a Unix socket created with mode 0600. The phases
@@ -116,12 +117,60 @@ attempt's body is deleted. vnet independently verifies the staged bytes
 against the reference. MinIO/S3 needs conditional-put support, which
 `object_store`'s default `ETagMatch` provides.
 
-## HTTPS boundary (v1)
+## HTTPS boundary and the runner listener
 
-vproxy makes the HTTPS request itself and captures the decrypted response.
-It doesn't tunnel browser `CONNECT` traffic: a tunnel carries encrypted bytes
-it can't record. Capturing browser traffic (browser-side response capture,
-or a locally trusted interception CA) is separate work.
+There are two acquisition paths with one archive contract.
+
+- **Worker fetches** (above): vproxy makes the HTTPS request itself through
+  the private socket and captures the decrypted response.
+- **Runner acquisitions** (`listen.runner_egress`, `src/runner_egress.rs`):
+  Sact's Vhttp and Vbrowser runners use an authenticated listener as their
+  only internet egress, and hand back the response they selected.
+
+```text
+runner ──TLS──▶ vproxy runner listener (Pingora ServerApp)
+   │  CONNECT host:port + Proxy-Authorization ──▶ policy ──▶ pinned IP ──▶ origin
+   │     (TLS runs end to end inside the tunnel; vproxy sees only bytes)
+   │  POST /v1/captures (bytes + provenance) ──▶ staged body + manifest
+   │                                            ──▶ CaptureRef ──▶ vnet ──▶ WARC + CaptureReceipt
+```
+
+A tunnel carries encrypted bytes vproxy can't record, so the runner captures
+the response. Responsibilities split as follows:
+
+| vproxy | runner |
+| --- | --- |
+| Authenticates the runner token (`Bearer`, or Basic `runner:<token>` after a 407 challenge, which is what Chromium sends) | Holds the token in its `http_target` resource (`proxy_token`, `proxy_ca_pem`) |
+| Allows `CONNECT` only to the one configured target's host and `redirect_hosts`, on its port; refuses IP literals and other methods (405) | Enforces HTTP path policy and redirects |
+| Resolves the name itself, applies the forbidden-range check to every answer, connects to the checked IP | Verifies the origin certificate (TLS end to end) |
+| On submission: re-checks URLs, status and content type against the target and `capture_policy`; stages the bytes; verifies the runner's SHA-256; commits the create-only manifest; publishes the `CaptureRef` | Selects the response (a page or a download) and submits its exact bytes and provenance |
+
+The acquisition identity is `fetch_key = blake3(["vproxy.runner.v1",
+namespace, target, GET, job_path, user_agent_profile, capture_policy,
+template, observation_key])`, so the capture ID follows the usual
+`vcapture` derivation. A repeated submission of the same acquisition returns
+the committed capture (200) without restaging. Different bytes for the same
+acquisition get 409. Vdupe is not involved; its role in this path is a
+separate decision.
+
+```json
+"listen": {
+  "uds_path": "/run/vproxy/egress.sock",
+  "runner_egress": {
+    "listen_addr": "0.0.0.0:3129",
+    "token_file": "/run/secrets/vproxy/runner.token",
+    "target": "texas-ethics",
+    "tls": { "cert_file": "/run/secrets/vproxy/runner.crt", "key_file": "/run/secrets/vproxy/runner.key" },
+    "capture_policy": "pdf",
+    "user_agent_profile": "research",
+    "template": { "id": "fetch-page", "revision": 1 }
+  }
+}
+```
+
+`tls` is required unless `dangerous_local_test_mode` is set. Runner pods must
+have no other internet route; see `scripts/k3s-runner-egress-policy.yaml`.
+Not yet done: per-target concurrency and rate limits on tunnels.
 
 ## Run it locally
 

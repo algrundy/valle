@@ -43,6 +43,7 @@ use crate::{
         MinioArtifactStore, MinioConnection, MinioObjectStores, NativeServiceClient,
         NatsResultPublisher, NatsWorkSource, RuntimeStatusIdentity, RuntimeStatusPublisher,
         SnoopAuditAdapter, WasmtimeVactEngine,
+        nats::cancellations::{JobCancellations, NatsJobCancellations},
     },
     executor::ComponentExecutor,
 };
@@ -67,6 +68,7 @@ struct CommonTransport {
     /// Retained so the system lane can build its object-store clients from the
     /// same connection the plan publisher uses.
     minio: MinioConnection,
+    cancellations: Arc<dyn JobCancellations>,
 }
 
 /// Assembles pooled ECS system bindings after checking that the pinned plan
@@ -165,7 +167,8 @@ pub async fn assemble_service(
     let publisher: Arc<dyn PublishedResultPublisher> = Arc::clone(&common.publisher) as _;
     let runner = ServiceRunner::new(common.config, common.source, publisher, executor)?
         .with_health(common.health)
-        .with_runtime_status(common.runtime_status);
+        .with_runtime_status(common.runtime_status)
+        .with_cancellations(common.cancellations);
     Ok(Runner::Service(Arc::new(runner)))
 }
 
@@ -282,7 +285,11 @@ async fn assemble_common_transport(
         },
     ));
 
+    let cancellations: Arc<dyn JobCancellations> =
+        Arc::new(NatsJobCancellations::new(jetstream.clone()));
+
     Ok(CommonTransport {
+        cancellations,
         plan,
         source: work_source,
         publisher,

@@ -68,6 +68,8 @@ def render(state_root, namespace, world, phase):
                   "VWORKER_OUTPUT_BUCKET": "valle-results", "VALLED_INGRESS_MODE": "insecure-development-open-tcp",
                   "VALLED_ACTIVATION_TIMEOUT_SECONDS": "240", "VALLE_K3S_ROLLOUT_TIMEOUT_SECONDS": "210",
                   "VALLED_READY_FILE": "/tmp/valled-ready",
+                  # Valled starts one Vroster per routed deployment from this image.
+                  "VALLE_ROUTER_IMAGE": image, "VALLE_ROUTER_ALLOW_INSECURE_DEVELOPMENT": "true",
                   "VALLED_NATIVE_SERVICE_DESCRIPTORS_JSON": json.dumps(json.loads((example / "native-services.json").read_text())),
                   "VALLED_SERVICE_RESOURCES_FILE": "/etc/valle-resources/service-resources.json",
                   "VALLED_SERVICE_RECIPIENT_KEY_ID": "development",
@@ -82,6 +84,7 @@ def render(state_root, namespace, world, phase):
                     subjects=[{"kind": "ServiceAccount", "name": "valle-valled", "namespace": namespace}]),
                 obj("ConfigMap", "valle-valled-env", namespace, data=config),
                 obj("Secret", "valle-valled-env", namespace, type="Opaque", stringData={**secret, "DATABASE_URL": pg + "/valle"}),
+                obj("Secret", "valle-vroster-db", namespace, type="Opaque", stringData={"DATABASE_URL": pg + "/vroster"}),
                 obj("Secret", "valle-valled-resources", namespace, type="Opaque",
                     stringData={"service-resources.json": (example / "service-resources.json").read_text()}),
                 deployment("valle-valled", ["valled", "run"], "valle-valled-env", "valle-valled-env",

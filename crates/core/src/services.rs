@@ -156,6 +156,10 @@ pub enum ServiceResourceKind {
     Minio,
     Postgres,
     Clickhouse,
+    /// One pinned HTTP origin, its request headers and optional proxy. The
+    /// origin is deployment configuration: jobs name a path under it, never a
+    /// host or a credential.
+    HttpTarget,
 }
 
 impl std::fmt::Display for ServiceResourceKind {
@@ -164,6 +168,7 @@ impl std::fmt::Display for ServiceResourceKind {
             Self::Minio => "minio",
             Self::Postgres => "postgres",
             Self::Clickhouse => "clickhouse",
+            Self::HttpTarget => "http_target",
         };
         formatter.write_str(name)
     }
@@ -286,9 +291,9 @@ impl TransformNamespace {
     }
 }
 
-/// Trusted, versioned transform owned by an operator, never by a work
-/// envelope. Its SQL is executable code: parsing and digesting it does not make
-/// it safe to run, and nothing here does run it.
+/// Operator-owned immutable definition, never supplied by a work envelope.
+/// Schema 1 carries SQL (execution is adapter-owned); schema 2 carries a
+/// declarative fact blueprint and cannot carry SQL.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransformDefinition {
@@ -297,14 +302,42 @@ pub struct TransformDefinition {
     pub revision: u32,
     pub input_contract: ContractId,
     pub output_contract: ContractId,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sql: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fact_blueprint: Option<crate::fact_blueprints::FactBlueprint>,
+    /// The label-based alternative to `fact_blueprint` for page-addressed
+    /// document text. A schema 2 definition carries exactly one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_mapping: Option<crate::label_mappings::LabelMapping>,
 }
 
+/// The typed capture input for document mappings that read acquisition fields.
+pub const FACT_PROVENANCE_CONTRACT: &str = "target-capture-v1";
+
 impl TransformDefinition {
+    pub fn uses_fact_provenance(&self) -> bool {
+        self.label_mapping
+            .as_ref()
+            .is_some_and(crate::label_mappings::LabelMapping::uses_provenance)
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
+        if self.schema_version == 2 {
+            anyhow::ensure!(self.sql.is_empty(), "fact definitions cannot carry SQL");
+            validate_transform_identifier("transform id", &self.id)?;
+            anyhow::ensure!(self.revision > 0, "transform revision must be positive");
+            return match (&self.fact_blueprint, &self.label_mapping) {
+                (Some(blueprint), None) => blueprint.validate(),
+                (None, Some(mapping)) => mapping.validate(),
+                _ => anyhow::bail!("fact definition requires exactly one of fact_blueprint or label_mapping"),
+            };
+        }
         anyhow::ensure!(
-            self.schema_version == TRANSFORM_DEFINITION_SCHEMA_VERSION,
-            "unsupported transform schema version"
+            self.schema_version == TRANSFORM_DEFINITION_SCHEMA_VERSION
+                && self.fact_blueprint.is_none()
+                && self.label_mapping.is_none(),
+            "unsupported transform schema version or mixed definition modes"
         );
         validate_transform_identifier("transform id", &self.id)?;
         anyhow::ensure!(self.revision > 0, "transform revision must be positive");
@@ -702,6 +735,31 @@ mod tests {
 
         descriptor.http.readiness_path = "/health/ready?token=x".into();
         assert!(descriptor.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn resource_kinds_keep_their_wire_names() -> anyhow::Result<()> {
+        for (kind, name) in [
+            (ServiceResourceKind::Minio, "minio"),
+            (ServiceResourceKind::Postgres, "postgres"),
+            (ServiceResourceKind::Clickhouse, "clickhouse"),
+            (ServiceResourceKind::HttpTarget, "http_target"),
+        ] {
+            assert_eq!(serde_json::to_value(kind)?, name);
+            assert_eq!(kind.to_string(), name);
+            assert_eq!(
+                serde_json::from_value::<ServiceResourceKind>(name.into())?,
+                kind
+            );
+        }
+        assert!(serde_json::from_value::<ServiceResourceKind>("http-target".into()).is_err());
+        let kinds: BTreeSet<ServiceResourceKind> =
+            serde_json::from_str(r#"["http_target","minio"]"#)?;
+        assert_eq!(
+            kinds,
+            BTreeSet::from([ServiceResourceKind::Minio, ServiceResourceKind::HttpTarget])
+        );
         Ok(())
     }
 }

@@ -1,26 +1,80 @@
-//! Projection of VGate's signed component releases into the builder catalog.
+//! Projection of released capabilities into the builder catalog.
 //!
-//! VAPI owns no component inventory. VGate returns current, active releases;
-//! the immutable catalog metadata inside each signed descriptor is enough to
-//! draw, validate, and lower a composition.
+//! VAPI owns no component inventory. Two existing registries feed it:
+//! VGate's current signed Wasm releases, and the native-service descriptors
+//! Valled is configured to deploy, selected by the packs this process
+//! assembles (`crate::packs`). Both carry the same `ComponentCatalog`
+//! metadata, which is enough to draw, validate, and lower a composition.
+
+use std::collections::BTreeMap;
 
 use valang::{CompileOptions, LanguageProfile};
 use valle_core::components::{
-    ComponentCatalogKind, ComponentPort, ConfigurationApplyMode, ConfigurationField,
-    ConfigurationKind,
+    ComponentCatalog, ComponentCatalogKind, ComponentPort, ConfigurationApplyMode,
+    ConfigurationField, ConfigurationKind,
 };
 use valle_core::releases::ComponentRelease;
+use valle_core::services::NativeServiceDescriptor;
 
-use crate::{
-    proto::{
-        CatalogEntry, Port as ProtoPort, SettingApplyMode, SettingField as ProtoSettingField,
-        SettingKind, SymbolKind,
-    },
-    vgate::ComponentMap,
+use crate::proto::{
+    CatalogEntry, Port as ProtoPort, SettingApplyMode, SettingField as ProtoSettingField,
+    SettingKind, SymbolKind,
 };
 
 pub type Port = ComponentPort;
 pub type SettingField = ConfigurationField;
+
+/// Everything a composition may install, keyed by component or service id.
+pub type ComponentMap = BTreeMap<String, CatalogRelease>;
+
+/// One installable capability: a signed Wasm release from VGate, or a
+/// resident native service from the configured descriptor set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogRelease {
+    Component(ComponentRelease),
+    NativeService {
+        descriptor: NativeServiceDescriptor,
+        /// Packs that registered this service, as `pack:<id>` tags.
+        packs: Vec<String>,
+    },
+}
+
+impl CatalogRelease {
+    pub fn catalog(&self) -> &ComponentCatalog {
+        match self {
+            Self::Component(release) => &release.descriptor.catalog,
+            Self::NativeService { descriptor, .. } => &descriptor.catalog,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Component(release) => &release.component_id,
+            Self::NativeService { descriptor, .. } => descriptor.service_id.as_str(),
+        }
+    }
+
+    pub fn version(&self) -> &str {
+        match self {
+            Self::Component(release) => &release.version,
+            Self::NativeService { descriptor, .. } => descriptor.version.as_str(),
+        }
+    }
+
+    pub fn native(&self) -> Option<&NativeServiceDescriptor> {
+        match self {
+            Self::Component(_) => None,
+            Self::NativeService { descriptor, .. } => Some(descriptor),
+        }
+    }
+}
+
+pub fn components(releases: BTreeMap<String, ComponentRelease>) -> ComponentMap {
+    releases
+        .into_iter()
+        .map(|(id, release)| (id, CatalogRelease::Component(release)))
+        .collect()
+}
 
 pub fn entries(components: &ComponentMap) -> Vec<CatalogEntry> {
     let mut entries: Vec<_> = components.values().map(to_proto).collect();
@@ -32,14 +86,14 @@ pub fn entries(components: &ComponentMap) -> Vec<CatalogEntry> {
     entries
 }
 
-pub fn find<'a>(reference: &str, components: &'a ComponentMap) -> Option<&'a ComponentRelease> {
+pub fn find<'a>(reference: &str, components: &'a ComponentMap) -> Option<&'a CatalogRelease> {
     components
         .values()
-        .find(|release| release.descriptor.catalog.reference == reference)
+        .find(|release| release.catalog().reference == reference)
 }
 
-pub fn component_reference(release: &ComponentRelease) -> String {
-    format!("{}@{}", release.component_id, release.version)
+pub fn component_reference(release: &CatalogRelease) -> String {
+    format!("{}@{}", release.id(), release.version())
 }
 
 pub fn digest_with_components(components: &ComponentMap) -> String {
@@ -47,8 +101,15 @@ pub fn digest_with_components(components: &ComponentMap) -> String {
     for release in components.values() {
         // BTreeMap/BTreeSet fields make this deterministic. Hash the complete
         // release so presentation, ports, configuration, version, and object
-        // identity all invalidate a stale palette.
-        let bytes = serde_json::to_vec(release).expect("ComponentRelease always serializes");
+        // identity all invalidate a stale palette. A Wasm release hashes
+        // exactly as it did before native services joined the catalog.
+        let bytes = match release {
+            CatalogRelease::Component(release) => serde_json::to_vec(release),
+            CatalogRelease::NativeService { descriptor, packs } => {
+                serde_json::to_vec(&(descriptor, packs))
+            }
+        }
+        .expect("catalog releases always serialize");
         hasher.update(&bytes);
     }
     hasher.finalize().to_hex().to_string()
@@ -58,8 +119,12 @@ pub fn compile_options() -> CompileOptions {
     CompileOptions::system(LanguageProfile::Valle)
 }
 
-fn to_proto(release: &ComponentRelease) -> CatalogEntry {
-    let metadata = &release.descriptor.catalog;
+fn to_proto(release: &CatalogRelease) -> CatalogEntry {
+    let metadata = release.catalog();
+    let mut tags: Vec<String> = metadata.tags.iter().cloned().collect();
+    if let CatalogRelease::NativeService { packs, .. } = release {
+        tags.extend(packs.iter().cloned());
+    }
     CatalogEntry {
         r#ref: metadata.reference.clone(),
         label: metadata.display_name.clone(),
@@ -70,8 +135,8 @@ fn to_proto(release: &ComponentRelease) -> CatalogEntry {
         settings: metadata.configuration.iter().map(setting).collect(),
         available: true,
         unavailable_reason: String::new(),
-        version: release.version.clone(),
-        tags: metadata.tags.iter().cloned().collect(),
+        version: release.version().to_owned(),
+        tags,
     }
 }
 
@@ -85,8 +150,8 @@ fn symbol_kind(kind: ComponentCatalogKind) -> SymbolKind {
     }
 }
 
-pub fn declared_symbol_kind(release: &ComponentRelease) -> SymbolKind {
-    symbol_kind(release.descriptor.catalog.kind)
+pub fn declared_symbol_kind(release: &CatalogRelease) -> SymbolKind {
+    symbol_kind(release.catalog().kind)
 }
 
 fn port(port: &ComponentPort) -> ProtoPort {
@@ -123,12 +188,11 @@ fn apply_mode(mode: ConfigurationApplyMode) -> SettingApplyMode {
     }
 }
 
-/// Configuration defaults are declared as plain JSON on the signed release
-/// (text, number, bool, or a list of strings — see
-/// `valle_core::components::validate_configuration_value`), so this only
-/// needs to cover those shapes; anything else becomes protobuf null rather
-/// than panicking on a signed value this crate does not control.
-fn json_to_prost_value(value: &serde_json::Value) -> prost_types::Value {
+/// Converts a signed JSON default into its protobuf form without dropping
+/// structure: objects become `Struct`s and arrays keep every item type.
+/// `ComponentCatalog::validate` has already rejected defaults whose shape
+/// does not match their field kind.
+pub fn json_to_prost_value(value: &serde_json::Value) -> prost_types::Value {
     use prost_types::value::Kind;
 
     let kind = match value {
@@ -139,9 +203,51 @@ fn json_to_prost_value(value: &serde_json::Value) -> prost_types::Value {
         serde_json::Value::Array(items) => Kind::ListValue(prost_types::ListValue {
             values: items.iter().map(json_to_prost_value).collect(),
         }),
-        serde_json::Value::Object(_) => Kind::NullValue(0),
+        serde_json::Value::Object(fields) => Kind::StructValue(prost_types::Struct {
+            fields: fields
+                .iter()
+                .map(|(key, value)| (key.clone(), json_to_prost_value(value)))
+                .collect(),
+        }),
     };
     prost_types::Value { kind: Some(kind) }
+}
+
+/// The inverse of [`json_to_prost_value`]. Integral numbers within the exact
+/// `f64` range come back as JSON integers, so an integer setting stays one.
+pub fn prost_to_json(value: &prost_types::Value) -> serde_json::Value {
+    use prost_types::value::Kind;
+
+    match &value.kind {
+        None | Some(Kind::NullValue(_)) => serde_json::Value::Null,
+        Some(Kind::BoolValue(flag)) => serde_json::Value::Bool(*flag),
+        Some(Kind::StringValue(text)) => serde_json::Value::String(text.clone()),
+        Some(Kind::NumberValue(number))
+            if number.fract() == 0.0 && number.abs() <= 9_007_199_254_740_991.0 =>
+        {
+            serde_json::json!(*number as i64)
+        }
+        Some(Kind::NumberValue(number)) => serde_json::json!(number),
+        Some(Kind::ListValue(list)) => list.values.iter().map(prost_to_json).collect(),
+        Some(Kind::StructValue(object)) => serde_json::Value::Object(struct_to_json(object)),
+    }
+}
+
+pub fn struct_to_json(object: &prost_types::Struct) -> serde_json::Map<String, serde_json::Value> {
+    object
+        .fields
+        .iter()
+        .map(|(key, value)| (key.clone(), prost_to_json(value)))
+        .collect()
+}
+
+pub fn json_to_struct(object: &serde_json::Map<String, serde_json::Value>) -> prost_types::Struct {
+    prost_types::Struct {
+        fields: object
+            .iter()
+            .map(|(key, value)| (key.clone(), json_to_prost_value(value)))
+            .collect(),
+    }
 }
 
 fn setting_kind(kind: ConfigurationKind) -> SettingKind {
@@ -151,6 +257,8 @@ fn setting_kind(kind: ConfigurationKind) -> SettingKind {
         ConfigurationKind::Toggle => SettingKind::Toggle,
         ConfigurationKind::Choice => SettingKind::Choice,
         ConfigurationKind::TextList => SettingKind::TextList,
+        ConfigurationKind::Object => SettingKind::Object,
+        ConfigurationKind::List => SettingKind::List,
     }
 }
 
@@ -426,6 +534,37 @@ pub fn test_component_map() -> ComponentMap {
             configuration: vec![],
         },
         TestSpec {
+            id: "vact.rf-analyze",
+            reference: "catalog/rf-analyze",
+            label: "Rf Analyze",
+            description: "Analyzes bounded IQ evidence with verified capture provenance.",
+            kind: ComponentCatalogKind::Extractor,
+            mode: ComponentExecutionMode::Job,
+            role: "transform",
+            pool: "rf",
+            inputs: vec![
+                port("capture", "Capture", "rf.capture.v1", true),
+                port("iq", "Iq", "rf.iq.v1", true),
+            ],
+            outputs: vec![port("result", "Result", "rf.analysis.v1", true)],
+            configuration: vec![
+                setting_with_default(
+                    "fft_size",
+                    "Fft Size",
+                    ConfigurationKind::Number,
+                    "Power of two from 16 through 65536.",
+                    serde_json::json!(2048),
+                ),
+                setting_with_default(
+                    "minimum_snr_db",
+                    "Minimum Snr Db",
+                    ConfigurationKind::Number,
+                    "Threshold relative to median bin power.",
+                    serde_json::json!(12),
+                ),
+            ],
+        },
+        TestSpec {
             id: "virgil:tantivy-service",
             reference: "catalog/tantivy",
             label: "Tantivy",
@@ -502,9 +641,122 @@ pub fn test_component_map() -> ComponentMap {
                     },
                 },
             };
-            (spec.id.into(), release)
+            (spec.id.into(), CatalogRelease::Component(release))
         })
+        .chain(std::iter::once((
+            "sact.receiver".to_owned(),
+            CatalogRelease::NativeService {
+                descriptor: test_native_receiver(),
+                packs: vec!["pack:sensing-array".into()],
+            },
+        )))
         .collect()
+}
+
+/// A resident RF-shaped service registered by a pack: one object setting
+/// whose shape only the pinned schema describes.
+#[cfg(test)]
+pub fn test_native_receiver() -> NativeServiceDescriptor {
+    use std::collections::BTreeSet;
+
+    use valle_core::{
+        components::{ComponentCatalog, ComponentExecutionMode, ContractId},
+        objects::{ContentDigest, ObjectRef},
+        services::{
+            OciImageReference, SERVICE_CONFIGURATION_SCHEMA_MEDIA_TYPE, ServiceHttpEndpoint,
+            ServiceStartup,
+        },
+    };
+
+    let schema = test_receiver_schema();
+    let contract = |value: &str| ContractId::declared(value).unwrap();
+    let accepts = BTreeSet::from([contract("rf.capture-request.v1")]);
+    let emits = BTreeSet::from([contract("rf.capture.v1"), contract("rf.iq.v1")]);
+    let mut catalog = ComponentCatalog::minimal(
+        "catalog/receiver",
+        "Receiver",
+        "Bounded receive-only acquisition.",
+        ComponentCatalogKind::Service,
+        ComponentExecutionMode::Resident,
+        "acquisition",
+        "sact",
+        &accepts,
+        &emits,
+    );
+    catalog.configuration = vec![ConfigurationField {
+        name: "bindings".into(),
+        label: "Receiver bindings".into(),
+        description: "Receivers this service may open, keyed by binding id.".into(),
+        kind: ConfigurationKind::Object,
+        required: true,
+        default_value: None,
+        choices: vec![],
+        sensitive: false,
+        apply_mode: ConfigurationApplyMode::Startup,
+    }];
+    NativeServiceDescriptor {
+        service_id: valle_core::components::ComponentId::declared("sact.receiver").unwrap(),
+        version: valle_core::components::ComponentVersion::declared("0.1.0").unwrap(),
+        image: OciImageReference::pinned(
+            "localhost:5000/receiver",
+            ContentDigest::sha256("c".repeat(64)).unwrap(),
+        )
+        .unwrap(),
+        startup: ServiceStartup {
+            executable: "receiver".into(),
+            arguments: vec!["serve".into()],
+        },
+        http: ServiceHttpEndpoint {
+            port: 8087,
+            liveness_path: "/health/live".into(),
+            readiness_path: "/health/ready".into(),
+        },
+        configuration_schema: ObjectRef::immutable(
+            "primary",
+            "valle-components",
+            "schemas/receiver/0.1.0.json",
+            ContentDigest::blake3(blake3::hash(&schema).to_hex().to_string()).unwrap(),
+            schema.len() as u64,
+            SERVICE_CONFIGURATION_SCHEMA_MEDIA_TYPE,
+        )
+        .unwrap(),
+        required_resources: BTreeSet::new(),
+        accepts,
+        emits,
+        catalog,
+    }
+}
+
+/// The pinned bytes behind `test_native_receiver`'s schema reference.
+#[cfg(test)]
+pub fn test_receiver_schema() -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "$schema": valle_core::config_schema::DRAFT_2020_12,
+        "type": "object",
+        "required": ["schema_version", "deployment_id", "service_id", "runtime", "progress", "bindings"],
+        "additionalProperties": false,
+        "properties": {
+            "schema_version": {"const": 1},
+            "deployment_id": {"type": "string"},
+            "service_id": {"type": "string"},
+            "runtime": {"type": "object"},
+            "progress": {"type": "object"},
+            "bindings": {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": {
+                    "type": "object",
+                    "required": ["backend", "sample_rates_hz", "gains_db"],
+                    "properties": {
+                        "backend": {"enum": ["fixture", "hackrf", "rtlsdr"]},
+                        "sample_rates_hz": {"type": "array", "minItems": 1, "items": {"type": "number", "minimum": 1000}},
+                        "gains_db": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0, "maximum": 80}}
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap()
 }
 
 #[cfg(test)]
@@ -514,7 +766,11 @@ mod tests {
     #[test]
     fn catalog_entries_are_projected_from_release_metadata() {
         let mut components = test_component_map();
-        let release = components.get_mut("virgil:sec-edgar-target").unwrap();
+        let Some(CatalogRelease::Component(release)) =
+            components.get_mut("virgil:sec-edgar-target")
+        else {
+            unreachable!("fixture is a component release");
+        };
         release.descriptor.catalog.display_name = "Current SEC watcher".into();
         release.descriptor.catalog.description = "Metadata supplied by VGate.".into();
         release.version = "2.3.1".into();
@@ -581,12 +837,11 @@ mod tests {
         let components = test_component_map();
         let before = digest_with_components(&components);
         let mut changed = components.clone();
-        changed
-            .get_mut("virgil:sec-edgar-target")
-            .unwrap()
-            .descriptor
-            .catalog
-            .description = "Changed".into();
+        let Some(CatalogRelease::Component(release)) = changed.get_mut("virgil:sec-edgar-target")
+        else {
+            unreachable!("fixture is a component release");
+        };
+        release.descriptor.catalog.description = "Changed".into();
         assert_ne!(before, digest_with_components(&changed));
     }
 }

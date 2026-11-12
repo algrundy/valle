@@ -9,7 +9,7 @@ use crate::{
         Severity, Symbol as ProtoSymbol, anchor::Target,
     },
     services::compose::{feedback::feedback_link_ids, proto::Lowering},
-    vgate::ComponentMap,
+    catalog::ComponentMap,
 };
 
 pub fn now() -> prost_types::Timestamp {
@@ -56,51 +56,138 @@ pub fn comma(values: &BTreeSet<String>) -> String {
     values.iter().cloned().collect::<Vec<_>>().join(", ")
 }
 
-/// Settings become `with:` entries. Only scalars and string lists cross the
-/// contract, so this stays total — there is no shape here that can fail.
-pub fn settings_block(symbol: &ProtoSymbol) -> Vec<String> {
+/// Settings become `with:` entries, rendered from the exact protobuf values:
+/// keys verbatim, objects and lists recursively, integers and decimals as
+/// numbers. Nothing is reshaped or skipped. A value Valang cannot carry is an
+/// `unsupported_setting_value` diagnostic naming the path inside the setting.
+pub fn settings_block(symbol: &ProtoSymbol) -> Result<Vec<String>, Diagnostic> {
     let Some(settings) = &symbol.settings else {
-        return vec![];
+        return Ok(vec![]);
     };
     let mut lines = Vec::new();
     for (key, value) in &settings.fields {
-        let rendered = match &value.kind {
-            Some(prost_types::value::Kind::StringValue(text)) if !text.trim().is_empty() => {
-                format!("\"{}\"", escape(text))
-            }
-            Some(prost_types::value::Kind::NumberValue(number)) => {
-                if number.fract() == 0.0 {
-                    format!("{}", *number as i64)
-                } else {
-                    continue;
-                }
-            }
-            Some(prost_types::value::Kind::BoolValue(flag)) => flag.to_string(),
-            Some(prost_types::value::Kind::ListValue(list)) => {
-                let items: Vec<String> = list
-                    .values
-                    .iter()
-                    .filter_map(|item| match &item.kind {
-                        Some(prost_types::value::Kind::StringValue(text)) => {
-                            Some(format!("\"{}\"", escape(text)))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                if items.is_empty() {
-                    continue;
-                }
-                format!("[{}]", items.join(", "))
-            }
-            _ => continue,
-        };
-        lines.push(format!("{}: {rendered}", slug(key, "setting")));
+        let rendered = setting_key(key, "")
+            .and_then(|()| render_setting(value, &format!("/{}", pointer_token(key))))
+            .map_err(|problem| problem.diagnostic(symbol, key))?;
+        lines.push(format!("{key}: {rendered}"));
     }
-    lines
+    Ok(lines)
+}
+
+/// Why a setting value cannot be lowered, and where inside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsupportedSetting {
+    /// JSON Pointer from the symbol's settings root, e.g. `/bindings/lab/gains_db`.
+    pub path: String,
+    pub reason: String,
+}
+
+impl UnsupportedSetting {
+    pub fn diagnostic(&self, symbol: &ProtoSymbol, setting: &str) -> Diagnostic {
+        Diagnostic {
+            code: "unsupported_setting_value".into(),
+            message: format!(
+                "“{}” has a value at `{}` that cannot be deployed: {}.",
+                symbol.label, self.path, self.reason
+            ),
+            severity: Severity::Error as i32,
+            anchor: Some(crate::services::compose::validation::aux::setting_anchor(
+                symbol, setting,
+            )),
+            remedy: "Remove or replace that value; it would otherwise be lost or misread.".into(),
+        }
+    }
+}
+
+/// The largest integer a protobuf `NumberValue` (an `f64`) holds exactly.
+const MAXIMUM_EXACT_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// Renders one setting value as Valang source.
+pub fn render_setting(value: &prost_types::Value, path: &str) -> Result<String, UnsupportedSetting> {
+    use prost_types::value::Kind;
+
+    let unsupported = |reason: &str| UnsupportedSetting {
+        path: if path.is_empty() { "/".into() } else { path.to_owned() },
+        reason: reason.to_owned(),
+    };
+    match &value.kind {
+        Some(Kind::StringValue(text)) => Ok(format!("\"{}\"", escape(text))),
+        Some(Kind::BoolValue(flag)) => Ok(flag.to_string()),
+        Some(Kind::NumberValue(number)) => {
+            if !number.is_finite() {
+                Err(unsupported("numbers must be finite"))
+            } else if number.fract() == 0.0 {
+                // Integral doubles are integers; beyond 2^53 the client could
+                // not have sent the integer it meant.
+                if number.abs() > MAXIMUM_EXACT_INTEGER {
+                    Err(unsupported(
+                        "integers larger than 2^53 - 1 cannot be represented exactly",
+                    ))
+                } else {
+                    Ok(format!("{}", *number as i64))
+                }
+            } else {
+                let finite = valang::FiniteF64::new(*number)
+                    .ok_or_else(|| unsupported("numbers must be finite"))?;
+                Ok(finite.to_source())
+            }
+        }
+        Some(Kind::ListValue(list)) => {
+            let items = list
+                .values
+                .iter()
+                .enumerate()
+                .map(|(index, item)| render_setting(item, &format!("{path}/{index}")))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(format!("[{}]", items.join(", ")))
+        }
+        Some(Kind::StructValue(object)) => {
+            let entries = object
+                .fields
+                .iter()
+                .map(|(key, item)| {
+                    setting_key(key, path)?;
+                    let rendered =
+                        render_setting(item, &format!("{path}/{}", pointer_token(key)))?;
+                    Ok(format!("{key}: {rendered}"))
+                })
+                .collect::<Result<Vec<_>, UnsupportedSetting>>()?;
+            Ok(if entries.is_empty() {
+                "{}".into()
+            } else {
+                format!("{{ {} }}", entries.join(", "))
+            })
+        }
+        Some(Kind::NullValue(_)) | None => Err(unsupported("null has no deployable meaning")),
+    }
+}
+
+/// Keys are emitted verbatim, so they must already be Valang identifiers
+/// (`[A-Za-z0-9_.-]+`). `fft_size` stays `fft_size`; a key outside that
+/// grammar is an error rather than a silently renamed setting.
+fn setting_key(key: &str, path: &str) -> Result<(), UnsupportedSetting> {
+    if !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return Ok(());
+    }
+    Err(UnsupportedSetting {
+        path: format!("{path}/{}", pointer_token(key)),
+        reason: "keys may contain only letters, digits, `_`, `-` and `.`".into(),
+    })
+}
+
+fn pointer_token(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
 }
 
 pub fn escape(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('"', "\\\"")
+    text.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
 }
 
 /// A stable, language-safe identifier from a display label. Falls back to the
@@ -261,7 +348,7 @@ pub fn units_of(composition: &Composition, components: &ComponentMap) -> Vec<Pla
         let Some(release) = catalog::find(&symbol.catalog_ref, components) else {
             continue;
         };
-        let item = &release.descriptor.catalog;
+        let item = &release.catalog();
         if item.execution_mode == valle_core::components::ComponentExecutionMode::Resident {
             units.push(PlanUnit {
                 id: format!("unit_{}", symbol.id),

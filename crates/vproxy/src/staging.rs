@@ -100,6 +100,15 @@ impl Staging {
         }
     }
 
+    pub async fn read_verified_body(&self, capture: &CaptureRef) -> Result<Bytes> {
+        let result = self.store.get(&self.path(&capture.body.key)).await?;
+        ensure!(result.meta.size == capture.body.size, "staged capture size changed");
+        let bytes = result.bytes().await?;
+        ensure!(bytes.len() as u64 == capture.body.size, "staged capture length changed");
+        ensure!(hex::encode(Sha256::digest(&bytes)) == capture.body.sha256, "staged capture digest changed");
+        Ok(bytes)
+    }
+
     pub fn body_writer(&self, capture_id: &str, attempt_id: &str) -> BodyWriter {
         let key = format!("{STAGED_BODY_PREFIX}{capture_id}/{attempt_id}.body");
         BodyWriter {

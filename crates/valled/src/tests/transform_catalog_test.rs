@@ -413,7 +413,7 @@ async fn deployment_preflight_requires_an_active_compatible_transform() {
         .unwrap();
 }
 
-fn deployment_config() -> crate::proto::deploy::DeploymentConfig {
+pub(super) fn deployment_config() -> crate::proto::deploy::DeploymentConfig {
     crate::proto::deploy::DeploymentConfig {
         worker_image: "registry.local/vworker:dev".into(),
         plan_bucket: "valle-plans".into(),
