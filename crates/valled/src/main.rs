@@ -150,6 +150,7 @@ async fn run_daemon() -> anyhow::Result<()> {
         deployer,
     )?
     .with_actuator(actuator().await?)
+    .with_router_readiness(Arc::new(NatsWorkflowReadiness::new(jetstream.clone())))
     .with_runtime_events(runtime_consumer, deadlines);
 
     // Missions are coordinated here (transitionally, for Nils): from durable

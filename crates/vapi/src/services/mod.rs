@@ -1,3 +1,4 @@
+mod blueprints;
 mod build;
 mod compose;
 mod document;
@@ -8,6 +9,7 @@ mod query;
 mod tram;
 mod upload;
 
+pub use blueprints::BlueprintApi;
 pub use build::BuildApi;
 pub use compose::{
     ComposerApi,

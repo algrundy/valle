@@ -60,6 +60,11 @@ impl ServiceSecurity {
                 };
                 let mut resources = self.resources.resources_for(&identity).await?;
                 resources.sort_by(|left, right| left.resource_alias.cmp(&right.resource_alias));
+                let resources = crate::deploy::security::aux::select_referenced_resources(
+                    resources,
+                    service_config,
+                    &identity,
+                )?;
 
                 // A descriptor states the connection families it knows how to
                 // consume. If the provider cannot cover them, this revision is

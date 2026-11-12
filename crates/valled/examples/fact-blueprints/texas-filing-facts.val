@@ -1,0 +1,34 @@
+// Resident label mapping over a saved text artifact and its acquisition capture.
+system texas_facts {
+    version: 0.1.0
+    uses: valle:vtransform@0.2.0
+    lane: service
+    reads: [document-text-v1, target-capture-v1]
+    writes: [fact-assertions-v1]
+    with: {
+        catalog: { postgres_connection_id: transform-catalog, poll_interval_ms: 1000 }
+        bindings: {
+            texas_facts: {
+                space_id: "valle:public"
+                execution_scope: { visibility: public }
+                input_contract: document-text-v1
+                output_contract: fact-assertions-v1
+                source: { store_id: primary, bucket: valle-evidence, prefix: document-text }
+                transform_namespace: { tenant_id: local, space_id: texas-facts }
+                facts: {
+                    provenance: { store_id: primary, bucket: valle-evidence, prefix: "targets/captures" }
+                    postgres_connection_id: fact-ledger
+                    minio_connection_id: minio-primary
+                    output: { store_id: primary, bucket: valle-evidence, prefix: fact-assertions }
+                    maximum_input_bytes: 8388608
+                    maximum_rows: 1
+                }
+            }
+        }
+    }
+}
+world texas-filing-facts {
+    version: 0.1.0
+    scope: public
+    systems: [texas_facts@0.1.0]
+}

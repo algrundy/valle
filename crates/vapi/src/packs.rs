@@ -17,10 +17,16 @@ use valle_core::{
 
 use crate::catalog::CatalogRelease;
 
-const BUILT_IN: &[(&str, &str)] = &[(
-    "packs/sensing-array/pack.json",
-    include_str!("../../../packs/sensing-array/pack.json"),
-)];
+const BUILT_IN: &[(&str, &str)] = &[
+    (
+        "packs/sensing-array/pack.json",
+        include_str!("../../../packs/sensing-array/pack.json"),
+    ),
+    (
+        "packs/investigation/pack.json",
+        include_str!("../../../packs/investigation/pack.json"),
+    ),
+];
 
 #[derive(Debug, Default)]
 pub struct PackRegistry {
@@ -169,7 +175,13 @@ mod tests {
             panic!("pack services are native releases");
         };
         assert_eq!(packs, &vec!["pack:sensing-array".to_owned()]);
-        assert!(registry.missing().is_empty());
+        assert_eq!(
+            registry.missing(),
+            &[
+                ("investigation".to_owned(), "sact.vextract@0.2.0".to_owned()),
+                ("investigation".to_owned(), "sact.vhttp@0.1.0".to_owned()),
+            ]
+        );
         assert!(
             registry
                 .template("sensing-array", "rf-bounded-capture")
@@ -183,7 +195,11 @@ mod tests {
         assert!(registry.native_releases().is_empty());
         assert_eq!(
             registry.missing(),
-            &[("sensing-array".to_owned(), "sact.vrf@0.1.0".to_owned())]
+            &[
+                ("sensing-array".to_owned(), "sact.vrf@0.1.0".to_owned()),
+                ("investigation".to_owned(), "sact.vextract@0.2.0".to_owned()),
+                ("investigation".to_owned(), "sact.vhttp@0.1.0".to_owned()),
+            ]
         );
     }
 }

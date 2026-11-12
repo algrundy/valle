@@ -105,8 +105,12 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
     if let Some(pool) = mission_pool {
         missions = missions.with_pool(pool);
     }
+    let mut blueprints = crate::services::BlueprintApi::default();
     if let Some(objects) = MinioBuckets::from_env() {
-        missions = missions.with_objects(std::sync::Arc::new(objects));
+        let objects = std::sync::Arc::new(objects);
+        blueprints = blueprints.with_objects(objects.clone());
+        execution = execution.with_objects(objects.clone());
+        missions = missions.with_objects(objects);
     }
     let (health_reporter, health_service) = tonic_health::server::health_reporter();
     health_reporter
@@ -152,6 +156,7 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
         .add_service(DocumentServiceServer::new(DocumentApi(state.clone())))
         .add_service(UploadServiceServer::new(upload).max_decoding_message_size(20 * 1024 * 1024))
         .add_service(ExecutionServiceServer::new(execution))
+        .add_service(crate::proto::blueprint_service_server::BlueprintServiceServer::new(blueprints))
         .add_service(BuildServiceServer::new(BuildApi(state.clone())))
         .add_service(ComposerServiceServer::new(composer))
         .add_service(MissionServiceServer::new(missions))

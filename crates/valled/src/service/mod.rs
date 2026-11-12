@@ -91,7 +91,7 @@ impl ControlPlane {
             .map_err(|error| ControlPlaneError::Invalid(error.to_string()))?;
 
         if binding.component_type == ComponentType::Service {
-            return self.schedule_service(request).await;
+            return self.schedule_service(request, None).await;
         }
         if request.transform_id.is_some() {
             return Err(ControlPlaneError::Invalid(format!(
@@ -154,6 +154,17 @@ impl ControlPlane {
             .await
     }
 
+    /// Admit work for a native entry system of a particular active deployment.
+    pub async fn schedule_native_in_deployment(
+        &self,
+        request: ScheduleRequest,
+        deployment_id: Uuid,
+    ) -> Result<DispatchJob, ControlPlaneError> {
+        validate_subject_segment("world", &request.world_id)?;
+        validate_subject_segment("system", &request.system_id)?;
+        self.schedule_service(request, Some(deployment_id)).await
+    }
+
     /// The service lane: authority is the native service the promoted
     /// deployment pinned for this binding. A transform service additionally
     /// resolves the requested transform inside the binding's namespace and
@@ -161,11 +172,17 @@ impl ControlPlane {
     async fn schedule_service(
         &self,
         request: ScheduleRequest,
+        expected_deployment: Option<Uuid>,
     ) -> Result<DispatchJob, ControlPlaneError> {
         let service = self
             .repository
             .resolve_active_native_service(&request.world_id, &request.system_id)
             .await?;
+        if expected_deployment.is_some_and(|expected| service.deployment_id != expected) {
+            return Err(ControlPlaneError::Conflict(
+                "the selected pipeline deployment is no longer active".into(),
+            ));
+        }
         let transform_binding = native_transform_binding(
             &request.world_id,
             &service.runner_id,
@@ -178,6 +195,13 @@ impl ControlPlane {
             .repository
             .resolve_active_deployment_plan(&request.world_id)
             .await?;
+        if expected_deployment.is_some_and(|expected| {
+            active_dep.as_ref().is_none_or(|plan| plan.deployment_id != expected)
+        }) {
+            return Err(ControlPlaneError::Conflict(
+                "the selected pipeline deployment is no longer active".into(),
+            ));
+        }
         let workflow_plan = match &active_dep {
             Some(dep) => workflow::build_workflow_plan(&self.repository, dep).await?,
             None => None,

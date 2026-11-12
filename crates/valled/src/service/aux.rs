@@ -116,11 +116,20 @@ pub fn build_service_job(
                     "transform authority belongs to another binding".into(),
                 ));
             }
-            if request.inputs.len() != 1 || request.inputs[0].contract != authority.input_contract {
+            let valid_inputs = match request.inputs.as_slice() {
+                [source] if !authority.requires_provenance => source.contract == authority.input_contract,
+                [source, capture] if authority.requires_provenance => {
+                    source.contract == authority.input_contract
+                        && capture.contract.as_str() == valle_core::services::FACT_PROVENANCE_CONTRACT
+                }
+                _ => false,
+            };
+            if !valid_inputs {
                 return Err(ControlPlaneError::Invalid(format!(
-                    "transform binding `{}` requires exactly one `{}` input",
+                    "transform binding `{}` requires one `{}` input{}",
                     binding.id,
-                    authority.input_contract.as_str()
+                    authority.input_contract.as_str(),
+                    if authority.requires_provenance { " followed by a target-capture-v1 input" } else { "" },
                 )));
             }
             Some(reference)

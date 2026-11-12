@@ -367,6 +367,101 @@ mod tests {
         Ok(())
     }
 
+    /// Hands back the store and two HTTP origins, the way a component with
+    /// several sealed targets is configured.
+    struct SeveralOrigins;
+
+    #[async_trait]
+    impl ServiceResourceProvider for SeveralOrigins {
+        async fn resources_for(
+            &self,
+            _service: &ServiceIdentity,
+        ) -> anyhow::Result<Vec<ServiceResourceSecret>> {
+            let resource = |alias: &str, kind: ServiceResourceKind, kind_name: &str| {
+                ServiceResourceSecret::new(
+                    alias,
+                    alias,
+                    kind,
+                    1,
+                    None,
+                    format!(r#"{{"schema_version":1,"resource_id":"{alias}","kind":"{kind_name}"}}"#)
+                        .into_bytes(),
+                )
+            };
+            Ok(vec![
+                resource("origin-b", ServiceResourceKind::HttpTarget, "http_target"),
+                resource("minio-primary", ServiceResourceKind::Minio, "minio"),
+                resource("origin-a", ServiceResourceKind::HttpTarget, "http_target"),
+            ])
+        }
+    }
+
+    fn name_connections(
+        deployments: &mut [crate::proto::deploy::DeploymentPlan],
+        connections: serde_json::Value,
+    ) {
+        let native = deployments[0]
+            .runners
+            .iter_mut()
+            .find_map(|runner| runner.service.as_mut())
+            .and_then(|service| service.native.as_mut())
+            .expect("the world contains a native service runner");
+        native.configuration["bindings"] = serde_json::json!({ "fetch": connections });
+    }
+
+    #[tokio::test]
+    async fn a_service_is_sealed_only_the_connections_its_configuration_names()
+    -> anyhow::Result<()> {
+        let mut deployments = service_deployment()?;
+        name_connections(
+            &mut deployments,
+            serde_json::json!({"store_connection_id": "minio-primary",
+                               "target_connection_id": "origin-a"}),
+        );
+        let security = ServiceSecurity::new(
+            Arc::new(SeveralOrigins),
+            Arc::new(recipient_keys()?.1),
+            Arc::new(AgeX25519Encryptor),
+        );
+
+        security.configure(&mut deployments).await?;
+
+        let aliases: Vec<_> = deployments[0]
+            .runners
+            .iter()
+            .find_map(|runner| runner.service.as_ref())
+            .unwrap()
+            .sealed_resources
+            .iter()
+            .map(|envelope| envelope.context.resource_alias.clone())
+            .collect();
+        assert_eq!(aliases, ["minio-primary", "origin-a"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_named_connection_without_a_resource_is_refused() -> anyhow::Result<()> {
+        let mut deployments = service_deployment()?;
+        name_connections(
+            &mut deployments,
+            serde_json::json!({"store_connection_id": "minio-primary",
+                               "target_connection_id": "origin-c"}),
+        );
+        let security = ServiceSecurity::new(
+            Arc::new(SeveralOrigins),
+            Arc::new(recipient_keys()?.1),
+            Arc::new(AgeX25519Encryptor),
+        );
+
+        let error = security
+            .configure(&mut deployments)
+            .await
+            .expect_err("an unresolvable connection must not deploy")
+            .to_string();
+        assert!(error.contains("origin-c"), "{error}");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_provider_failure_aborts_before_anything_is_sealed() -> anyhow::Result<()> {
         struct Broken;

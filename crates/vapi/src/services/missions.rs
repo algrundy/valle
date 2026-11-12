@@ -373,7 +373,7 @@ impl MinioBuckets {
     /// Writes the request document content-addressed inside the binding's
     /// input scope, so the service will accept it and a retry rewrites
     /// nothing.
-    async fn write_request(
+    pub(crate) async fn write_request(
         &self,
         scope: &Value,
         document: &Value,
@@ -424,7 +424,7 @@ impl MinioBuckets {
         })
     }
 
-    async fn read_verified(&self, object: &ObjectRef) -> Result<Vec<u8>, Status> {
+    pub(crate) async fn read_verified(&self, object: &ObjectRef) -> Result<Vec<u8>, Status> {
         let store = self.bucket(object.bucket()).await?;
         let bytes = store
             .get(&Path::parse(object.object_key()).map_err(internal)?)
@@ -476,7 +476,7 @@ fn timestamp(value: chrono::DateTime<chrono::Utc>) -> prost_types::Timestamp {
     }
 }
 
-fn typed_reference(contract: &str, object: &ObjectRef) -> TypedObjectReference {
+pub(crate) fn typed_reference(contract: &str, object: &ObjectRef) -> TypedObjectReference {
     TypedObjectReference {
         contract: contract.to_owned(),
         object: Some(ImmutableObjectReference {

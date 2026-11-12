@@ -26,6 +26,9 @@ pub struct K3sRuntimeConfig {
     /// where a pod reaches it (`kubernetes.nats_url`).
     pub control_nats_url: String,
     pub kubernetes: KubernetesConfig,
+    /// How routed deployments get their Vroster. Absent when
+    /// `VALLE_ROUTER_IMAGE` is unset; a routed deployment then cannot activate.
+    pub router: Option<super::RouterRuntimeConfig>,
 }
 
 impl K3sRuntimeConfig {
@@ -67,6 +70,18 @@ impl K3sRuntimeConfig {
                 ),
                 minio_output_bucket: optional("VWORKER_OUTPUT_BUCKET", "valle-results"),
                 nats_url: optional("VALLE_CONTAINER_NATS_URL", "nats://nats:4222"),
+            },
+            router: match std::env::var("VALLE_ROUTER_IMAGE") {
+                Ok(image) if !image.trim().is_empty() => Some(super::RouterRuntimeConfig {
+                    image,
+                    database_secret: optional("VALLE_ROUTER_DATABASE_SECRET", "valle-vroster-db"),
+                    database_secret_key: optional("VALLE_ROUTER_DATABASE_SECRET_KEY", "DATABASE_URL"),
+                    allow_insecure_development: boolean(
+                        "VALLE_ROUTER_ALLOW_INSECURE_DEVELOPMENT",
+                        false,
+                    )?,
+                }),
+                _ => None,
             },
         })
     }

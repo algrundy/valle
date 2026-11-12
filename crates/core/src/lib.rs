@@ -16,6 +16,7 @@ pub mod world;
 #[doc(hidden)]
 pub use world as ecs;
 pub mod fact_blueprints;
+pub mod label_mappings;
 pub mod facts;
 pub mod jobs;
 pub mod objects;

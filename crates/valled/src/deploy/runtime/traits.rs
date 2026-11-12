@@ -24,6 +24,22 @@ pub trait RuntimeActuator: Send + Sync {
     /// waits for each one's initial readiness.
     async fn apply(&self, deployment: &DeploymentPlan) -> anyhow::Result<Vec<RunnerOutcome>>;
 
+    /// Starts the workflow router for a routed candidate, pinned to `plan`,
+    /// and waits for its rollout. Its resources belong to the deployment
+    /// revision, so `cleanup` removes them. A runtime that cannot run a
+    /// router must refuse, so a routed deployment never promotes without one.
+    async fn start_router(
+        &self,
+        deployment: &DeploymentPlan,
+        _plan: &valle_core::workflow::WorkflowPlan,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!(
+            "the {} runtime cannot start a workflow router for deployment {}",
+            self.kind(),
+            deployment.deployment_id
+        )
+    }
+
     /// Converges every named runner onto its live desired replica count,
     /// restores immutable specification drift, and reports what is running
     /// now. This is ordinary reconciliation: it must never delete or restart

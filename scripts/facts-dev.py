@@ -177,13 +177,13 @@ def provision(image, credentials):
     return resources_doc
 
 
-def upload_schema():
+def upload_schema(version='0.1.0'):
     source=SACT/'schemas/vtransform-facts-0.1.0.config.schema.json';data=source.read_bytes()
     path='/tmp/facts-service-schema.json'
     execute(CONTROLLER,'sh','-c','cat > "$1"','sh',path,data=data)
     try:
         return json.loads(execute(CONTROLLER,'valled','dev-ingress','upload','--file',path,'--expect-sha256',hashlib.sha256(data).hexdigest(),
-          '--bucket','valle-components','--prefix','schemas/vtransform-facts/0.1.0','--extension','.json','--media-type','application/schema+json','--contract','service-config-schema'))['typed_object_ref']['object']
+          '--bucket','valle-components','--prefix',f'schemas/vtransform-facts/{version}','--extension','.json','--media-type','application/schema+json','--contract','service-config-schema'))['typed_object_ref']['object']
     finally:execute(CONTROLLER,'rm','-f',path)
 
 
@@ -216,7 +216,8 @@ def deploy():
     native=descriptor(image['facts'],upload_schema())
     config=json.loads(kc('get','configmap','valle-valled-env','-o','json'))
     descriptors=json.loads(config['data']['VALLED_NATIVE_SERVICE_DESCRIPTORS_JSON'])
-    descriptors=[x for x in descriptors if x['service_id']!='valle:vtransform']+[native]
+    descriptors=[x for x in descriptors if (x['service_id'], x['version'])
+                 != (native['service_id'], native['version'])]+[native]
     config['data']['VALLED_NATIVE_SERVICE_DESCRIPTORS_JSON']=json.dumps(descriptors)
     secret=json.loads(kc('get','secret','valle-valled-resources','-o','json'))
     # Retain a private recovery snapshot before changing the existing controller.
@@ -243,17 +244,69 @@ def deploy():
     print(json.dumps({'definition':json.loads((STATE/'definition.json').read_text()),'submission':submitted},indent=2))
 
 
+def deploy_texas():
+    """Install a versioned two-input binding alongside the existing fact world."""
+    images = json.loads((STATE / 'images.json').read_text())
+    native = descriptor(images['facts'], upload_schema('0.2.0'))
+    native['version'] = '0.2.0'
+    native['accepts'] = ['document-text-v1', 'target-capture-v1']
+    native['catalog']['reference'] = 'catalog/document-label-facts'
+    native['catalog']['display_name'] = 'Document label facts'
+    native['catalog']['inputs'] = [
+        {'name': contract, 'label': contract, 'description': '', 'contract': contract,
+         'required': True, 'multiple': False}
+        for contract in native['accepts']
+    ]
+    config = json.loads(kc('get', 'configmap', 'valle-valled-env', '-o', 'json'))
+    key = 'VALLED_NATIVE_SERVICE_DESCRIPTORS_JSON'
+    descriptors = json.loads(config['data'][key])
+    descriptors = [
+        entry for entry in descriptors
+        if (entry['service_id'], entry['version']) != (native['service_id'], native['version'])
+    ] + [native]
+    kc('patch', 'configmap', 'valle-valled-env', '--type=merge', '-p', json.dumps({
+        'metadata': {'resourceVersion': config['metadata']['resourceVersion']},
+        'data': {key: json.dumps(descriptors)},
+    }))
+    revision = hashlib.sha256(json.dumps(native, sort_keys=True).encode()).hexdigest()
+    kc('patch', CONTROLLER, '--type=strategic', '-p', json.dumps({'spec': {'template': {
+        'metadata': {'annotations': {'valle.dev/texas-facts-config-digest': revision}},
+        'spec': {'containers': [{'name': 'valle-valled', 'image': images['control']}]},
+    }}}))
+    kc('rollout', 'status', CONTROLLER, '--timeout=180s')
+    definition = SACT / 'runners/vtransform/facts/tec-coh-contribution-balance.json'
+    definition_path = '/tmp/texas-facts-definition.json'
+    world_path = '/tmp/texas-facts-world.val'
+    world = (ROOT / 'crates/valled/examples/fact-blueprints/texas-filing-facts.val').read_bytes()
+    try:
+        execute(CONTROLLER, 'sh', '-c', 'cat > "$1"', 'sh', definition_path, data=definition.read_bytes())
+        registered = json.loads(execute(CONTROLLER, 'valled', 'transform', 'register',
+            '--file', definition_path, '--tenant-id', 'local', '--space-id', 'texas-facts', '--activate'))
+        save(STATE / 'texas-definition.json', registered)
+        execute(CONTROLLER, 'sh', '-c', 'cat > "$1"', 'sh', world_path, data=world)
+        key = 'texas-facts-' + hashlib.sha256(world + revision.encode()).hexdigest()[:24]
+        submission = json.loads(execute(CONTROLLER, 'valled', 'submit', '--file', world_path,
+            '--idempotency-key', key, '--wait-seconds', '180'))
+        save(STATE / 'texas-submission.json', submission)
+        if submission.get('wait', {}).get('result', {}).get('status') != 'compiled':
+            raise RuntimeError('Texas fact world did not activate; inspect texas-submission.json')
+        print(json.dumps({'definition': registered, 'submission': submission}, indent=2))
+    finally:
+        execute(CONTROLLER, 'rm', '-f', definition_path, world_path)
+
+
 def main():
     sys.dont_write_bytecode=True
     os.umask(0o077);STATE.mkdir(parents=True,exist_ok=True)
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command',choices=['images','deploy','prove'])
+    parser.add_argument('command',choices=['images','deploy','prove','deploy-texas'])
     args=parser.parse_args()
     import fcntl
     with (STATE/'operation.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         if args.command=='images':images()
         elif args.command=='deploy':deploy()
+        elif args.command=='deploy-texas':deploy_texas()
         else:
             import importlib.util
             spec=importlib.util.spec_from_file_location('facts_proof',ROOT/'scripts/facts-proof.py')

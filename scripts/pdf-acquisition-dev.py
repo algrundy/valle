@@ -85,6 +85,15 @@ def upload_schema():
         dev.execute(CONTROLLER, 'rm', '-f', path)
 
 
+# The builder may supply Vhttp's `bindings`; Valled still checks the full
+# generated configuration against the pinned schema.
+VHTTP_BINDINGS_SETTING = {
+    'name': 'bindings', 'label': 'Target bindings',
+    'description': 'Sealed target connection, exact allowed paths, limits, and optional verified PDF publication.',
+    'kind': 'object', 'required': True, 'default_value': None, 'choices': [], 'sensitive': False,
+    'apply_mode': 'deployment'}
+
+
 def descriptor(image, schema):
     repository, digest = image.split('@sha256:')
     port = lambda contract, required: {'name': contract, 'label': contract, 'description': '', 'contract': contract,
@@ -100,7 +109,7 @@ def descriptor(image, schema):
                         'kind': 'service', 'execution_mode': 'resident', 'role': 'acquisition', 'default_pool': 'acquisition',
                         'inputs': [port('target-job-v1', True)],
                         'outputs': [port('target-capture-v1', False), port('document.pdf', False)],
-                        'configuration': [], 'tags': ['acquisition']}}
+                        'configuration': [VHTTP_BINDINGS_SETTING], 'tags': ['acquisition']}}
 
 
 def deploy():

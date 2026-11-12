@@ -335,3 +335,60 @@ fn validate_http_target(alias: &str, resource: &serde_json::Value) -> anyhow::Re
     }
     Ok(())
 }
+
+/// Connection ids a generated service configuration names: the string value
+/// of every `connection_id` or `*_connection_id` field, at any depth.
+pub fn referenced_connections(configuration: &serde_json::Value) -> BTreeSet<String> {
+    fn walk(value: &serde_json::Value, found: &mut BTreeSet<String>) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                for (key, value) in fields {
+                    if (key == "connection_id" || key.ends_with("_connection_id"))
+                        && let Some(id) = value.as_str()
+                    {
+                        found.insert(id.to_owned());
+                    }
+                    walk(value, found);
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|item| walk(item, found)),
+            _ => {}
+        }
+    }
+    let mut found = BTreeSet::new();
+    walk(configuration, &mut found);
+    found
+}
+
+/// Keeps only the resources a runner's configuration names. A service is
+/// given the credentials it was configured to use, not every credential its
+/// component could use: a Vhttp pipeline for one origin must not receive
+/// another origin's target (Vhttp refuses unused resources at startup).
+///
+/// A configuration that names no connection keeps every resource, as before.
+/// A named connection with no resource is refused here, before anything is
+/// published, rather than failing when the service starts.
+pub fn select_referenced_resources(
+    mut resources: Vec<ServiceResourceSecret>,
+    service_config: &VworkerServiceConfig,
+    identity: &ServiceIdentity,
+) -> anyhow::Result<Vec<ServiceResourceSecret>> {
+    let Some(native) = &service_config.native else {
+        return Ok(resources);
+    };
+    let referenced = referenced_connections(&native.configuration);
+    if referenced.is_empty() {
+        return Ok(resources);
+    }
+    for id in &referenced {
+        anyhow::ensure!(
+            resources.iter().any(|resource| &resource.resource_alias == id),
+            "service `{}` in world `{}` names connection `{id}`, but no sealed resource \
+             with that alias is configured for it",
+            identity.runner_id,
+            identity.world_id
+        );
+    }
+    resources.retain(|resource| referenced.contains(&resource.resource_alias));
+    Ok(resources)
+}

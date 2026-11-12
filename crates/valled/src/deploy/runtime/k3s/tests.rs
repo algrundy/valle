@@ -258,7 +258,10 @@ fn settle(cluster: &mut FakeCluster, workload: &Value, replicas: u32) {
         .as_str()
         .unwrap()
         .to_owned();
-    let runner_id = labels["valle.dev/runner-id"].as_str().unwrap().to_owned();
+    // Only runner workloads grow observed pods; the router has no runner id.
+    let Some(runner_id) = labels["valle.dev/runner-id"].as_str().map(str::to_owned) else {
+        return;
+    };
     let containers = workload["spec"]["template"]["spec"]["containers"]
         .as_array()
         .map(Vec::len)
@@ -360,6 +363,7 @@ fn runtime_config() -> K3sRuntimeConfig {
         stream_max_age: Duration::from_secs(86_400),
         control_nats_url: "nats://127.0.0.1:4222".into(),
         kubernetes: kubernetes_config(),
+        router: None,
     }
 }
 
@@ -1027,4 +1031,145 @@ async fn orphan_sweeping_spares_every_active_deployment_id() {
     for call in kubectl.calls_with("delete") {
         assert_eq!(call.arguments[1], "deployment,configmap");
     }
+}
+
+// ---------------------------------------------------------------------
+// Workflow router
+// ---------------------------------------------------------------------
+
+fn routed_plan(deployment: &DeploymentPlan) -> valle_core::workflow::WorkflowPlan {
+    valle_core::workflow::WorkflowPlan {
+        schema_version: 1,
+        deployment_id: deployment.deployment_id.to_string(),
+        world_id: deployment.world_id.clone(),
+        max_hops: 16,
+        routes: vec![valle_core::workflow::WorkflowRoute {
+            id: "raw-to-store".into(),
+            from_binding_id: "worker".into(),
+            from_tram_id: "worker".into(),
+            contract: ContractId::declared("facts").unwrap(),
+            to_binding_id: "fact-store".into(),
+            to_tram_id: "fact-store".into(),
+            to_subject: "unused.subject".into(),
+            descriptor_ref: None,
+            native_service: None,
+            transform_id: None,
+        }],
+    }
+}
+
+fn router_config() -> K3sRuntimeConfig {
+    K3sRuntimeConfig {
+        router: Some(super::RouterRuntimeConfig {
+            image: format!("localhost:5000/valle/control@sha256:{}", "a".repeat(64)),
+            database_secret: "valle-vroster-db".into(),
+            database_secret_key: "DATABASE_URL".into(),
+            allow_insecure_development: true,
+        }),
+        ..runtime_config()
+    }
+}
+
+#[tokio::test]
+async fn a_routed_candidate_gets_a_router_pinned_to_its_own_plan() {
+    let deployment = plan(MIXED_LANE_WORLD);
+    let workflow = routed_plan(&deployment);
+    let config = router_config();
+    let kubectl = FakeKubectl::working();
+
+    workloads(&config, &kubectl)
+        .start_router(&deployment, &workflow)
+        .await
+        .unwrap();
+
+    let name = super::router_name(deployment.deployment_id);
+    let rollouts = kubectl.calls_with("rollout");
+    assert!(rollouts.iter().any(|call| call.arguments.iter().any(|a| a.ends_with(&name))));
+    let cluster = kubectl.cluster.lock().unwrap();
+    let config_map = cluster
+        .objects
+        .get(&("configmap".into(), name.clone()))
+        .expect("router ConfigMap applied");
+    let pinned: valle_core::workflow::WorkflowPlan = serde_json::from_str(
+        config_map["data"]["workflow-plan.json"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(pinned, workflow);
+    let roster: Value =
+        serde_json::from_str(config_map["data"]["vroster.json"].as_str().unwrap()).unwrap();
+    assert_eq!(roster["deployment_id"], deployment.deployment_id.to_string());
+
+    // Owned by this revision, so abort/undeploy/sweep remove it; no runner
+    // label, so runner observation never counts its pod.
+    let workload = cluster
+        .objects
+        .get(&("deployment".into(), name))
+        .expect("router Deployment applied");
+    let labels = &workload["metadata"]["labels"];
+    assert_eq!(labels["app.kubernetes.io/managed-by"], "valled");
+    assert_eq!(labels["valle.dev/deployment-id"], deployment.deployment_id.to_string());
+    assert!(labels.get("valle.dev/runner-id").is_none());
+    assert_eq!(
+        super::observe::owned_deployment_id(workload),
+        Some(deployment.deployment_id)
+    );
+    let container = &workload["spec"]["template"]["spec"]["containers"][0];
+    assert_eq!(
+        container["command"],
+        json!(["vroster", "--config", "/etc/valle/vroster.json", "serve-workflow",
+               "--plan", "/etc/valle/workflow-plan.json"])
+    );
+    assert_eq!(
+        workload["spec"]["template"]["spec"]["initContainers"][0]["command"][3],
+        "migrate"
+    );
+}
+
+#[tokio::test]
+async fn a_routed_candidate_without_a_router_image_is_refused() {
+    let deployment = plan(MIXED_LANE_WORLD);
+    let config = runtime_config();
+    let kubectl = FakeKubectl::working();
+
+    let error = workloads(&config, &kubectl)
+        .start_router(&deployment, &routed_plan(&deployment))
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("VALLE_ROUTER_IMAGE"));
+    assert!(kubectl.calls_with("apply").is_empty());
+}
+
+#[tokio::test]
+async fn a_router_that_does_not_roll_out_fails_the_candidate() {
+    let deployment = plan(MIXED_LANE_WORLD);
+    let config = router_config();
+    let kubectl = FakeKubectl::new(FakeCluster {
+        settles_applies: true,
+        rollout_failure: Some("ImagePullBackOff".into()),
+        ..Default::default()
+    });
+
+    let error = workloads(&config, &kubectl)
+        .start_router(&deployment, &routed_plan(&deployment))
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("ImagePullBackOff"));
+}
+
+#[tokio::test]
+async fn a_router_refuses_another_deployments_plan() {
+    let deployment = plan(MIXED_LANE_WORLD);
+    let other = plan(MIXED_LANE_WORLD);
+    let config = router_config();
+    let kubectl = FakeKubectl::working();
+
+    let error = workloads(&config, &kubectl)
+        .start_router(&deployment, &routed_plan(&other))
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("workflow plan belongs to deployment"));
+    assert!(kubectl.calls_with("apply").is_empty());
 }

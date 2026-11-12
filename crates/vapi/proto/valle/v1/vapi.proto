@@ -33,6 +33,75 @@ service ExecutionService {
   // Loopback development dispatch into an existing deployed world's root.
   rpc ScheduleDocument(ScheduleDocumentRequest) returns (ScheduleDocumentResponse);
   rpc WatchExecution(WatchExecutionRequest) returns (stream ExecutionEvent);
+  // Reads the worker result of one admitted PDF job in a saved pipeline and,
+  // for document-text-v1, the verified extracted artifact and its page map.
+  rpc GetExecutionResult(GetExecutionResultRequest) returns (ExecutionResult);
+  // Admits one bounded target-job-v1 into an active saved pipeline whose root
+  // accepts target jobs. The path must be allowed by the deployed binding.
+  rpc ScheduleTarget(ScheduleTargetRequest) returns (ScheduleDocumentResponse);
+}
+
+// Fact blueprint authoring (row blueprints and label mappings). A preview runs the same evaluator the resident
+// fact service runs over one immutable, digest-verified input artifact and
+// returns what it would assert. It has no ledger access and writes nothing.
+service BlueprintService {
+  rpc PreviewFactBlueprint(PreviewFactBlueprintRequest) returns (FactBlueprintPreview);
+}
+
+message PreviewFactBlueprintRequest {
+  string space_id = 1;
+  // A schema 2 transform definition containing a fact_blueprint.
+  bytes definition_json = 2;
+  // Must carry the definition's input contract.
+  TypedObjectReference input = 3;
+  // 0 uses the default bound (10000).
+  uint32 maximum_rows = 4;
+  // The acquisition record (target-capture-v1) for a label mapping whose
+  // fields read provenance. Its body_sha256 must be the input's source.
+  TypedObjectReference provenance = 5;
+}
+
+message ProposedAssertion {
+  string source_record = 1;
+  uint64 row = 2;
+  string subject = 3;
+  string predicate = 4;
+  string object = 5;
+  // The exact evidence value the assertion would carry.
+  string evidence_json = 6;
+  // Lifted from the evidence when present, for display.
+  uint32 page = 7;
+  uint64 start = 8;
+  uint64 end = 9;
+  string evidence_ref = 10;
+  string text = 11;
+}
+
+message FactMappingError {
+  // -1 for a document-level problem.
+  int64 row = 1;
+  string source_record = 2;
+  // rows, subject, object, evidence, evidence_join or limits.
+  string field = 3;
+  string pointer = 4;
+  string problem = 5;
+}
+
+message FactBlueprintPreview {
+  string definition_id = 1;
+  uint32 revision = 2;
+  string definition_digest = 3;
+  string input_contract = 4;
+  string output_contract = 5;
+  TypedObjectReference input = 6;
+  uint64 rows = 7;
+  uint64 matched = 8;
+  repeated ProposedAssertion assertions = 9;
+  repeated FactMappingError errors = 10;
+  uint64 errors_total = 11;
+  // True when the resident service would accept this batch: no mapping
+  // errors. A preview never commits it.
+  bool accepted = 12;
 }
 
 // Backs the visual system/world builder. VAPI compiles the named world's
@@ -355,6 +424,10 @@ message ScheduleDocumentRequest {
   string system_id = 2;
   string source_sha256 = 3;
   TypedObjectReference input = 4;
+  // Select an active saved pipeline in this workspace. With these fields set,
+  // the server resolves the unique PDF entry system from its deployed plan.
+  string space_id = 5;
+  string deployment_id = 6;
 }
 
 message ScheduleDocumentResponse {
@@ -367,6 +440,70 @@ message ScheduleDocumentResponse {
 }
 
 message WatchExecutionRequest { string execution_id = 1; }
+
+// Identifies the admission receipt. The entry system is re-derived from the
+// deployed plan, never taken from the client.
+message GetExecutionResultRequest {
+  string space_id = 1;
+  string world_id = 2;
+  string deployment_id = 3;
+  string job_id = 4;
+}
+
+message ScheduleTargetRequest {
+  string space_id = 1;
+  string world_id = 2;
+  string deployment_id = 3;
+  // Exact HTTP path under the deployment's sealed origin.
+  string path = 4;
+}
+
+// One system's report for this execution.
+message StageResult {
+  string system_id = 1;
+  // "pending", "completed" or "failed".
+  string state = 2;
+  string message = 3;
+  string job_id = 4;
+  repeated TypedObjectReference outputs = 5;
+}
+
+message ExecutionResult {
+  // "pending", "completed" or "failed".
+  string state = 1;
+  string message = 2;
+  string execution_id = 3;
+  string job_id = 4;
+  string system_id = 5;
+  repeated TypedObjectReference outputs = 6;
+  // Present when an output is a document-text-v1 artifact.
+  ExtractedDocument document = 7;
+  // The entry system first, then every system the deployed routes reach.
+  // `state` is completed only when all of them completed.
+  repeated StageResult stages = 8;
+}
+
+message ExtractedDocument {
+  TypedObjectReference artifact = 1;
+  string artifact_id = 2;
+  string document_id = 3;
+  string source_sha256 = 4;
+  string source_media_type = 5;
+  string reader = 6;
+  string reader_version = 7;
+  uint32 page_count = 8;
+  bool ocr = 9;
+  repeated ExtractedPage pages = 10;
+}
+
+// Offsets count Unicode code points in the artifact's canonical text.
+message ExtractedPage {
+  uint32 page = 1;
+  uint64 start = 2;
+  uint64 end = 3;
+  string evidence_ref = 4;
+  string text = 5;
+}
 
 message ExecutionEvent {
   string execution_id = 1;

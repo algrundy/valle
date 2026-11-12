@@ -75,13 +75,18 @@ pub async fn build_workflow_plan(
                         native,
                         &target_binding.id,
                     )
-                    .map_err(|e| ControlPlaneError::Invalid(e.to_string()))?
-                    .is_some();
-                    if transform_target != route.transform_id.is_some() {
+                    .map_err(|e| ControlPlaneError::Invalid(e.to_string()))?;
+                    if transform_target.as_ref().is_some_and(|binding| binding.requires_provenance) {
+                        return Err(ControlPlaneError::Invalid(format!(
+                            "route `{}` cannot supply the paired capture required by `{}`",
+                            route.route_id, target_binding.id
+                        )));
+                    }
+                    if transform_target.is_some() != route.transform_id.is_some() {
                         return Err(ControlPlaneError::Invalid(format!(
                             "route `{}` {} a transform id",
                             route.route_id,
-                            if transform_target {
+                            if transform_target.is_some() {
                                 "targets a catalog transform service and must name"
                             } else {
                                 "does not target a catalog transform service and cannot name"

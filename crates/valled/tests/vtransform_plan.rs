@@ -179,6 +179,7 @@ fn vtransform_uses_the_existing_service_lane_and_pins_only_its_namespace() -> an
             },
             input_contract: ContractId::declared("document")?,
             output_contract: ContractId::declared("fact-candidate-v1")?,
+            requires_provenance: false,
         }]
     );
     Ok(())

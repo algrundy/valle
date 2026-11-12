@@ -23,8 +23,8 @@ This is an append-only assertion contract, separate from the older ClickHouse
 The shared transform catalog supports two explicit definition formats:
 
 - Schema 1 is the existing operator SQL definition. SQL execution remains a scaffold.
-- Schema 2 contains `fact_blueprint` and cannot contain SQL. The resident fact
-  binding executes only this declarative mode.
+- Schema 2 contains either `fact_blueprint` or `label_mapping` and cannot
+  contain SQL. The resident fact binding executes these declarative modes.
 
 Use the existing operator CLI, against the controller's configured database:
 
@@ -112,6 +112,29 @@ Fact IDs include the namespace, execution scope, exact definition, immutable
 source, source-row pointer and assertion content. A new definition revision
 produces separately attributable assertions; this first version does not
 supersede or retract previous assertions automatically.
+
+## Texas label mapping
+
+On the prepared dev stack with the fact resources already provisioned, run
+`python3 scripts/facts-dev.py images` and
+`python3 scripts/facts-dev.py deploy-texas` from the Valle root. The second
+command adds the `valle:vtransform@0.2.0` descriptor, activates
+`tec-coh-contribution-balance` in `local/texas-facts`, and deploys the
+[Texas fact binding](../crates/valled/examples/fact-blueprints/texas-filing-facts.val).
+This namespace is separate from the older USDOT service's catalog.
+
+A work request for `texas-filing-facts` and system `texas_facts` selects the
+definition by ID and carries the immutable `document-text-v1` reference
+followed by its `target-capture-v1` reference. Use the two objects recorded
+for the same Vux acquisition execution. Valled pins the revision and the
+fact service verifies both digests, checks the capture's PDF SHA-256 against
+the extracted document, and retains the exact capture reference with the
+page and span evidence. The read scopes for text and capture are configured
+separately in the binding.
+
+Use `valled schedule --file <work.json>` for the current dev proof. A direct
+route carries one output at a time. Joining the saved text and capture in
+Vux and automatically admitting that pair are follow-up work.
 
 ## Query contract
 

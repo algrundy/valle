@@ -306,23 +306,37 @@ pub struct TransformDefinition {
     pub sql: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fact_blueprint: Option<crate::fact_blueprints::FactBlueprint>,
+    /// The label-based alternative to `fact_blueprint` for page-addressed
+    /// document text. A schema 2 definition carries exactly one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_mapping: Option<crate::label_mappings::LabelMapping>,
 }
 
+/// The typed capture input for document mappings that read acquisition fields.
+pub const FACT_PROVENANCE_CONTRACT: &str = "target-capture-v1";
+
 impl TransformDefinition {
+    pub fn uses_fact_provenance(&self) -> bool {
+        self.label_mapping
+            .as_ref()
+            .is_some_and(crate::label_mappings::LabelMapping::uses_provenance)
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
         if self.schema_version == 2 {
             anyhow::ensure!(self.sql.is_empty(), "fact definitions cannot carry SQL");
-            let blueprint = self
-                .fact_blueprint
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("fact definition requires fact_blueprint"))?;
             validate_transform_identifier("transform id", &self.id)?;
             anyhow::ensure!(self.revision > 0, "transform revision must be positive");
-            return blueprint.validate();
+            return match (&self.fact_blueprint, &self.label_mapping) {
+                (Some(blueprint), None) => blueprint.validate(),
+                (None, Some(mapping)) => mapping.validate(),
+                _ => anyhow::bail!("fact definition requires exactly one of fact_blueprint or label_mapping"),
+            };
         }
         anyhow::ensure!(
             self.schema_version == TRANSFORM_DEFINITION_SCHEMA_VERSION
-                && self.fact_blueprint.is_none(),
+                && self.fact_blueprint.is_none()
+                && self.label_mapping.is_none(),
             "unsupported transform schema version or mixed definition modes"
         );
         validate_transform_identifier("transform id", &self.id)?;

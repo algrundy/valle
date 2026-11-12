@@ -8,10 +8,12 @@ mod actuate;
 mod client;
 mod config;
 mod observe;
+mod router;
 
 pub use actuate::K3sActuator;
 pub use client::{CommandOutput, KubectlProcessRunner, KubernetesCommandRunner};
 pub use config::K3sRuntimeConfig;
+pub use router::{RouterRuntimeConfig, render_router, router_name};
 
 #[cfg(test)]
 mod tests;
