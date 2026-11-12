@@ -511,6 +511,7 @@ message BlueprintTemplate {
   // Present when the blueprint runs missions; the request schema as JSON text.
   string mission_request_schema_json = 8;
   uint32 maximum_deadline_seconds = 9;
+  repeated string required_catalog_refs = 10;
 }
 
 message ApplyTemplateRequest {

@@ -133,6 +133,13 @@ pub fn summary(pack_id: &str, template: &BlueprintTemplate) -> proto::BlueprintT
         display_name: template.display_name.clone(),
         description: template.description.clone(),
         parameters_schema_json: template.parameters_schema.to_string(),
+        required_catalog_refs: template
+            .symbols
+            .iter()
+            .map(|symbol| symbol.catalog_ref.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
         defaults: Some(json_to_struct(&template.extract(&template.defaults()))),
         mission_request_schema_json: template
             .mission
