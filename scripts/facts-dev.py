@@ -244,19 +244,7 @@ def deploy():
     print(json.dumps({'definition':json.loads((STATE/'definition.json').read_text()),'submission':submitted},indent=2))
 
 
-def deploy_texas():
-    """Install a versioned two-input binding alongside the existing fact world."""
-    images = json.loads((STATE / 'images.json').read_text())
-    native = descriptor(images['facts'], upload_schema('0.2.0'))
-    native['version'] = '0.2.0'
-    native['accepts'] = ['document-text-v1', 'target-capture-v1']
-    native['catalog']['reference'] = 'catalog/document-label-facts'
-    native['catalog']['display_name'] = 'Document label facts'
-    native['catalog']['inputs'] = [
-        {'name': contract, 'label': contract, 'description': '', 'contract': contract,
-         'required': True, 'multiple': False}
-        for contract in native['accepts']
-    ]
+def install_fact_descriptor(native, control_image):
     config = json.loads(kc('get', 'configmap', 'valle-valled-env', '-o', 'json'))
     key = 'VALLED_NATIVE_SERVICE_DESCRIPTORS_JSON'
     descriptors = json.loads(config['data'][key])
@@ -270,10 +258,27 @@ def deploy_texas():
     }))
     revision = hashlib.sha256(json.dumps(native, sort_keys=True).encode()).hexdigest()
     kc('patch', CONTROLLER, '--type=strategic', '-p', json.dumps({'spec': {'template': {
-        'metadata': {'annotations': {'valle.dev/texas-facts-config-digest': revision}},
-        'spec': {'containers': [{'name': 'valle-valled', 'image': images['control']}]},
+        'metadata': {'annotations': {'valle.dev/facts-extension-config-digest': revision}},
+        'spec': {'containers': [{'name': 'valle-valled', 'image': control_image}]},
     }}}))
     kc('rollout', 'status', CONTROLLER, '--timeout=180s')
+    return revision
+
+
+def deploy_texas():
+    """Install a versioned two-input binding alongside the existing fact world."""
+    images = json.loads((STATE / 'images.json').read_text())
+    native = descriptor(images['facts'], upload_schema('0.2.0'))
+    native['version'] = '0.2.0'
+    native['accepts'] = ['document-text-v1', 'target-capture-v1']
+    native['catalog']['reference'] = 'catalog/document-label-facts'
+    native['catalog']['display_name'] = 'Document label facts'
+    native['catalog']['inputs'] = [
+        {'name': contract, 'label': contract, 'description': '', 'contract': contract,
+         'required': True, 'multiple': False}
+        for contract in native['accepts']
+    ]
+    revision = install_fact_descriptor(native, images['control'])
     definition = SACT / 'runners/vtransform/facts/tec-coh-contribution-balance.json'
     definition_path = '/tmp/texas-facts-definition.json'
     world_path = '/tmp/texas-facts-world.val'
@@ -295,11 +300,39 @@ def deploy_texas():
         execute(CONTROLLER, 'rm', '-f', definition_path, world_path)
 
 
+def deploy_query():
+    """Upgrade the standalone document-facts reader on the prepared dev stack."""
+    images = json.loads((STATE / 'images.json').read_text())
+    # Apply the ledger migration with the existing bootstrap job and role.
+    # The existing service resources are already installed.
+    provision(images['facts'], credentials())
+    native = descriptor(images['facts'], upload_schema('0.1.1'))
+    native['version'] = '0.1.1'
+    revision = install_fact_descriptor(native, images['control'])
+    source = (ROOT / 'crates/valled/examples/fact-blueprints/document-facts.val').read_bytes()
+    original = b'uses: valle:vtransform@0.1.0'
+    if source.count(original) != 1:
+        raise RuntimeError('Unexpected document-facts example service version')
+    world = source.replace(original, b'uses: valle:vtransform@0.1.1')
+    path = '/tmp/facts-query-world.val'
+    try:
+        execute(CONTROLLER, 'sh', '-c', 'cat > "$1"', 'sh', path, data=world)
+        key = 'facts-query-' + hashlib.sha256(world + revision.encode()).hexdigest()[:24]
+        submission = json.loads(execute(CONTROLLER, 'valled', 'submit', '--file', path,
+            '--idempotency-key', key, '--wait-seconds', '180'))
+        if submission.get('wait', {}).get('result', {}).get('status') != 'compiled':
+            raise RuntimeError('Query-capable document-facts world did not activate')
+        save(STATE / 'query-submission.json', submission)
+        print(json.dumps(submission, indent=2))
+    finally:
+        execute(CONTROLLER, 'rm', '-f', path)
+
+
 def main():
     sys.dont_write_bytecode=True
     os.umask(0o077);STATE.mkdir(parents=True,exist_ok=True)
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command',choices=['images','deploy','prove','deploy-texas'])
+    parser.add_argument('command',choices=['images','deploy','prove','deploy-texas','deploy-query'])
     args=parser.parse_args()
     import fcntl
     with (STATE/'operation.lock').open('a') as lock:
@@ -307,6 +340,7 @@ def main():
         if args.command=='images':images()
         elif args.command=='deploy':deploy()
         elif args.command=='deploy-texas':deploy_texas()
+        elif args.command=='deploy-query':deploy_query()
         else:
             import importlib.util
             spec=importlib.util.spec_from_file_location('facts_proof',ROOT/'scripts/facts-proof.py')

@@ -430,7 +430,7 @@ async fn stdio_fact_query_preserves_scope_cursors_review_status_and_safe_errors(
         .write(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
         .await;
     let page = client.request(2, "tools/call", json!({"name":"valle_query_facts", "arguments":{
-        "subject":"document:test", "predicate":"mentions_identifier", "after":"fact:previous", "limit":1}})).await;
+        "subject":"document:test", "predicate":"mentions_identifier", "object":"usdot:913300", "after":"fact:previous", "limit":1}})).await;
     assert_eq!(page["result"]["isError"], false);
     let content = &page["result"]["structuredContent"];
     assert_eq!(content["facts"][0]["review_status"], "unreviewed");
@@ -440,6 +440,7 @@ async fn stdio_fact_query_preserves_scope_cursors_review_status_and_safe_errors(
     let requests = facts.observed.lock().unwrap().clone();
     assert_eq!(requests[0].space_id, "case-a");
     assert_eq!(requests[0].subject.as_deref(), Some("document:test"));
+    assert_eq!(requests[0].object.as_deref(), Some("usdot:913300"));
     assert_eq!(requests[0].after.as_deref(), Some("fact:previous"));
     for args in [
         json!({"limit":51}),

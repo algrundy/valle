@@ -64,18 +64,29 @@ def main():
     for name in ['vapi', 'valle-mcp']:
         if not (ROOT / 'target/debug' / name).is_file():
             raise RuntimeError('Build vapi and valle-mcp first; see docs/wallace-mcp.md')
-    # The example plan fixes the intended deployment; never select another
-    # world's service merely because its pod happens to be ready first.
+    # Prefer the upgraded standalone reader when its installation has a
+    # receipt. It reads the same facts-lab namespace as the PDF fact runner.
     kc = ['kubectl', '--namespace', NAMESPACE, '--request-timeout=10s']
-    if args.full_vapi:
-        plan = json.loads(run([*kc, 'exec', 'deployment/valle-valled', '--', 'valled',
-                               'workflow-plan', '--world-id', 'pdf-acquisition']))
+    query_receipt = STATE.parent / 'facts/query-submission.json'
+    if query_receipt.is_file():
+        submission = json.loads(query_receipt.read_text())
+        status = json.loads(run([*kc, 'exec', 'deployment/valle-valled', '--', 'valled',
+                                 'status', '--submission-id', submission['submission_id']]))
+        deployment = next(d['deployment_id'] for d in status['deployments']
+                          if d['system_id'] == 'document-facts' and d['status'] == 'healthy')
+        binding = 'document_facts'
     else:
-        plan = json.loads((STATE.parent / 'pdf-acquisition/workflow-plan.json').read_text())
-    deployment = plan['deployment_id']
-    route = next(r for r in plan['routes'] if r['id'] == 'prose-to-facts')
-    binding = route['to_binding_id']
-    pods = json.loads(run([*kc, 'get', 'pods', '-l', f'valle.dev/deployment-id={deployment}', '-o', 'json']))['items']
+        if args.full_vapi:
+            plan = json.loads(run([*kc, 'exec', 'deployment/valle-valled', '--', 'valled',
+                                   'workflow-plan', '--world-id', 'pdf-acquisition']))
+        else:
+            plan = json.loads((STATE.parent / 'pdf-acquisition/workflow-plan.json').read_text())
+        deployment = plan['deployment_id']
+        route = next(r for r in plan['routes'] if r['id'] == 'prose-to-facts')
+        binding = route['to_binding_id']
+    pods = json.loads(run([*kc, 'get', 'pods', '-l',
+                           f'valle.dev/deployment-id={deployment},valle.dev/runner-id={binding}',
+                           '-o', 'json']))['items']
     pod = next(p for p in pods if not p['metadata'].get('deletionTimestamp')
                and any('sact/vtransform@' in c['image'] for c in p['spec']['containers'])
                and any(c['type'] == 'Ready' and c['status'] == 'True' for c in p['status'].get('conditions', [])))
@@ -143,6 +154,13 @@ def main():
                 assert fact['review_status'] == 'unreviewed'
                 assert fact['evidence']['page'] == 1 and fact['evidence']['text'] == 'USDOT# 913300'
                 assert not known['evidence_content_verified_by_this_tool']
+                if query_receipt.is_file():
+                    exact = query('known-object', '--object', 'usdot:913300', '--predicate', 'mentions_identifier')
+                    assert any(f['fact_id'] == fact['fact_id'] for f in exact['facts'])
+                    assert all(f['object'] == 'usdot:913300' for f in exact['facts'])
+                    assert exact['next_after'] is None
+                    no_object = query('unknown-object', '--object', 'usdot:913300-no-match')
+                    assert no_object['facts'] == [] and no_object['next_after'] is None
                 empty = query('unknown-source', '--subject', 'document:sha256:' + '0' * 64)
                 assert empty['facts'] == [] and empty['next_after'] is None
                 all_facts = query('all-facts', '--limit', '50')['facts']

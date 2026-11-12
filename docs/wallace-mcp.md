@@ -48,13 +48,13 @@ Wallace / another MCP client
   → stored assertions in the fact ledger
 ```
 
-`valle_query_facts` accepts optional exact `subject` and `predicate` filters,
+`valle_query_facts` accepts optional exact `subject`, `predicate`, and `object` filters,
 an optional `after` cursor, and `limit` (default 10, range 1–50). Omit filters
 to browse. Copy IDs and predicates from results; do not invent their meanings.
 For example, tool arguments can be:
 
 ```json
-{"predicate":"mentions_identifier","limit":5}
+{"predicate":"mentions_identifier","object":"usdot:913300","limit":5}
 ```
 
 Results preserve the native `facts` and `next_after` page, including definition
@@ -85,7 +85,7 @@ and closes the local processes:
 
 ```sh
 python3 scripts/mcp-smoke.py --local-facts --tool facts --space facts-lab \
-  --predicate mentions_identifier --limit 5 --print-result
+  --predicate mentions_identifier --object usdot:913300 --limit 5 --print-result
 ```
 
 For an MCP client that launches its own server, use this command instead of
@@ -208,6 +208,17 @@ contains only MCP messages; logs go to stderr. VAPI and its VGate catalog source
 must already be configured/running for catalog reads. The adapter never starts
 or redeploys them. MCP initialization/tool listing work even when VAPI is down;
 a tool call then reports a backend error, not an empty successful catalog.
+
+## Upgrade the local fact reader for exact object lookup
+
+From the Valle root on the prepared k3s dev stack, run
+`python3 scripts/facts-dev.py images` and
+`python3 scripts/facts-dev.py deploy-query`. This applies the fact index
+migration and promotes a query-capable revision of the standalone
+`document-facts` deployment in the same ledger scope. The acquisition world
+keeps its pinned runners. The local launcher uses the upgraded reader once
+its submission receipt is available. Restart its bridge and reload the
+Wallace tool schema after building the updated VAPI and MCP binaries.
 
 ## Start Valle, Vux and Wallace together
 

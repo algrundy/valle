@@ -13,6 +13,7 @@ message QueryFactsRequest {
   optional string predicate = 3;
   optional string after = 4;
   uint32 limit = 5; // 1–50; an explicit bound is required.
+  optional string object = 6; // Exact stored object value.
 }
 
 message QueryFactsResponse {

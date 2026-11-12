@@ -21,6 +21,7 @@ def main():
     parser.add_argument("--print-result", action="store_true")
     parser.add_argument("--subject")
     parser.add_argument("--predicate")
+    parser.add_argument("--object")
     parser.add_argument("--after")
     parser.add_argument("--limit", type=int, default=5)
     parser.add_argument("--report", type=Path)
@@ -76,7 +77,7 @@ def main():
         if sorted(names) != ["valle_list_capabilities", "valle_query_facts"]:
             raise RuntimeError("Unexpected MCP tool surface: " + repr(names))
         tool = "valle_query_facts" if args.tool == "facts" else "valle_list_capabilities"
-        arguments = ({"subject": args.subject, "predicate": args.predicate, "after": args.after,
+        arguments = ({"subject": args.subject, "predicate": args.predicate, "object": args.object, "after": args.after,
                       "limit": args.limit} if args.tool == "facts" else {"query": args.query, "limit": args.limit})
         result = request(3, "tools/call", {"name": tool, "arguments": arguments})
         report = {"server": initialized["serverInfo"], "tools": names, "result": result}

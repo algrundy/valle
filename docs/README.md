@@ -7,6 +7,7 @@ evidence for that run; verify the present deployment before relying on it.
 
 | Need | Guide |
 | --- | --- |
+| Understand the pieces and try the Texas hypothesis in Vux | [Investigation walkthrough](../../vux/docs/investigation-workflow.md) |
 | Bulk PDF ingestion, recovery and an explicit Wallace handoff | [Bulk reports](bulk-reports.md) |
 | Deploy versioned fact definitions and the resident fact service | [Fact service](fact-service.md) |
 | Find implemented capabilities and integration gaps | [Code map](code-map.md) |
@@ -30,10 +31,10 @@ They are not a combined list of prerequisites for bulk PDF ingestion.
 
 The [Docker runbook](deployment-runbook.md),
 [Vux deployment guide](vux-deployment.md) and [round-trip plans](valled-round-trip/README.md)
-remain referenced by the current workspace. They include older operating modes
-and concrete runtime acceptance requirements that still need review. The Vux
-launcher uses host controllers; the current pipeline guide uses cluster
-controllers. Choose one controller mode for a workflow.
+include older operating modes and runtime acceptance requirements. The
+Vux deployment guide describes an earlier host-controller setup. For the
+prepared in-cluster stack, use [the Valle launcher](../run-valle.sh) and the
+[k3s pipeline guide](k3s-pipeline.md).
 
 ## Keeping the working tree useful
 

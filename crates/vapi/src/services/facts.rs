@@ -137,7 +137,7 @@ fn validate(query: &QueryFactsRequest) -> Result<(), Status> {
     if !(1..=50).contains(&query.limit) {
         return Err(Status::invalid_argument("limit must be 1–50"));
     }
-    for value in [&query.subject, &query.predicate, &query.after]
+    for value in [&query.subject, &query.predicate, &query.object, &query.after]
         .into_iter()
         .flatten()
     {
@@ -148,13 +148,13 @@ fn validate(query: &QueryFactsRequest) -> Result<(), Status> {
     Ok(())
 }
 
-fn validate_page(bytes: &[u8], limit: u32) -> Result<(), Status> {
+fn validate_page(bytes: &[u8], query: &QueryFactsRequest) -> Result<(), Status> {
     let page: Value =
         serde_json::from_slice(bytes).map_err(|_| Status::data_loss("invalid fact page"))?;
     let facts = page["facts"]
         .as_array()
         .ok_or_else(|| Status::data_loss("invalid fact page"))?;
-    if facts.len() > limit as usize
+    if facts.len() > query.limit as usize
         || !(page
             .get("next_after")
             .is_some_and(|v| v.is_null() || v.is_string()))
@@ -173,6 +173,9 @@ fn validate_page(bytes: &[u8], limit: u32) -> Result<(), Status> {
             if !fact[name].is_string() {
                 return Err(Status::data_loss("invalid stored assertion"));
             }
+        }
+        if query.object.as_deref().is_some_and(|object| fact["object"].as_str() != Some(object)) {
+            return Err(Status::data_loss("fact service returned an assertion outside the object filter"));
         }
         if fact.get("evidence").is_none()
             || !fact["source"].is_object()
@@ -201,8 +204,11 @@ impl FactService for FactApi {
                 "fact query scope is not configured",
             ));
         }
-        let body = json!({"binding_id": backend.binding_id, "subject": query.subject, "predicate": query.predicate,
-                          "after": query.after, "limit": query.limit});
+        let mut body = json!({"binding_id": backend.binding_id, "subject": query.subject, "predicate": query.predicate,
+                              "after": query.after, "limit": query.limit});
+        if let Some(object) = &query.object {
+            body["object"] = json!(object);
+        }
         let operation = async {
             let mut response = backend
                 .client
@@ -255,7 +261,7 @@ impl FactService for FactApi {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            validate_page(&bytes, query.limit)?;
+            validate_page(&bytes, &query)?;
             Ok(Response::new(QueryFactsResponse { page_json: bytes }))
         };
         tokio::time::timeout(DEADLINE, operation)
@@ -359,6 +365,7 @@ mod tests {
             space_id: "test-space".into(),
             subject: Some("document:test".into()),
             predicate: Some("mentions_identifier".into()),
+            object: Some("usdot:913300".into()),
             after: Some("fact:previous".into()),
             limit: 1,
         })
@@ -378,7 +385,7 @@ mod tests {
         assert_eq!(
             server.join().unwrap(),
             json!({"binding_id":"pinned-binding", "subject":"document:test",
-            "predicate":"mentions_identifier", "after":"fact:previous", "limit":1})
+            "predicate":"mentions_identifier", "object":"usdot:913300", "after":"fact:previous", "limit":1})
         );
     }
 
@@ -438,6 +445,7 @@ mod tests {
             space_id: "test".into(),
             subject: None,
             predicate: None,
+            object: None,
             after: None,
             limit: 1,
         };
