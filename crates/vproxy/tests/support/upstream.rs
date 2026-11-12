@@ -14,6 +14,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub const HOST: &str = "upstream.test";
 pub const BIG_BYTES: usize = 3 * 1024 * 1024;
+/// Deterministic minimal PDF served at `/pages/filing.pdf`; includes CR/LF and
+/// a NUL so byte-exact archive checks catch any newline or text mangling.
+pub const FIXTURE_PDF: &[u8] = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\r\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\n\x00\r\ntrailer<</Root 1 0 R>>\n%%EOF\n";
 
 /// Last request headers seen per path.
 pub type HeaderLog = HashMap<String, Vec<(String, String)>>;
@@ -189,6 +192,18 @@ async fn serve(mut stream: Tls, recorder: Recorder) -> std::io::Result<()> {
                 )
             }
             "/pages/ok" | "/pages/other" => html(&format!("<html>{target} hit {hit}</html>")),
+            "/pages/filing" => html(
+                "<html><main><a id=\"get-pdf\" href=\"/pages/filing.pdf\">Download filing</a></main></html>",
+            ),
+            "/pages/filing.pdf" => response(
+                "200 OK",
+                &[
+                    ("content-type", "application/pdf".into()),
+                    ("content-disposition", "attachment; filename=\"filing.pdf\"".into()),
+                    ("set-cookie", "session=origin-session-cookie".into()),
+                ],
+                FIXTURE_PDF,
+            ),
             "/pages/load" => html(&format!("<html>{}</html>", "x".repeat(8 * 1024))),
             "/pages/head" if method == "HEAD" => {
                 let mut out =

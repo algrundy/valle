@@ -481,6 +481,16 @@ message ExecutionResult {
   // The entry system first, then every system the deployed routes reach.
   // `state` is completed only when all of them completed.
   repeated StageResult stages = 8;
+  ArchiveEvidence archive = 9;
+}
+
+message ArchiveEvidence {
+  string capture_id = 1;
+  string warc_record_id = 2;
+  string index_key = 3;
+  string parquet_key = 4;
+  uint64 parquet_row = 5;
+  string payload_sha256 = 6;
 }
 
 message ExtractedDocument {

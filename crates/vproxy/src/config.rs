@@ -84,6 +84,38 @@ pub struct ListenConfig {
     /// Loopback address for `/readyz` and `/metrics`.
     #[serde(default)]
     pub readiness_addr: Option<String>,
+    /// Authenticated CONNECT listener for Sact runners, scoped to one target.
+    #[serde(default)]
+    pub runner_egress: Option<RunnerEgressConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerEgressConfig {
+    /// TCP address runners reach (the only egress their network policy allows).
+    pub listen_addr: String,
+    /// File (mode 0600) holding the runner's proxy token.
+    pub token_file: PathBuf,
+    /// The one target alias whose host, redirect hosts and port may be tunnelled.
+    pub target: String,
+    /// Listener certificate and key (PEM). Required unless
+    /// `dangerous_local_test_mode` allows a plaintext listener.
+    #[serde(default)]
+    pub tls: Option<RunnerEgressTls>,
+    /// Vnet's evidence store and capture-ID index prefix for archived reads.
+    #[serde(default)]
+    pub archive_index: Option<StagingConfig>,
+    /// Recorded on runner captures; the policy also bounds what is accepted.
+    pub capture_policy: String,
+    pub user_agent_profile: String,
+    pub template: TemplateRef,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerEgressTls {
+    pub cert_file: PathBuf,
+    pub key_file: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -292,7 +324,7 @@ pub fn load(path: &Path) -> Result<Loaded> {
     Loaded::from_config(config)
 }
 
-fn read_private(path: &Path, label: &str) -> Result<String> {
+pub(crate) fn read_private(path: &Path, label: &str) -> Result<String> {
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(path)
         .with_context(|| format!("{label} file"))?
@@ -548,6 +580,29 @@ impl Loaded {
                 ensure!(!certs.is_empty(), "test CA file is empty");
                 test_cas.insert(alias.clone(), std::sync::Arc::new(certs.into_boxed_slice()));
             }
+        }
+
+        if let Some(runner) = &config.listen.runner_egress {
+            let target = config
+                .targets
+                .get(&runner.target)
+                .context("listen.runner_egress.target is not a configured target")?;
+            ensure!(
+                target.scheme == Scheme::Https,
+                "listen.runner_egress tunnels only https targets"
+            );
+            ensure!(
+                runner.tls.is_some() || config.dangerous_local_test_mode,
+                "listen.runner_egress needs tls unless dangerous_local_test_mode is set"
+            );
+            ensure!(
+                config.capture_policies.contains_key(&runner.capture_policy),
+                "listen.runner_egress.capture_policy is not configured"
+            );
+            ensure!(
+                config.user_agent_profiles.contains_key(&runner.user_agent_profile),
+                "listen.runner_egress.user_agent_profile is not configured"
+            );
         }
 
         let mut templates = BTreeMap::new();

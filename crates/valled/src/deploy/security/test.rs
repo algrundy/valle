@@ -1001,6 +1001,10 @@ world demo { version: 1.0.0
             serde_json::json!({}),
             serde_json::json!({ "headers": {}, "proxy_url": null }),
             serde_json::json!({ "base_url": "http://127.0.0.1:8080", "allow_http": true }),
+            serde_json::json!({
+                "proxy_token": "runner-egress-token-0123456789",
+                "proxy_ca_pem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+            }),
         ];
         for (index, change) in accepted.into_iter().enumerate() {
             let mut resource = records_api();
@@ -1068,6 +1072,22 @@ world demo { version: 1.0.0
                 "header",
             ),
             (serde_json::json!({ "headers": [] }), "headers"),
+            (
+                serde_json::json!({ "proxy_token": "target-secret-value" , "proxy_url": null }),
+                "proxy_token",
+            ),
+            (
+                serde_json::json!({ "proxy_token": "short" }),
+                "proxy_token",
+            ),
+            (
+                serde_json::json!({ "proxy_token": "target-secret-value has spaces" }),
+                "proxy_token",
+            ),
+            (
+                serde_json::json!({ "proxy_ca_pem": "not a certificate" }),
+                "proxy_ca_pem",
+            ),
             (
                 serde_json::json!({ "endpoint": "https://minio" }),
                 "unknown field `endpoint`",

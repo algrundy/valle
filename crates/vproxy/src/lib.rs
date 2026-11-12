@@ -7,9 +7,9 @@
 //!   bodies ([`staging`]) and publishes capture references for vnet;
 //! - an optional loopback readiness/metrics endpoint.
 //!
-//! In v1 vproxy itself makes the HTTPS request and captures the response. It
-//! does not implement browser CONNECT tunnelling: a tunnel carries encrypted
-//! bytes vproxy cannot record. Browser-side capture is separate work.
+//! - optionally, the runner listener ([`runner_egress`]): authenticated CONNECT
+//!   tunnels to one target for Sact runners, plus `POST /v1/captures`, which
+//!   stages the response a runner selected through the same manifest flow.
 pub mod config;
 pub mod egress;
 pub mod fetch;
@@ -17,6 +17,7 @@ pub mod instructions;
 pub mod limits;
 pub mod policy;
 pub mod resolve;
+pub mod runner_egress;
 pub mod staging;
 pub mod worker;
 
@@ -87,6 +88,8 @@ impl Dependencies {
 pub struct Handles {
     pub shared: Arc<fetch::Shared>,
     pub health: Arc<worker::Health>,
+    /// Present when `listen.runner_egress` is configured.
+    pub runner_egress: Option<Arc<runner_egress::TunnelCounters>>,
 }
 
 fn prepare_socket(path: &std::path::Path) -> Result<()> {
@@ -149,6 +152,10 @@ pub fn build_server(loaded: config::Loaded, deps: Dependencies) -> Result<(Serve
         resolver: deps.resolver,
         uds_path,
     });
+    let runner_egress = match shared.loaded.config.listen.runner_egress.clone() {
+        Some(settings) => Some(runner_egress_service(shared.clone(), &settings)?),
+        None => None,
+    };
     let health = Arc::new(worker::Health::default());
     let worker = background_service(
         "vproxy capture worker",
@@ -156,13 +163,60 @@ pub fn build_server(loaded: config::Loaded, deps: Dependencies) -> Result<(Serve
     );
     server.add_service(proxy);
     server.add_service(worker);
-    let handles = Handles { shared, health };
+    let runner_egress = runner_egress.map(|(service, counters)| {
+        server.add_service(service);
+        counters
+    });
+    let handles = Handles {
+        shared,
+        health,
+        runner_egress,
+    };
     if let Some(addr) = readiness_addr {
         let mut service = Service::new("vproxy readiness".into(), Readiness(handles.clone()));
         service.add_tcp(&addr);
         server.add_service(service);
     }
     Ok((server, handles))
+}
+
+/// The runner-facing listener as a Pingora service (TLS unless the config is in
+/// local test mode). Exposed so tests can run it without the capture worker.
+pub fn runner_egress_service(
+    shared: Arc<fetch::Shared>,
+    settings: &config::RunnerEgressConfig,
+) -> Result<(Service<runner_egress::RunnerEgress>, Arc<runner_egress::TunnelCounters>)> {
+    let app = runner_egress::RunnerEgress::new(shared)?;
+    let counters = app.counters.clone();
+    let mut service = Service::new("vproxy runner egress".into(), app);
+    match &settings.tls {
+        Some(tls) => service
+            .add_tls(
+                &settings.listen_addr,
+                tls.cert_file.to_str().context("cert_file must be UTF-8")?,
+                tls.key_file.to_str().context("key_file must be UTF-8")?,
+            )
+            .context("runner egress TLS listener")?,
+        None => service.add_tcp(&settings.listen_addr),
+    }
+    Ok((service, counters))
+}
+
+/// Shared state for the egress, worker and runner listener.
+pub fn shared(loaded: config::Loaded, deps: Dependencies) -> Arc<fetch::Shared> {
+    let limits = &loaded.config.limits;
+    Arc::new(fetch::Shared {
+        limits: limits::Limits::new(&loaded),
+        staging: staging::Staging::new(
+            deps.staging_store,
+            &loaded.config.staging.prefix,
+            limits.buffer_bytes_per_capture,
+        ),
+        uds_path: loaded.config.listen.uds_path.clone(),
+        loaded,
+        tickets: Default::default(),
+        resolver: deps.resolver,
+    })
 }
 
 /// `GET /readyz` (200 only when the broker is connected, no dependency pause is

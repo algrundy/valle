@@ -268,6 +268,8 @@ fn validate_http_target(alias: &str, resource: &serde_json::Value) -> anyhow::Re
                     | "base_url"
                     | "headers"
                     | "proxy_url"
+                    | "proxy_token"
+                    | "proxy_ca_pem"
                     | "allow_http"
             ),
             "http_target resource `{alias}` has unknown field `{key}`"
@@ -302,7 +304,27 @@ fn validate_http_target(alias: &str, resource: &serde_json::Value) -> anyhow::Re
         base.path() == "/",
         invalid("a base_url that is not an origin")
     );
-    checked_url("proxy_url")?;
+    let proxy = checked_url("proxy_url")?;
+    // Vproxy runner-egress credential and the CA for its TLS listener; both
+    // only make sense with a proxy.
+    if let Some(token) = fields.get("proxy_token") {
+        anyhow::ensure!(
+            proxy.is_some()
+                && token.as_str().is_some_and(|t| {
+                    (16..=1024).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_graphic())
+                }),
+            invalid("an invalid proxy_token")
+        );
+    }
+    if let Some(pem) = fields.get("proxy_ca_pem") {
+        anyhow::ensure!(
+            proxy.is_some()
+                && pem.as_str().is_some_and(|p| {
+                    p.len() <= 16384 && p.trim_start().starts_with("-----BEGIN CERTIFICATE-----")
+                }),
+            invalid("an invalid proxy_ca_pem")
+        );
+    }
     if let Some(headers) = fields.get("headers") {
         let headers = headers
             .as_object()

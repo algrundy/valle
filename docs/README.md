@@ -7,6 +7,7 @@ evidence for that run; verify the present deployment before relying on it.
 
 | Need | Guide |
 | --- | --- |
+| Run the Texas investigation and see where to resume | [Investigation happy path](investigation-happy-path.md) |
 | Understand the pieces and try the Texas hypothesis in Vux | [Investigation walkthrough](../../vux/docs/investigation-workflow.md) |
 | Bulk PDF ingestion, recovery and an explicit Wallace handoff | [Bulk reports](bulk-reports.md) |
 | Deploy versioned fact definitions and the resident fact service | [Fact service](fact-service.md) |

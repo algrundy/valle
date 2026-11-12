@@ -88,7 +88,8 @@
               "vhttp": {
                 "input_contract": "target-job-v1",
                 "output_contract": "target-capture-v1",
-                "target_connection_id": "tec-efile",
+                "target_connection_id": "tec-efile-archive",
+                "require_archive": true,
                 "store_connection_id": "minio-primary",
                 "store_id": "primary",
                 "bucket": "valle-evidence",

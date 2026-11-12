@@ -19,7 +19,7 @@ use valled::{
 };
 
 use crate::proto::{
-    ExecutionEvent, ExecutionResult, ExtractedDocument, ExtractedPage, GetExecutionResultRequest,
+    ArchiveEvidence, ExecutionEvent, ExecutionResult, ExtractedDocument, ExtractedPage, GetExecutionResultRequest,
     ScheduleDocumentRequest, ScheduleDocumentResponse, ScheduleTargetRequest, StageResult,
     TypedObjectReference, WatchExecutionRequest, execution_service_server::ExecutionService,
 };
@@ -29,6 +29,7 @@ use crate::services::missions::{MinioBuckets, typed_reference};
 /// Largest `document-text-v1` artifact read back for display. Matches the
 /// Vextract output limit the Investigation pipeline deploys with.
 const MAX_DOCUMENT_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TARGET_CAPTURE_BYTES: u64 = 8 * 1024 * 1024;
 const DOCUMENT_TEXT: &str = "document-text-v1";
 const TARGET_JOB: &str = "target-job-v1";
 const MAX_TARGET_PATH: usize = 1024;
@@ -201,6 +202,7 @@ impl ExecutionService for ExecutionApi {
         // another workspace or a retired deployment reads nothing.
         let entry = pipeline_entry(&repository, &request.space_id, &request.world_id, deployment_id, None)
             .await?;
+        let archive_required = target_binding(&entry).is_ok_and(|binding| binding.require_archive);
         let jetstream = jetstream().await?;
         let mut result = ExecutionResult {
             job_id: request.job_id.clone(),
@@ -233,6 +235,10 @@ impl ExecutionService for ExecutionApi {
         let pending = result.stages.iter().find(|stage| stage.state == "pending");
         (result.state, result.message) = match (failed, pending) {
             (Some(stage), _) => ("failed".into(), format!("{}: {}", stage.system_id, stage.message)),
+            (None, Some(stage)) if stage.system_id == entry.runner_id && archive_required => (
+                "pending".into(),
+                "Waiting for the target fetch and WARC archive commit".into(),
+            ),
             (None, Some(stage)) if stage.system_id == entry.runner_id => (
                 "pending".into(),
                 "The worker has not reported a result for this job yet".into(),
@@ -251,6 +257,18 @@ impl ExecutionService for ExecutionApi {
                     .map(|output| typed_reference(output.contract.as_str(), &output.object)),
             );
         }
+        if archive_required && !envelopes.is_empty() {
+            let capture = envelopes[0].outputs.iter()
+                .find(|output| output.contract.as_str() == "target-capture-v1")
+                .ok_or_else(|| Status::data_loss("The archived acquisition did not report a capture"))?;
+            if capture.object.size_bytes() > MAX_TARGET_CAPTURE_BYTES {
+                return Err(Status::resource_exhausted("The target capture is too large to inspect"));
+            }
+            let objects = self.objects.as_ref().ok_or_else(|| {
+                Status::failed_precondition("Object storage is not configured")
+            })?;
+            result.archive = Some(archive_evidence(&objects.read_verified(&capture.object).await?)?);
+        }
         if let Some(output) = envelopes
             .iter()
             .flat_map(|envelope| &envelope.outputs)
@@ -266,6 +284,9 @@ impl ExecutionService for ExecutionApi {
             })?;
             let bytes = objects.read_verified(&output.object).await?;
             let mut document = extracted_document(&bytes)?;
+            if result.archive.as_ref().is_some_and(|archive| archive.payload_sha256 != document.source_sha256) {
+                return Err(Status::data_loss("Extracted document does not match the archived payload"));
+            }
             document.artifact = Some(typed_reference(DOCUMENT_TEXT, &output.object));
             result.document = Some(document);
         }
@@ -407,12 +428,58 @@ fn path_allowed(path: &str, allowed: &[String]) -> bool {
 
 #[derive(serde::Deserialize)]
 struct TargetBinding {
+    #[serde(default)]
+    require_archive: bool,
     allowed_paths: Vec<String>,
     #[serde(default = "default_methods")]
     methods: Vec<String>,
     store_id: String,
     bucket: String,
     input_prefix: String,
+}
+
+fn archive_evidence(bytes: &[u8]) -> Result<ArchiveEvidence, Status> {
+    #[derive(serde::Deserialize)]
+    struct Capture {
+        body_sha256: String,
+        archive: Receipt,
+    }
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        schema_version: u32,
+        capture_id: String,
+        warc_record_id: String,
+        index_key: String,
+        parquet: ParquetRow,
+        payload_sha256: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct ParquetRow {
+        key: String,
+        row: u64,
+    }
+
+    let capture: Capture = serde_json::from_slice(bytes)
+        .map_err(|_| Status::data_loss("The target capture has no valid archive receipt"))?;
+    let receipt = capture.archive;
+    let valid_digest = |value: &str| value.len() == 64
+        && value.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase());
+    if receipt.schema_version != 1
+        || !valid_digest(&receipt.capture_id)
+        || !valid_digest(&receipt.payload_sha256)
+        || receipt.payload_sha256 != capture.body_sha256
+        || receipt.warc_record_id.is_empty() || receipt.index_key.is_empty() || receipt.parquet.key.is_empty()
+    {
+        return Err(Status::data_loss("The archive receipt does not match the target capture"));
+    }
+    Ok(ArchiveEvidence {
+        capture_id: receipt.capture_id,
+        warc_record_id: receipt.warc_record_id,
+        index_key: receipt.index_key,
+        parquet_key: receipt.parquet.key,
+        parquet_row: receipt.parquet.row,
+        payload_sha256: receipt.payload_sha256,
+    })
 }
 
 fn default_methods() -> Vec<String> {
