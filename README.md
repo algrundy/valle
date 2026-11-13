@@ -31,8 +31,9 @@ fact query and OpenClaw tool discovery without opening Vux. Both modes register
 the two read-only tools in the local OpenClaw profile.
 
 The launcher uses the existing `pdf-acquisition` deployment and fact service.
-Closing Vux stops the launcher’s VAPI and VGate units. The cluster and Wallace
-services remain available. See [desktop launcher setup](docs/wallace-mcp.md#start-valle-vux-and-wallace-together).
+The launcher reuses running VAPI and VGate units. Closing Vux stops only the
+VAPI and VGate units this invocation started. The cluster and Wallace services
+remain available. See [desktop launcher setup](docs/wallace-mcp.md#start-valle-vux-and-wallace-together).
 
 Follow [k3s development](docs/k3s-development.md) for infrastructure and the initial
 worker deployment. Use [the deployed pipeline guide](docs/k3s-pipeline.md) for

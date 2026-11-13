@@ -13,7 +13,8 @@ mode=${1:-desktop}
 usage() {
   cat <<'HELP'
 Usage: run-valle.sh [--check]
-  Start VGate, VAPI, Wallace and the Vux desktop on the existing Valle k3s stack.
+  Start Wallace and the Vux desktop on the existing Valle k3s stack.
+  Reuse running VGate and VAPI services or start the ones that are missing.
   --check verifies catalog and fact reads plus OpenClaw discovery and exits.
 
 Requires the prepared k3s dev cluster and deployed pdf-acquisition world.
@@ -40,14 +41,18 @@ umask 077
 exec 9>"$state/desktop-launch.lock"
 flock -n 9 || die 'A Valle desktop launch is already running'
 
-for unit in valle-dev-vgate valle-dev-vapi; do
-  if systemctl --user is-active --quiet "$unit.service"; then
-    die "$unit is already running. Stop that launcher before starting this one."
-  fi
-done
-python3 - <<'PY'
+gate_running=false
+api_running=false
+systemctl --user is-active --quiet valle-dev-vgate.service && gate_running=true
+systemctl --user is-active --quiet valle-dev-vapi.service && api_running=true
+ports=()
+if ! "$gate_running"; then ports+=(8443); fi
+if ! "$api_running"; then ports+=(50051); fi
+python3 - "${ports[@]}" <<'PY'
 import socket
-for port in (8443, 50051):
+import sys
+
+for port in map(int, sys.argv[1:]):
     try:
         connection = socket.create_connection(('127.0.0.1', port), timeout=0.5)
     except OSError:
@@ -77,10 +82,20 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-started=(valle-dev-vgate)
-"$scripts/composer-dev.sh" vgate
-started=(valle-dev-vapi valle-dev-vgate)
-"$scripts/composer-dev.sh" vapi --facts
+if "$gate_running"; then
+  curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:8443/healthz ||
+    die 'Running VGate did not pass its health check. See journalctl --user -u valle-dev-vgate.'
+  printf 'Reusing running VGate\n'
+else
+  started=(valle-dev-vgate)
+  "$scripts/composer-dev.sh" vgate
+fi
+if "$api_running"; then
+  printf 'Reusing running VAPI\n'
+else
+  started+=(valle-dev-vapi)
+  "$scripts/composer-dev.sh" vapi --facts
+fi
 
 for tool in capabilities facts; do
   python3 "$scripts/mcp-smoke.py" --space facts-lab --vapi-url "$endpoint" --tool "$tool" --limit 1
@@ -118,5 +133,5 @@ if [[ "$mode" == --check ]]; then
   printf 'Valle catalog, fact query and OpenClaw discovery passed.\n'
 else
   PUBLIC_VAPI_URL="$endpoint" VUX_VALLE_API_URL="$endpoint" PUBLIC_VUX_DEMO_MODE=0 \
-    "$vux_root/run-vux.sh"
+    "$vux_root/run-vux.sh" 9>&-
 fi
