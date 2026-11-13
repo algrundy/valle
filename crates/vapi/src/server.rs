@@ -116,6 +116,18 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
         execution = execution.with_objects(objects.clone());
         missions = missions.with_objects(objects);
     }
+    // Vapi is the single page-index writer: the consumer shares this
+    // process's index, so no second Tantivy writer ever opens the directory.
+    if execution.indexes_completions()
+        && !std::env::var("VAPI_PAGE_INDEX_CONSUMER").is_ok_and(|value| value == "false")
+    {
+        let nats_url =
+            std::env::var("NATS_URL").unwrap_or_else(|_| "nats://127.0.0.1:4222".into());
+        tokio::spawn(crate::services::page_index::supervise(
+            execution.clone(),
+            nats_url,
+        ));
+    }
     let (health_reporter, health_service) = tonic_health::server::health_reporter();
     health_reporter
         .set_serving::<QueryServiceServer<QueryApi>>()

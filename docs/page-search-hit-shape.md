@@ -1,6 +1,6 @@
 # Page search: observed hit shape (unit 1 proof)
 
-Source: `crates/vapi/src/services/page_search.rs`, test
+Source: `crates/vapi/src/services/execution.rs`, test
 `real_texas_filings_hit_page_two_and_stay_scoped`, run against the real
 Vextract `document-text-v1` artifacts for Texas filings 101035303 and 101040189.
 
@@ -54,10 +54,12 @@ Field notes for unit 2 (open the exact page):
 
 `ExecutionService` in `crates/vapi/proto/valle/v1/vapi.proto`:
 
-- `IndexExecutionResult{result: GetExecutionResultRequest, filing_id}` is the only
-  explicit indexing operation. The completed `GetExecutionResult` path also
-  indexes the verified extraction into the receipt's `space_id`. An expected
-  filing ID is checked against the capture.
+- Vroster queues completed outputs that opt into indexing. Vapi verifies the
+  capture and extraction before writing the page index. `GetExecutionResult`
+  reads the result without writing the index.
+- `IndexExecutionResult{result: GetExecutionResultRequest, filing_id}` also
+  requires a deployment that opted that output in. An expected filing ID is
+  checked against the capture.
 - `SearchPages{space_id, filing_id, query ≤256 bytes, limit (0→10, ≤50)}` returns `PageHit`s
   with the shape above.
 - `ReadPage{space_id, filing_id, artifact_id, page}` looks up the artifact
@@ -69,5 +71,5 @@ The live index persists under `VAPI_PAGE_INDEX_DIR`. The examples above show
 the original fixture hit shape. Live hits also include the world, execution,
 and typed contribution balance when the Texas rule produces one.
 
-Live proof: `crates/vapi/tests/page_search_live.rs` (design run in
-`investigation-16dce18d-…`, holdout in `texas-holdout-204943`).
+See [the Texas page search workflow](page-search-happy-path.md) for the
+Wallace proof and the live regression that replays actual outbox requests.

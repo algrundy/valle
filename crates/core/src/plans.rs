@@ -35,6 +35,12 @@ pub struct TramPlan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<OutboundRoute>,
 
+    /// Outputs of bindings on this runner that the world opted into
+    /// workspace page indexing. Empty, and omitted, for every plan that
+    /// predates the opt-in or does not select one: indexing is off by default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_index: Vec<PageIndexOutput>,
+
     pub transport: TransportPlan,
     pub security: SecurityPlan,
     pub audit: AuditPlan,
@@ -67,6 +73,14 @@ pub struct OutboundRoute {
     /// Valled pins the active revision when it admits each job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform_id: Option<String>,
+}
+
+/// One binding output pinned for workspace page indexing.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageIndexOutput {
+    pub binding_id: String,
+    pub contract: ContractId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

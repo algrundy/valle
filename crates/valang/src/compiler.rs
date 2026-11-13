@@ -6,7 +6,7 @@ use crate::{
     value::Value,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -551,13 +551,26 @@ fn lower_world(
         })
         .collect::<Result<Vec<_>, CompileError>>()?;
     let routes = route_list(opt(declaration, "routes"), declaration, source)?;
+    let page_index = page_index_list(opt(declaration, "page-index"), declaration, source)?;
     let configuration = extras(declaration, "world")
         .into_iter()
         .map(|(key, value)| (key, to_config(&value)))
         .collect();
     // A world without routes keeps the exact digest input it had before
-    // routes existed, so adding the field re-digests nothing.
-    let encoded = if routes.is_empty() {
+    // routes existed, so adding the field re-digests nothing. The same holds
+    // for `page-index`.
+    let encoded = if !page_index.is_empty() {
+        serde_json::to_vec(&(
+            &declaration.name,
+            &version,
+            &systems,
+            &facts,
+            scope,
+            &configuration,
+            &routes,
+            &page_index,
+        ))
+    } else if routes.is_empty() {
         serde_json::to_vec(&(
             &declaration.name,
             &version,
@@ -585,10 +598,93 @@ fn lower_world(
         facts,
         scope,
         routes,
+        page_index,
         configuration,
         digest: digest(&encoded),
         source_location: declaration.location,
     })
+}
+
+/// Lowers `page-index: [{from: <system>, contract: document-text-v1}]`.
+///
+/// Whether `from` is bound and writes the contract is Valled's check, as for
+/// routes. This pass fixes the shape and the one indexable contract.
+fn page_index_list(
+    value: Option<&Value>,
+    declaration: &ParsedDeclaration,
+    source: &str,
+) -> Result<Vec<PageIndexManifest>, CompileError> {
+    let entries = match value {
+        None => return Ok(Vec::new()),
+        Some(Value::List(entries)) => entries,
+        Some(other) => {
+            return err(
+                declaration,
+                source,
+                format!("`page-index` must be a list, found {}", other.kind_name()),
+            );
+        }
+    };
+    let mut seen = BTreeSet::new();
+    let mut pins = Vec::new();
+    for entry in entries {
+        let Some(fields) = entry.as_object() else {
+            return err(
+                declaration,
+                source,
+                "each page-index entry must be an object".into(),
+            );
+        };
+        if let Some(key) = fields
+            .keys()
+            .find(|key| !["from", "contract"].contains(&key.as_str()))
+        {
+            return err(
+                declaration,
+                source,
+                format!("unknown page-index field `{key}`; expected `from` and `contract`"),
+            );
+        }
+        let text = |key: &str| {
+            fields
+                .get(key)
+                .and_then(Value::as_text)
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    CompileError::new(
+                        format!("page-index requires text field `{key}`"),
+                        source,
+                        declaration.location.offset,
+                    )
+                })
+        };
+        let pin = PageIndexManifest {
+            from: text("from")?,
+            contract: text("contract")?,
+        };
+        if pin.contract != PAGE_INDEX_CONTRACT {
+            return err(
+                declaration,
+                source,
+                format!(
+                    "page-index cannot select `{}`; only `{PAGE_INDEX_CONTRACT}` outputs can be indexed",
+                    pin.contract
+                ),
+            );
+        }
+        if !seen.insert((pin.from.clone(), pin.contract.clone())) {
+            return err(
+                declaration,
+                source,
+                format!(
+                    "page-index selects `{}` from `{}` twice",
+                    pin.contract, pin.from
+                ),
+            );
+        }
+        pins.push(pin);
+    }
+    Ok(pins)
 }
 
 /// Lowers `routes: [{id: ..., from: ..., to: ..., contract: ..., delivery: ...}]`.

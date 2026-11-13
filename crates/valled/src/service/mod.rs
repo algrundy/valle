@@ -503,6 +503,7 @@ mod tests {
             }],
             systems: vec![],
             routes: vec![],
+            page_index: vec![],
             transport: TransportPlan {
                 input: InputTransport::Local,
                 output: OutputTransport::Stdout,
@@ -609,6 +610,7 @@ mod tests {
                 native_service: None,
                 transform_id: None,
             }],
+            page_index: vec![],
         };
         let workflow_state = Some(WorkflowState {
             plan: workflow_plan.clone(),

@@ -120,6 +120,9 @@
           "label": "vextract",
           "catalog_ref": "catalog/vextract",
           "settings": {
+            "page_index": {
+              "output": "document-text-v1"
+            },
             "document_text": {
               "vextract": {
                 "space_id": "valle:public",

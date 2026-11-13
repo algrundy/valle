@@ -14,32 +14,40 @@ use tantivy::{
     snippet::SnippetGenerator,
 };
 
-use prost::Message;
-
-use crate::proto::{ExtractedDocument, TypedObjectReference};
+pub type Error = tantivy::TantivyError;
+pub type Result<T> = tantivy::Result<T>;
 
 const WRITER_HEAP_BYTES: usize = 50_000_000;
 
-/// Who indexed this artifact. The filing ID comes from the caller's
-/// provenance; the artifact itself does not carry one.
-pub(crate) struct PageSource<'a> {
+/// Scope and reference for the verified extraction being indexed.
+pub struct PageSource<'a> {
     pub workspace_id: &'a str,
     pub world_id: &'a str,
     pub execution_id: &'a str,
     pub filing_id: &'a str,
-    pub balance: Option<&'a crate::proto::PageBalance>,
-    pub document: &'a ExtractedDocument,
+    pub artifact_id: &'a str,
+    pub artifact_digest: Option<&'a str>,
+    /// Opaque reference encoded by the caller. Search only stores it for lookup.
+    pub artifact_ref: Option<&'a [u8]>,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub(crate) struct PageHit {
+pub struct Page<'a> {
+    pub number: u32,
+    pub start: u64,
+    pub end: u64,
+    pub evidence_ref: &'a str,
+    pub text: &'a str,
+    /// Optional result metadata interpreted by the caller.
+    pub metadata: Option<&'a [u8]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageHit {
     pub workspace_id: String,
     pub world_id: String,
     pub execution_id: String,
     pub filing_id: String,
     pub artifact_id: String,
-    /// `<algorithm>:<hex>` of the verified artifact object, when the
-    /// artifact reference supplied one.
     pub artifact_digest: Option<String>,
     pub page: u32,
     /// The artifact's page locator, exactly as extracted.
@@ -49,8 +57,7 @@ pub(crate) struct PageHit {
     pub end: u64,
     /// Matched fragment with layout whitespace collapsed for display.
     pub snippet: String,
-    #[serde(skip_serializing)]
-    pub balance: Option<crate::proto::PageBalance>,
+    pub metadata: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy)]
@@ -68,10 +75,10 @@ struct Fields {
     start: Field,
     end: Field,
     text: Field,
-    balance: Field,
+    metadata: Field,
 }
 
-pub(crate) struct PageIndex {
+pub struct PageIndex {
     index: Index,
     reader: IndexReader,
     writer: IndexWriter,
@@ -79,7 +86,7 @@ pub(crate) struct PageIndex {
 }
 
 impl PageIndex {
-    pub(crate) fn open(path: Option<&std::path::Path>) -> tantivy::Result<Self> {
+    pub fn open(path: Option<&std::path::Path>) -> Result<Self> {
         let mut schema = Schema::builder();
         let fields = Fields {
             key: schema.add_text_field("key", STRING),
@@ -95,7 +102,8 @@ impl PageIndex {
             start: schema.add_u64_field("start", STORED),
             end: schema.add_u64_field("end", STORED),
             text: schema.add_text_field("text", TEXT | STORED),
-            balance: schema.add_bytes_field("contribution_balance", STORED),
+            // Keep the existing field name so indexes written by Vapi reopen in place.
+            metadata: schema.add_bytes_field("contribution_balance", STORED),
         };
         let schema = schema.build();
         let index = match path {
@@ -115,72 +123,75 @@ impl PageIndex {
         })
     }
 
-    /// Replaces every page previously indexed for this workspace, filing and
-    /// artifact, then commits. Returns the number of pages indexed.
-    pub(crate) fn index(&mut self, source: &PageSource<'_>) -> tantivy::Result<usize> {
+    /// Indexes an immutable extraction. Replaying the same workspace, world,
+    /// filing and artifact returns the existing page count without writing again.
+    pub fn index<'a>(
+        &mut self,
+        source: &PageSource<'_>,
+        pages: impl ExactSizeIterator<Item = Page<'a>>,
+    ) -> Result<usize> {
         let f = self.fields;
-        let document = source.document;
+        let page_count = pages.len();
         let key = artifact_key(
             source.workspace_id,
             source.filing_id,
-            &document.artifact_id,
+            source.artifact_id,
             source.world_id,
         );
-        let digest = document
-            .artifact
-            .as_ref()
-            .and_then(artifact_digest)
-            .unwrap_or_default();
-        let key_query =
-            TermQuery::new(Term::from_field_text(f.key, &key), IndexRecordOption::Basic);
+        let term = Term::from_field_text(f.key, &key);
+        let key_query = TermQuery::new(term.clone(), IndexRecordOption::Basic);
         if self
             .reader
             .searcher()
             .search(&key_query, &tantivy::collector::Count)?
-            == document.pages.len()
+            == page_count
         {
-            return Ok(document.pages.len());
+            return Ok(page_count);
         }
-        self.writer.delete_term(Term::from_field_text(f.key, &key));
-        for page in &document.pages {
+
+        self.writer.delete_term(term);
+        for page in pages {
             let mut doc = TantivyDocument::default();
             doc.add_text(f.key, &key);
             doc.add_text(f.workspace_id, source.workspace_id);
             doc.add_text(f.world_id, source.world_id);
             doc.add_text(f.execution_id, source.execution_id);
             doc.add_text(f.filing_id, source.filing_id);
-            doc.add_text(f.artifact_id, &document.artifact_id);
-            doc.add_text(f.artifact_digest, &digest);
-            if let Some(reference) = &document.artifact {
-                doc.add_bytes(f.artifact_ref, &reference.encode_to_vec());
+            doc.add_text(f.artifact_id, source.artifact_id);
+            doc.add_text(
+                f.artifact_digest,
+                source.artifact_digest.unwrap_or_default(),
+            );
+            if let Some(reference) = source.artifact_ref {
+                doc.add_bytes(f.artifact_ref, reference);
             }
-            doc.add_u64(f.page, u64::from(page.page));
-            doc.add_text(f.evidence_ref, &page.evidence_ref);
+            doc.add_u64(f.page, u64::from(page.number));
+            doc.add_text(f.evidence_ref, page.evidence_ref);
             doc.add_u64(f.start, page.start);
             doc.add_u64(f.end, page.end);
-            doc.add_text(f.text, &page.text);
-            if let Some(balance) = source
-                .balance
-                .filter(|balance| balance.evidence_ref == page.evidence_ref)
-            {
-                doc.add_bytes(f.balance, &balance.encode_to_vec());
+            doc.add_text(f.text, page.text);
+            if let Some(metadata) = page.metadata {
+                doc.add_bytes(f.metadata, metadata);
             }
             self.writer.add_document(doc)?;
         }
         self.writer.commit()?;
         self.reader.reload()?;
-        Ok(document.pages.len())
+        Ok(page_count)
     }
 
     /// Pages in `workspace_id` / `filing_id` matching every term of `query`.
-    pub(crate) fn search(
+    pub fn search(
         &self,
         workspace_id: &str,
         filing_id: &str,
         query: &str,
         world_id: Option<&str>,
         limit: usize,
-    ) -> tantivy::Result<Vec<PageHit>> {
+    ) -> Result<Vec<PageHit>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let f = self.fields;
         let mut parser = QueryParser::for_index(&self.index, vec![f.text]);
         parser.set_conjunction_by_default();
@@ -203,10 +214,12 @@ impl PageIndex {
         }
         let scoped = BooleanQuery::new(clauses);
         let searcher = self.reader.searcher();
-        let snippets = SnippetGenerator::create(&searcher, &*text_query, f.text)?;
-        let mut snippets = snippets;
+        let mut snippets = SnippetGenerator::create(&searcher, &*text_query, f.text)?;
         snippets.set_max_num_chars(320);
-        let top = searcher.search(&scoped, &TopDocs::with_limit(limit * 4).order_by_score())?;
+        let top = searcher.search(
+            &scoped,
+            &TopDocs::with_limit(limit.saturating_mul(4)).order_by_score(),
+        )?;
         let hits: Vec<PageHit> = top
             .into_iter()
             .map(|(_, address)| {
@@ -234,14 +247,14 @@ impl PageIndex {
                     evidence_ref: text(f.evidence_ref),
                     start: number(f.start),
                     end: number(f.end),
-                    balance: doc
-                        .get_first(f.balance)
+                    metadata: doc
+                        .get_first(f.metadata)
                         .and_then(|v| v.as_bytes())
-                        .and_then(|bytes| crate::proto::PageBalance::decode(bytes).ok()),
+                        .map(<[u8]>::to_vec),
                     snippet: collapse_whitespace(snippets.snippet_from_doc(&doc).fragment()),
                 })
             })
-            .collect::<tantivy::Result<_>>()?;
+            .collect::<Result<_>>()?;
         let mut seen = std::collections::HashSet::new();
         Ok(hits
             .into_iter()
@@ -249,17 +262,15 @@ impl PageIndex {
             .take(limit)
             .collect())
     }
-}
 
-impl PageIndex {
     /// The verified artifact reference indexed under exactly this workspace,
     /// filing and artifact, if any.
-    pub(crate) fn artifact_ref(
+    pub fn artifact_ref(
         &self,
         workspace_id: &str,
         filing_id: &str,
         artifact_id: &str,
-    ) -> tantivy::Result<Option<TypedObjectReference>> {
+    ) -> Result<Option<Vec<u8>>> {
         let searcher = self.reader.searcher();
         let exact = |field, value| {
             (
@@ -285,18 +296,12 @@ impl PageIndex {
         Ok(doc
             .get_first(self.fields.artifact_ref)
             .and_then(|value| value.as_bytes())
-            .and_then(|bytes| TypedObjectReference::decode(bytes).ok()))
+            .map(<[u8]>::to_vec))
     }
 }
 
 fn artifact_key(workspace_id: &str, filing_id: &str, artifact_id: &str, world_id: &str) -> String {
     format!("{workspace_id}\u{1f}{filing_id}\u{1f}{artifact_id}\u{1f}{world_id}")
-}
-
-fn artifact_digest(reference: &TypedObjectReference) -> Option<String> {
-    let object = reference.object.as_ref()?;
-    (!object.digest_hex.is_empty())
-        .then(|| format!("{}:{}", object.digest_algorithm, object.digest_hex))
 }
 
 fn collapse_whitespace(text: &str) -> String {
@@ -306,136 +311,78 @@ fn collapse_whitespace(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::ImmutableObjectReference;
-    use crate::services::execution::extracted_document;
-
-    const WORKSPACE: &str = "workspace-texas-proof";
-    const EMPTY_WORKSPACE: &str = "workspace-empty";
-    const FILINGS: [&str; 2] = ["101035303", "101040189"];
-    const QUERY: &str = "contribution balance";
-
-    /// Real Vextract artifacts, named `<filing_id>.text.json`. The directory is
-    /// machine-specific, so it comes from the environment:
-    /// `VALLE_PAGE_SEARCH_ARTIFACTS=<dir> cargo test -p vapi page_search -- --ignored`
-    fn load(filing_id: &str) -> ExtractedDocument {
-        let dir = std::env::var("VALLE_PAGE_SEARCH_ARTIFACTS").expect(
-            "set VALLE_PAGE_SEARCH_ARTIFACTS to the directory of <filing>.text.json artifacts",
-        );
-        let bytes =
-            std::fs::read(format!("{dir}/{filing_id}.text.json")).expect("artifact readable");
-        let mut document = extracted_document(&bytes).expect("valid document-text-v1");
-        // Stands in for the reference `read_verified` checked these bytes against.
-        document.artifact = Some(TypedObjectReference {
-            contract: "document-text-v1".into(),
-            object: Some(ImmutableObjectReference {
-                digest_algorithm: "blake3".into(),
-                digest_hex: blake3::hash(&bytes).to_hex().to_string(),
-                size_bytes: bytes.len() as u64,
-                media_type: "application/json".into(),
-                ..Default::default()
-            }),
-        });
-        document
-    }
-
-    fn search_all(index: &PageIndex, workspace: &str) -> Vec<Vec<PageHit>> {
-        FILINGS
-            .iter()
-            .map(|filing| index.search(workspace, filing, QUERY, None, 10).unwrap())
-            .collect()
-    }
 
     #[test]
-    #[ignore = "needs real Vextract artifacts via VALLE_PAGE_SEARCH_ARTIFACTS"]
-    fn real_texas_filings_hit_page_two_and_stay_scoped() {
-        let documents: Vec<_> = FILINGS
-            .iter()
-            .map(|filing| (*filing, load(filing)))
-            .collect();
-        let mut index = PageIndex::open(None).unwrap();
-        let mut indexed = 0;
-        for (filing_id, document) in &documents {
-            indexed += index
-                .index(&PageSource {
-                    workspace_id: WORKSPACE,
-                    world_id: "texas-filing",
-                    execution_id: "run",
-                    filing_id,
-                    document,
-                    balance: None,
-                })
-                .unwrap();
+    fn pages_reopen_without_duplicates_and_keep_their_scoped_references() {
+        let dir = std::env::temp_dir().join(format!("vsearch-test-{}", uuid::Uuid::new_v4()));
+        let source = PageSource {
+            workspace_id: "investigation",
+            world_id: "texas",
+            execution_id: "exec-1",
+            filing_id: "101040189",
+            artifact_id: "artifact-1",
+            artifact_digest: Some("blake3:123"),
+            artifact_ref: Some(b"encoded artifact"),
+        };
+        let pages = || {
+            [Page {
+                number: 2,
+                start: 42,
+                end: 62,
+                evidence_ref: "pdf:sha256:123#page=2",
+                text: "contribution balance",
+                metadata: Some(b"encoded metadata"),
+            }]
+            .into_iter()
+        };
+        {
+            let mut index = PageIndex::open(Some(&dir)).unwrap();
+            assert_eq!(index.index(&source, pages()).unwrap(), 1);
+            assert_eq!(index.index(&source, pages()).unwrap(), 1);
+            assert_eq!(index.reader.searcher().num_docs(), 1);
         }
-        assert_eq!(indexed, 9 + 18, "one entry per extracted page");
 
-        let first = search_all(&index, WORKSPACE);
-        for ((filing_id, document), hits) in documents.iter().zip(&first) {
-            let hit = hits.iter().find(|hit| hit.page == 2).expect("page-2 hit");
-            let page = &document.pages[1];
-            assert_eq!(hit.workspace_id, WORKSPACE);
-            assert_eq!(hit.filing_id, *filing_id);
-            assert_eq!(hit.artifact_id, document.artifact_id);
-            assert_eq!(hit.evidence_ref, page.evidence_ref);
-            assert_eq!((hit.start, hit.end), (page.start, page.end));
-            let reference = document.artifact.as_ref().unwrap().object.as_ref().unwrap();
-            assert_eq!(
-                hit.artifact_digest.as_deref(),
-                Some(&*format!("blake3:{}", reference.digest_hex))
-            );
-            let snippet = hit.snippet.to_lowercase();
-            assert!(
-                snippet.contains("contribution") && snippet.contains("balance"),
-                "{}",
-                hit.snippet
-            );
-            assert!(
-                hits.iter().all(|hit| hit.filing_id == *filing_id),
-                "no cross-filing hits"
-            );
-        }
-        println!(
-            "observed hits: {}",
-            serde_json::to_string_pretty(&first).unwrap()
+        let index = PageIndex::open(Some(&dir)).unwrap();
+        let hits = index
+            .search(
+                "investigation",
+                "101040189",
+                "contribution balance",
+                Some("texas"),
+                10,
+            )
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        let hit = &hits[0];
+        assert_eq!((hit.page, hit.start, hit.end), (2, 42, 62));
+        assert_eq!(hit.evidence_ref, "pdf:sha256:123#page=2");
+        assert_eq!(hit.metadata.as_deref(), Some(&b"encoded metadata"[..]));
+        assert_eq!(
+            index
+                .artifact_ref(&hit.workspace_id, &hit.filing_id, &hit.artifact_id)
+                .unwrap()
+                .as_deref(),
+            source.artifact_ref,
         );
-
-        // The stacked "CONTRIBUTION / BALANCE" form label is not adjacent in
-        // reading order, so a strict phrase query finds nothing.
-        for filing_id in FILINGS {
+        for (space, filing, world) in [
+            ("empty", "101040189", Some("texas")),
+            ("investigation", "101035303", Some("texas")),
+            ("investigation", "101040189", Some("other-world")),
+        ] {
             assert!(
                 index
-                    .search(WORKSPACE, filing_id, "\"contribution balance\"", None, 10)
+                    .search(space, filing, "contribution balance", world, 10)
                     .unwrap()
                     .is_empty()
             );
         }
-
-        for (filing_id, document) in &documents {
+        assert_eq!(
             index
-                .index(&PageSource {
-                    workspace_id: WORKSPACE,
-                    world_id: "texas-filing",
-                    execution_id: "run",
-                    filing_id,
-                    document,
-                    balance: None,
-                })
-                .unwrap();
-        }
-        assert_eq!(
-            index.reader.searcher().num_docs(),
-            9 + 18,
-            "reindex replaces, never duplicates"
+                .artifact_ref("empty", "101040189", "artifact-1")
+                .unwrap(),
+            None
         );
-        assert_eq!(
-            search_all(&index, WORKSPACE),
-            first,
-            "reindex keeps hit identities and counts"
-        );
-
-        assert!(
-            search_all(&index, EMPTY_WORKSPACE)
-                .iter()
-                .all(Vec::is_empty)
-        );
+        drop(index);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

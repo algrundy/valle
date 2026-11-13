@@ -33,6 +33,8 @@ pub(crate) mod templates;
 #[cfg(test)]
 mod template_tests;
 #[cfg(test)]
+mod page_index_tests;
+#[cfg(test)]
 mod tests;
 mod validation;
 

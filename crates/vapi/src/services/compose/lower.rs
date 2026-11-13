@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     catalog,
+    catalog::ComponentMap,
     proto::{Composition, Diagnostic, Severity},
     services::compose::{
-        aux::{comma, settings_block, slug, symbol_anchor},
+        aux::{comma, page_index_output, settings_block, slug, symbol_anchor},
         proto::Lowering,
         validation::{aux::resolve_port, composition::is_entry},
     },
-    catalog::ComponentMap,
 };
 
 /// Turns a drawing into Valang.
@@ -51,9 +51,10 @@ pub fn lower_with_components(
     let mut routes: BTreeSet<(String, String, String)> = BTreeSet::new();
     let mut fed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for link in &composition.links {
-        let (Some(producer), Some(consumer)) =
-            (names.get(&link.from_symbol_id), names.get(&link.to_symbol_id))
-        else {
+        let (Some(producer), Some(consumer)) = (
+            names.get(&link.from_symbol_id),
+            names.get(&link.to_symbol_id),
+        ) else {
             continue;
         };
         let Some(port) = release_of(&link.from_symbol_id).and_then(|release| {
@@ -68,6 +69,7 @@ pub fn lower_with_components(
         routes.insert((producer.clone(), consumer.clone(), contract));
     }
 
+    let mut page_index: BTreeSet<(String, String)> = BTreeSet::new();
     let mut source = String::new();
     for symbol in &symbols {
         let release = catalog::find(&symbol.catalog_ref, components).ok_or_else(|| Diagnostic {
@@ -80,7 +82,8 @@ pub fn lower_with_components(
         let item = release.catalog();
         let component = catalog::component_reference(release);
         let name = &names[&symbol.id];
-        let resident = item.execution_mode == valle_core::components::ComponentExecutionMode::Resident;
+        let resident =
+            item.execution_mode == valle_core::components::ComponentExecutionMode::Resident;
 
         source.push_str(&format!("system {name} {{\n"));
         source.push_str("    version: 1.0.0\n");
@@ -126,6 +129,10 @@ pub fn lower_with_components(
         }
         source.push_str(&format!("    run-on: {}\n", item.default_pool));
 
+        if let Some(contract) = page_index_output(symbol, &item.outputs)? {
+            page_index.insert((name.clone(), contract));
+        }
+
         let settings = settings_block(symbol)?;
         if !settings.is_empty() {
             source.push_str("    with: {\n");
@@ -167,6 +174,15 @@ pub fn lower_with_components(
                 "        {{id: route-{}, from: {from}, to: {to}, contract: {contract}, delivery: direct}}\n",
                 index + 1
             ));
+        }
+        source.push_str("    ]\n");
+    }
+    // Only an explicit opt-in adds this field, so older compositions lower
+    // to the exact source (and digest) they always did.
+    if !page_index.is_empty() {
+        source.push_str("    page-index: [\n");
+        for (from, contract) in &page_index {
+            source.push_str(&format!("        {{from: {from}, contract: {contract}}}\n"));
         }
         source.push_str("    ]\n");
     }

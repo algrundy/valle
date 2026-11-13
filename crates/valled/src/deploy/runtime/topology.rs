@@ -57,6 +57,14 @@ const STREAMS: &[StreamSpec] = &[
         discard: async_nats::jetstream::stream::DiscardPolicy::New,
         max_age_zero: false,
     },
+    // Page-index requests wait here, durably, for the indexing consumer.
+    StreamSpec {
+        name: valle_core::workflow::PAGE_INDEX_STREAM,
+        subjects: &[valle_core::workflow::PAGE_INDEX_SUBJECT_WILDCARD],
+        retention: RetentionPolicy::Limits,
+        discard: async_nats::jetstream::stream::DiscardPolicy::New,
+        max_age_zero: true,
+    },
     StreamSpec {
         name: AUDIT_STREAM,
         subjects: &["valle.audit.>"],

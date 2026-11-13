@@ -2,6 +2,7 @@
 //! Valled resolves the active runner plan; the client supplies only an input.
 use std::{pin::Pin, sync::Arc};
 
+use prost::Message;
 use sqlx::PgPool;
 use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
@@ -20,14 +21,17 @@ use valled::{
 
 use crate::proto::{
     ArchiveEvidence, ExecutionEvent, ExecutionResult, ExtractedDocument, ExtractedPage, GetExecutionResultRequest,
-    IndexExecutionResultRequest, IndexExecutionResultResponse, ReadPageRequest, ReadPageResponse,
+    IndexExecutionResultRequest, IndexExecutionResultResponse, PageBalance, ReadPageRequest, ReadPageResponse,
     ListPageSearchesRequest, ListPageSearchesResponse, SavePageSearchRequest, SavedPageSearch,
     RunSavedSearchRequest, RunSavedSearchResponse, SearchPagesRequest, SearchPagesResponse, ScheduleDocumentRequest, ScheduleDocumentResponse, ScheduleTargetRequest, StageResult,
     TypedObjectReference, WatchExecutionRequest, execution_service_server::ExecutionService,
 };
 use valled::proto::deploy::DeploymentPlan;
+use vsearch::{Page, PageIndex, PageSource};
+
+pub mod page_index;
+
 use crate::services::missions::{MinioBuckets, typed_reference};
-use crate::services::page_search::{PageIndex, PageSource};
 
 /// Largest `document-text-v1` artifact read back for display. Matches the
 /// Vextract output limit the Investigation pipeline deploys with.
@@ -70,9 +74,72 @@ fn object_ref(object: &crate::proto::ImmutableObjectReference) -> Result<ObjectR
     .map_err(|_| corrupt())
 }
 
-fn search_error(error: tantivy::TantivyError) -> Status {
+fn search_error(error: vsearch::Error) -> Status {
     tracing::warn!(%error, "page index failed");
     Status::internal("The page index failed")
+}
+
+impl From<vsearch::PageHit> for crate::proto::PageHit {
+    fn from(hit: vsearch::PageHit) -> Self {
+        Self {
+            workspace_id: hit.workspace_id,
+            filing_id: hit.filing_id,
+            artifact_id: hit.artifact_id,
+            artifact_digest: hit.artifact_digest,
+            page: hit.page,
+            evidence_ref: hit.evidence_ref,
+            start: hit.start,
+            end: hit.end,
+            snippet: hit.snippet,
+            world_id: hit.world_id,
+            execution_id: hit.execution_id,
+            contribution_balance: hit
+                .metadata
+                .as_deref()
+                .and_then(|bytes| PageBalance::decode(bytes).ok()),
+        }
+    }
+}
+
+fn index_pages(
+    index: &mut PageIndex,
+    workspace_id: &str,
+    world_id: &str,
+    execution_id: &str,
+    filing_id: &str,
+    document: &ExtractedDocument,
+    balance: Option<&PageBalance>,
+) -> vsearch::Result<usize> {
+    let reference = document.artifact.as_ref().map(Message::encode_to_vec);
+    let digest = document
+        .artifact
+        .as_ref()
+        .and_then(|reference| reference.object.as_ref())
+        .filter(|object| !object.digest_hex.is_empty())
+        .map(|object| format!("{}:{}", object.digest_algorithm, object.digest_hex));
+    let metadata = balance.map(Message::encode_to_vec);
+    let pages = document.pages.iter().map(|page| Page {
+        number: page.page,
+        start: page.start,
+        end: page.end,
+        evidence_ref: &page.evidence_ref,
+        text: &page.text,
+        metadata: balance
+            .filter(|balance| balance.evidence_ref == page.evidence_ref)
+            .and(metadata.as_deref()),
+    });
+    index.index(
+        &PageSource {
+            workspace_id,
+            world_id,
+            execution_id,
+            filing_id,
+            artifact_id: &document.artifact_id,
+            artifact_digest: digest.as_deref(),
+            artifact_ref: reference.as_deref(),
+        },
+        pages,
+    )
 }
 
 #[derive(Clone, Default)]
@@ -101,6 +168,11 @@ impl ExecutionApi {
         self
     }
 
+    /// Whether this API can verify and index queued completions.
+    pub fn indexes_completions(&self) -> bool {
+        self.pool.is_some() && self.objects.is_some()
+    }
+
     fn saved_search_dir(&self, space_id: &str) -> Result<std::path::PathBuf, Status> {
         check_label(space_id, "A workspace ID is required")?;
         let path = self.page_index_path.as_ref().ok_or_else(|| Status::unavailable("Saved search storage is not configured"))?;
@@ -116,26 +188,10 @@ impl ExecutionApi {
         limit: usize,
     ) -> Result<Vec<crate::proto::PageHit>, Status> {
         let hits = self.with_pages(|index| index.search(space_id, filing_id, query, world_id, limit))?;
-        Ok(hits
-            .into_iter()
-            .map(|hit| crate::proto::PageHit {
-                workspace_id: hit.workspace_id,
-                filing_id: hit.filing_id,
-                artifact_id: hit.artifact_id,
-                artifact_digest: hit.artifact_digest,
-                page: hit.page,
-                evidence_ref: hit.evidence_ref,
-                start: hit.start,
-                end: hit.end,
-                snippet: hit.snippet,
-                world_id: hit.world_id,
-                execution_id: hit.execution_id,
-                contribution_balance: hit.balance,
-            })
-            .collect())
+        Ok(hits.into_iter().map(Into::into).collect())
     }
 
-    fn with_pages<T>(&self, run: impl FnOnce(&mut PageIndex) -> tantivy::Result<T>) -> Result<T, Status> {
+    fn with_pages<T>(&self, run: impl FnOnce(&mut PageIndex) -> vsearch::Result<T>) -> Result<T, Status> {
         let mut pages = self.pages.lock().map_err(|_| Status::internal("The page index is unavailable"))?;
         if pages.is_none() {
             *pages = Some(PageIndex::open(self.page_index_path.as_deref()).map_err(search_error)?);
@@ -144,8 +200,18 @@ impl ExecutionApi {
     }
 
     /// Resolves one admission receipt to its worker result, reading back the
-    /// verified `document-text-v1` artifact when one was produced.
+    /// verified `document-text-v1` artifact when one was produced. Reading a
+    /// result never writes the page index.
     async fn execution_result(&self, request: GetExecutionResultRequest) -> Result<ExecutionResult, Status> {
+        Ok(self.execution_result_verified(request).await?.0)
+    }
+
+    /// The result plus the verified bytes and deployed plan behind it, for the
+    /// explicit indexing RPC.
+    async fn execution_result_verified(
+        &self,
+        request: GetExecutionResultRequest,
+    ) -> Result<(ExecutionResult, Option<VerifiedText>), Status> {
         let pool = self.pool.as_ref().ok_or_else(|| {
             Status::failed_precondition("Local pipeline scheduling is not enabled")
         })?;
@@ -235,11 +301,15 @@ impl ExecutionApi {
         } else if archive_required && !envelopes.is_empty() {
             return Err(Status::data_loss("The archived acquisition did not report a capture"));
         }
-        if let Some(output) = envelopes
-            .iter()
-            .flat_map(|envelope| &envelope.outputs)
-            .find(|output| output.contract.as_str() == DOCUMENT_TEXT)
-        {
+        let mut verified = None;
+        let mut text = None;
+        for envelope in &envelopes {
+            if let Some(output) = envelope.outputs.iter().find(|output| output.contract.as_str() == DOCUMENT_TEXT) {
+                text = Some((envelope, output));
+                break;
+            }
+        }
+        if let Some((producer, output)) = text {
             if output.object.size_bytes() > MAX_DOCUMENT_TEXT_BYTES {
                 return Err(Status::resource_exhausted(
                     "The extracted artifact is too large to display",
@@ -258,18 +328,61 @@ impl ExecutionApi {
                 if let Some(bytes) = captured.as_deref() {
                     result.filing_id = capture_filing_id(bytes, &document.source_sha256)?.unwrap_or_default();
                 }
-                if !result.filing_id.is_empty() {
-                    let balance = filing_balance(&bytes, captured.as_deref().expect("filing has capture"));
-                    self.with_pages(|index| index.index(&PageSource {
-                        workspace_id: &request.space_id, world_id: &request.world_id,
-                        execution_id: &result.execution_id, filing_id: &result.filing_id, document: &document, balance: balance.as_ref(),
-                    }))?;
-                }
             }
             result.document = Some(document);
+            verified = Some(VerifiedText {
+                tram_id: producer.tram_id.clone(),
+                binding_id: producer.binding_id.clone(),
+                document: bytes,
+                capture: captured,
+                plan: entry.plan.clone(),
+            });
         }
-        Ok(result)
+        Ok((result, verified))
     }
+
+    /// Derives the Texas filing ID from the exact capture, refusing one whose
+    /// body digest is not the extraction's source digest, then indexes the
+    /// verified extraction. Returns after the index commit.
+    fn index_verified(
+        &self,
+        workspace_id: &str,
+        world_id: &str,
+        execution_id: &str,
+        document: &ExtractedDocument,
+        document_bytes: &[u8],
+        capture: &[u8],
+    ) -> Result<(String, usize), Status> {
+        let filing_id = capture_filing_id(capture, &document.source_sha256)?
+            .ok_or_else(|| Status::failed_precondition("The capture does not identify a Texas filing"))?;
+        let balance = filing_balance(document_bytes, capture);
+        let pages = self.with_pages(|index| {
+            index_pages(index, workspace_id, world_id, execution_id, &filing_id, document, balance.as_ref())
+        })?;
+        Ok((filing_id, pages))
+    }
+}
+
+/// What a result read verified, kept for the explicit indexing RPC.
+struct VerifiedText {
+    tram_id: String,
+    binding_id: String,
+    document: Vec<u8>,
+    capture: Option<Vec<u8>>,
+    plan: DeploymentPlan,
+}
+
+/// Whether the deployed plan opted this producer's page text into indexing.
+/// Plans pinned before the option existed have no pins, so nothing is.
+fn opted_in(plan: &DeploymentPlan, tram_id: &str, binding_id: &str) -> bool {
+    plan.runners.iter().any(|runner| {
+        runner.plan.tram_id == tram_id
+            && runner
+                .plan
+                .page_index
+                .iter()
+                .any(|pin| pin.binding_id == binding_id && pin.contract.as_str() == DOCUMENT_TEXT)
+    })
 }
 
 type EventStream = Pin<Box<dyn Stream<Item = Result<ExecutionEvent, Status>> + Send>>;
@@ -413,10 +526,19 @@ impl ExecutionService for ExecutionApi {
     ) -> Result<Response<IndexExecutionResultResponse>, Status> {
         let request = request.into_inner();
         let filing_id = request.filing_id;
-        let result = request.result.ok_or_else(|| Status::invalid_argument("An execution result is required"))?;
-        let result = self.execution_result(result).await?;
+        let receipt = request.result.ok_or_else(|| Status::invalid_argument("An execution result is required"))?;
+        let (result, verified) = self.execution_result_verified(receipt.clone()).await?;
         if result.state != "completed" {
             return Err(Status::failed_precondition("Only a completed execution can be indexed"));
+        }
+        let (Some(document), Some(verified)) = (result.document, verified) else {
+            return Err(Status::failed_precondition("No extracted document"));
+        };
+        // The same authority as the consumer: only the deployed opt-in.
+        if !opted_in(&verified.plan, &verified.tram_id, &verified.binding_id) {
+            return Err(Status::failed_precondition(
+                "This deployment did not opt its extracted text into page indexing",
+            ));
         }
         if result.filing_id.is_empty() {
             return Err(Status::failed_precondition("The execution has no verified filing ID"));
@@ -424,8 +546,18 @@ impl ExecutionService for ExecutionApi {
         if !filing_id.is_empty() && filing_id != result.filing_id {
             return Err(Status::invalid_argument("Expected filing ID does not match the verified capture"));
         }
-        let document = result.document.ok_or_else(|| Status::failed_precondition("No extracted document"))?;
-        let pages = document.pages.len();
+        let capture = verified
+            .capture
+            .as_deref()
+            .ok_or_else(|| Status::failed_precondition("The execution has no target capture"))?;
+        let (_, pages) = self.index_verified(
+            &receipt.space_id,
+            &receipt.world_id,
+            &result.execution_id,
+            &document,
+            &verified.document,
+            capture,
+        )?;
         Ok(Response::new(IndexExecutionResultResponse {
             artifact_id: document.artifact_id,
             artifact: document.artifact,
@@ -535,6 +667,8 @@ impl ExecutionService for ExecutionApi {
         let artifact = self
             .with_pages(|index| index.artifact_ref(&request.space_id, &request.filing_id, &request.artifact_id))?
             .ok_or_else(|| Status::not_found("No such indexed page in this workspace"))?;
+        let artifact = TypedObjectReference::decode(artifact.as_slice())
+            .map_err(|_| Status::data_loss("The indexed artifact reference is invalid"))?;
         let object = artifact.object.as_ref().ok_or_else(|| Status::data_loss("The indexed artifact has no object"))?;
         let object = object_ref(object)?;
         if object.size_bytes() > MAX_DOCUMENT_TEXT_BYTES {
@@ -758,7 +892,7 @@ fn compile_saved_search(source: &str, search_id: &str) -> Result<(valang::Search
     Ok((search, filing_id))
 }
 
-fn filing_balance(document: &[u8], capture: &[u8]) -> Option<crate::proto::PageBalance> {
+fn filing_balance(document: &[u8], capture: &[u8]) -> Option<PageBalance> {
     let mapping = serde_json::from_str::<valle_core::label_mappings::LabelMapping>(include_str!(
         "tec-contribution-balance.json"
     )).ok()?;
@@ -766,7 +900,7 @@ fn filing_balance(document: &[u8], capture: &[u8]) -> Option<crate::proto::PageB
     let document = serde_json::from_slice(document).ok()?;
     let provenance = serde_json::from_slice(capture).ok()?;
     let fact = mapping.evaluate(&document, Some(&provenance), 1).facts.into_iter().next()?;
-    Some(crate::proto::PageBalance {
+    Some(PageBalance {
         cents: fact.object.strip_prefix("USD:")?.parse().ok()?,
         period_end: fact.evidence.pointer("/fields/period_end/value")?.as_str()?.to_owned(),
         evidence_ref: fact.evidence.get("evidence_ref")?.as_str()?.to_owned(),
@@ -1129,7 +1263,11 @@ mod tests {
         );
         assert_eq!(extracted_document(&past_end).unwrap_err().code(), tonic::Code::DataLoss);
     }
+
 }
+
+#[cfg(test)]
+mod page_search_test;
 
 struct PipelineEntry {
     /// The entry binding, which names the system and its configuration.

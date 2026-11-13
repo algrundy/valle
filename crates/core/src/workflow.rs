@@ -22,6 +22,120 @@ pub struct WorkflowPlan {
     /// Maximum executed jobs on one branch, including its initial job.
     pub max_hops: u32,
     pub routes: Vec<WorkflowRoute>,
+    /// Producer outputs whose completed results may be page-indexed. This
+    /// pinned list is the authority; an absent field (every older plan)
+    /// means nothing in the deployment may be indexed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_index: Vec<PageIndexPin>,
+}
+
+/// A deployed producer output opted into workspace page indexing.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageIndexPin {
+    pub binding_id: String,
+    pub tram_id: String,
+    pub contract: ContractId,
+}
+
+/// The only contract a page-index pin may select.
+pub const PAGE_INDEX_CONTRACT: &str = "document-text-v1";
+
+/// The capture record a fetching producer writes beside its document. An
+/// indexing request carries the one its upstream job wrote, if any.
+pub const CAPTURE_CONTRACT: &str = "target-capture-v1";
+
+/// One durable request to page-index a completed, opted-in output.
+///
+/// Vroster records it in the workflow outbox in the same transaction as the
+/// validated result, so it carries only pinned or immutable identities. It
+/// deliberately names no workspace: the consumer resolves ownership from
+/// trusted deployment metadata for `deployment_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageIndexRequest {
+    pub schema_version: u32,
+    /// Deterministic per (deployment, job, pin, output); the broker dedupe id.
+    pub request_id: String,
+    pub deployment_id: String,
+    pub world_id: String,
+    /// The plan pin that authorized this output.
+    pub pin: PageIndexPin,
+    pub source_job_id: String,
+    pub output_index: u32,
+    pub execution_id: String,
+    pub trace_id: String,
+    /// The completed output itself, digest-pinned.
+    pub artifact: TypedObjectRef,
+    /// The completion that produced the indexed job's input, taken from the
+    /// workflow trail. `None` for a job the deployment scheduled directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<WorkflowCompletion>,
+    /// The capture record that same upstream job wrote, if it wrote one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<TypedObjectRef>,
+}
+
+impl PageIndexRequest {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.schema_version == 1,
+            "unsupported page-index request schema"
+        );
+        for (label, value) in [
+            ("page-index request id", &self.request_id),
+            ("deployment id", &self.deployment_id),
+            ("world id", &self.world_id),
+            ("source job id", &self.source_job_id),
+            ("page-index binding", &self.pin.binding_id),
+            ("page-index tram", &self.pin.tram_id),
+        ] {
+            validate_token(label, value)?;
+        }
+        anyhow::ensure!(
+            !self.execution_id.is_empty() && !self.trace_id.is_empty(),
+            "page-index request has no execution identity"
+        );
+        anyhow::ensure!(
+            self.pin.contract.as_str() == PAGE_INDEX_CONTRACT
+                && self.artifact.contract == self.pin.contract,
+            "page-index request must carry a `{PAGE_INDEX_CONTRACT}` artifact"
+        );
+        if let Some(upstream) = &self.upstream {
+            validate_token("upstream job id", &upstream.job_id)?;
+            validate_token("upstream binding id", &upstream.binding_id)?;
+        }
+        if let Some(capture) = &self.capture {
+            anyhow::ensure!(
+                self.upstream.is_some() && capture.contract.as_str() == CAPTURE_CONTRACT,
+                "a page-index capture must be the upstream job's `{CAPTURE_CONTRACT}` output"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The durable stream holding every deployment's page-index requests.
+pub const PAGE_INDEX_STREAM: &str = "VALLE_PAGE_INDEX";
+pub const PAGE_INDEX_SUBJECT_WILDCARD: &str = "valle.deployments.*.page-index";
+
+/// Where Vroster's relay publishes a deployment's page-index requests.
+pub fn page_index_subject(deployment_id: &str) -> String {
+    let dep = match uuid::Uuid::parse_str(deployment_id) {
+        Ok(u) => u.simple().to_string(),
+        Err(_) => normalize_subject_token(deployment_id, MAX_LABEL),
+    };
+    format!("{DEPLOYMENT_SUBJECT_ROOT}.{dep}.page-index")
+}
+
+impl WorkflowPlan {
+    /// Whether this deployment pinned `binding_id` on `tram_id` for indexing
+    /// its `contract` output.
+    pub fn indexes(&self, tram_id: &str, binding_id: &str, contract: &ContractId) -> bool {
+        self.page_index.iter().any(|pin| {
+            pin.tram_id == tram_id && pin.binding_id == binding_id && &pin.contract == contract
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +220,21 @@ impl WorkflowPlan {
             serde_json::to_vec(self)?.len() <= 256 * 1024,
             "workflow plan exceeds 256 KiB"
         );
+        anyhow::ensure!(
+            self.page_index.len() <= 32,
+            "workflow has too many page-index pins"
+        );
+        let mut pins = BTreeSet::new();
+        for pin in &self.page_index {
+            validate_token("page-index binding", &pin.binding_id)?;
+            validate_token("page-index tram", &pin.tram_id)?;
+            anyhow::ensure!(
+                pin.contract.as_str() == PAGE_INDEX_CONTRACT,
+                "page-index can only select `{PAGE_INDEX_CONTRACT}` outputs, not `{}`",
+                pin.contract.as_str()
+            );
+            anyhow::ensure!(pins.insert(pin), "duplicate page-index pin");
+        }
         let mut ids = BTreeSet::new();
         for route in &self.routes {
             validate_token("workflow route id", &route.id)?;

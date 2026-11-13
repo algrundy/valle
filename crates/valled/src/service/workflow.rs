@@ -3,12 +3,14 @@ use std::collections::BTreeSet;
 use valle_core::{
     components::ComponentType,
     jobs::NativeServiceTarget,
-    workflow::{WorkflowPlan, WorkflowRoute},
+    workflow::{PageIndexPin, WorkflowPlan, WorkflowRoute},
 };
 
 use crate::{
     data::pgsql::postgres::PostgresRepository,
-    proto::{deploy::DeploymentPlan, error::ControlPlaneError, transform::native_transform_binding},
+    proto::{
+        deploy::DeploymentPlan, error::ControlPlaneError, transform::native_transform_binding,
+    },
 };
 
 pub const DEFAULT_MAX_HOPS: u32 = 16;
@@ -26,7 +28,27 @@ pub async fn build_workflow_plan(
         .runners
         .iter()
         .any(|runner| !runner.plan.routes.is_empty());
+    let mut page_index = Vec::new();
+    for runner in &deployment.runners {
+        for output in &runner.plan.page_index {
+            page_index.push(PageIndexPin {
+                binding_id: output.binding_id.clone(),
+                tram_id: runner.plan.tram_id.clone(),
+                contract: output.contract.clone(),
+            });
+        }
+    }
+    page_index.sort();
     if !has_routes {
+        // Only routed deployments carry a workflow plan today. Refuse rather
+        // than silently drop an opt-in the plan could not pin.
+        if !page_index.is_empty() {
+            return Err(ControlPlaneError::Invalid(
+                "page indexing is pinned in the workflow plan, which only a deployment with \
+                 routes has"
+                    .into(),
+            ));
+        }
         return Ok(None);
     }
 
@@ -76,7 +98,10 @@ pub async fn build_workflow_plan(
                         &target_binding.id,
                     )
                     .map_err(|e| ControlPlaneError::Invalid(e.to_string()))?;
-                    if transform_target.as_ref().is_some_and(|binding| binding.requires_provenance) {
+                    if transform_target
+                        .as_ref()
+                        .is_some_and(|binding| binding.requires_provenance)
+                    {
                         return Err(ControlPlaneError::Invalid(format!(
                             "route `{}` cannot supply the paired capture required by `{}`",
                             route.route_id, target_binding.id
@@ -133,6 +158,7 @@ pub async fn build_workflow_plan(
         world_id: deployment.world_id.clone(),
         max_hops: DEFAULT_MAX_HOPS,
         routes,
+        page_index,
     };
     plan.validate()
         .map_err(|e| ControlPlaneError::Invalid(e.to_string()))?;
@@ -242,6 +268,7 @@ mod tests {
                     bindings: vec![],
                     systems: vec![],
                     routes: vec![],
+                    page_index: vec![],
                     transport: TransportPlan {
                         input: InputTransport::Local,
                         output: OutputTransport::Stdout,
@@ -291,6 +318,7 @@ mod tests {
             world_id: "w1".into(),
             max_hops: 4,
             routes: vec![],
+            page_index: vec![],
         };
         let err = checker.check_ready(&plan).await.expect_err("must block");
         assert!(err.to_string().contains("consumers not ready"));

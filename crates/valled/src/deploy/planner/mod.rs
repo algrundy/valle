@@ -76,6 +76,7 @@ pub fn compile(
         // names the runner that will actually be deployed. This must stay
         // ahead of `deployed_runner`, which serializes and hashes the plan.
         routes::attach(world, &bound, deployment_id, &mut runners)?;
+        routes::attach_page_index(world, &bound, &mut runners)?;
 
         let runners = runners
             .into_iter()

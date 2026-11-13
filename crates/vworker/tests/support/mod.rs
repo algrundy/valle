@@ -335,6 +335,7 @@ pub fn tram_with_scope(
         systems: vec![],
         // Routes are dispatched by Vroster from worker outputs; vworker does not dispatch directly.
         routes: vec![],
+        page_index: vec![],
         transport: TransportPlan {
             input: InputTransport::Local,
             output: OutputTransport::Stdout,

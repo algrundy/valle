@@ -170,7 +170,10 @@ fn only_the_verified_pdf_is_routed_to_extraction() -> anyhow::Result<()> {
     assert_eq!(facts.len(), 1);
     assert_eq!(facts[0].route_id, "prose-to-facts");
     assert_eq!(facts[0].target_tram_id, "document_facts");
-    assert_eq!(facts[0].transform_id.as_deref(), Some("document-mentions-usdot"));
+    assert_eq!(
+        facts[0].transform_id.as_deref(),
+        Some("document-mentions-usdot")
+    );
     assert!(runner("document_facts").plan.routes.is_empty());
 
     // The origin and any credential stay in the sealed `govinfo` resource;
@@ -184,7 +187,10 @@ fn only_the_verified_pdf_is_routed_to_extraction() -> anyhow::Result<()> {
     assert_eq!(rendered["document_pdf"]["output_prefix"], "sources");
     let text = serde_json::to_string(configuration)?;
     for forbidden in ["govinfo.gov", "https://", "http://", "secret", "password"] {
-        assert!(!text.contains(forbidden), "configuration contains `{forbidden}`");
+        assert!(
+            !text.contains(forbidden),
+            "configuration contains `{forbidden}`"
+        );
     }
     // The published PDF lands inside Vextract's input scope.
     let extract = &runner("vextract")
@@ -201,5 +207,71 @@ fn only_the_verified_pdf_is_routed_to_extraction() -> anyhow::Result<()> {
     if std::env::var_os("VALLE_PRINT_VHTTP_CONFIG").is_some() {
         println!("VHTTP_CONFIG={text}");
     }
+    Ok(())
+}
+
+fn with_page_index(entries: &str) -> anyhow::Result<ValangManifest> {
+    let source = WORLD.replacen(
+        "    routes: [\n",
+        &format!("    page-index: [{entries}]\n    routes: [\n"),
+        1,
+    );
+    Ok(valang::compile(
+        &source,
+        CompileOptions::system(LanguageProfile::Valle),
+    )?)
+}
+
+#[test]
+fn page_index_is_off_unless_the_world_pins_a_producer_output() -> anyhow::Result<()> {
+    let plan = |manifest: &ValangManifest| -> anyhow::Result<Vec<_>> {
+        let mut deployments = planner::compile("manifest", manifest, &config())?;
+        planner::attach_native_services(manifest, &mut deployments, &descriptors()?)?;
+        Ok(deployments[0]
+            .runners
+            .iter()
+            .flat_map(|runner| {
+                runner.plan.page_index.iter().map(|pin| {
+                    (
+                        runner.plan.tram_id.clone(),
+                        pin.binding_id.clone(),
+                        pin.contract.as_str().to_owned(),
+                    )
+                })
+            })
+            .collect())
+    };
+
+    let plain = manifest()?;
+    assert!(plain.worlds[0].page_index.is_empty());
+    assert!(plan(&plain)?.is_empty());
+
+    let pinned = with_page_index("{from: vextract, contract: document-text-v1}")?;
+    assert_ne!(pinned.worlds[0].digest, plain.worlds[0].digest);
+    assert_eq!(
+        plan(&pinned)?,
+        [(
+            "vextract".to_owned(),
+            "vextract".to_owned(),
+            "document-text-v1".to_owned()
+        )]
+    );
+
+    // Only page text can be selected, from a bound system that writes it.
+    let error = with_page_index("{from: vhttp, contract: document.pdf}").unwrap_err();
+    assert!(
+        error.to_string().contains("only `document-text-v1`"),
+        "{error}"
+    );
+    let error = plan(&with_page_index(
+        "{from: vprose, contract: document-text-v1}",
+    )?)
+    .unwrap_err();
+    assert!(error.to_string().contains("does not write"), "{error}");
+    let error = plan(&with_page_index(
+        "{from: missing, contract: document-text-v1}",
+    )?)
+    .unwrap_err();
+    assert!(error.to_string().contains("does not bind"), "{error}");
     Ok(())
 }

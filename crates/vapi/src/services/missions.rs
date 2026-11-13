@@ -338,6 +338,19 @@ pub struct MinioBuckets {
 }
 
 impl MinioBuckets {
+    /// Unreachable buckets, for tests that must fail before any read.
+    #[cfg(test)]
+    pub fn for_tests() -> Self {
+        Self {
+            endpoint: "http://127.0.0.1:1".into(),
+            region: "us-east-1".into(),
+            access_key: "test".into(),
+            secret_key: "test".into(),
+            allow_http: true,
+            buckets: Mutex::new(BTreeMap::new()),
+        }
+    }
+
     pub fn from_env() -> Option<Self> {
         Some(Self {
             endpoint: std::env::var("MINIO_ENDPOINT").ok()?,

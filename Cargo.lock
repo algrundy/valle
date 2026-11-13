@@ -6887,7 +6887,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
- "tantivy",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -6902,6 +6901,7 @@ dependencies = [
  "uuid 1.23.4",
  "valang",
  "valled",
+ "vsearch",
 ]
 
 [[package]]
@@ -7070,6 +7070,14 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid 1.23.4",
+]
+
+[[package]]
+name = "vsearch"
+version = "0.1.0"
+dependencies = [
+ "tantivy",
  "uuid 1.23.4",
 ]
 

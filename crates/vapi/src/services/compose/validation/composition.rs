@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     catalog,
+    catalog::ComponentMap,
     proto::{Composition, Diagnostic, Severity, Symbol as ProtoSymbol},
     services::compose::{
         aux::{is_blank, symbol_anchor},
@@ -13,7 +14,6 @@ use crate::{
             settings::validate_setting_value,
         },
     },
-    catalog::ComponentMap,
 };
 
 pub fn validate_composition(
@@ -149,6 +149,9 @@ pub fn validate_composition(
         // Reject settings that are not declared by the catalog entry.
         if let Some(settings) = &symbol.settings {
             for supplied_name in settings.fields.keys() {
+                if supplied_name == crate::services::compose::aux::PAGE_INDEX_SETTING {
+                    continue;
+                }
                 if !item
                     .configuration
                     .iter()
@@ -165,6 +168,12 @@ pub fn validate_composition(
                     ));
                 }
             }
+        }
+
+        if let Err(problem) =
+            crate::services::compose::aux::page_index_output(symbol, &item.outputs)
+        {
+            diagnostics.push(problem);
         }
 
         // Every supplied value must survive lowering exactly; anything that

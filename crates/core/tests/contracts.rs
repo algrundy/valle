@@ -47,6 +47,7 @@ fn csv_demo_plan() -> anyhow::Result<TramPlan> {
         bindings: vec![binding("csv-to-json")?],
         systems: vec![],
         routes: vec![],
+        page_index: vec![],
         transport: TransportPlan {
             input: InputTransport::Local,
             output: OutputTransport::Stdout,

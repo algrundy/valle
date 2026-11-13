@@ -1055,6 +1055,7 @@ fn routed_plan(deployment: &DeploymentPlan) -> valle_core::workflow::WorkflowPla
             native_service: None,
             transform_id: None,
         }],
+        page_index: vec![],
     }
 }
 
