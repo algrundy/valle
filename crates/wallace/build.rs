@@ -4,8 +4,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = "../vapi/proto";
     let composer = "../vapi/proto/valle/v1/composer.proto";
     let facts = "../vapi/proto/valle/v1/facts.proto";
-    tonic_prost_build::configure().compile_protos(&[composer, facts], &[root])?;
+    let vapi = "../vapi/proto/valle/v1/vapi.proto";
+    tonic_prost_build::configure().compile_protos(&[composer, facts, vapi], &[root])?;
     println!("cargo:rerun-if-changed={composer}");
     println!("cargo:rerun-if-changed={facts}");
+    println!("cargo:rerun-if-changed={vapi}");
     Ok(())
 }

@@ -251,7 +251,10 @@ async fn stdio_handshake_catalog_bounds_errors_and_scope_reach_real_grpc_transpo
         .await;
     let tools = client.request(2, "tools/list", json!({})).await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 2);
+    let mut names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["valle_list_capabilities", "valle_open_page", "valle_query_facts", "valle_saved_search", "valle_search_pages"]);
+    assert!(tools.iter().all(|t| t["annotations"]["readOnlyHint"] == true));
     let catalog_tool = tools
         .iter()
         .find(|t| t["name"] == "valle_list_capabilities")

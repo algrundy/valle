@@ -65,7 +65,11 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
             "MINIO_ENDPOINT is unset; native-service settings cannot be checked against their pinned schemas, so compositions using them are not deployable"
         );
     }
-    let mut execution = ExecutionApi::default();
+    let mut execution = ExecutionApi::default().with_page_index_path(
+        std::env::var_os("VAPI_PAGE_INDEX_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| ".local-k3s/page-search/index".into()),
+    );
     let mut mission_pool = None;
     let local_scheduling =
         std::env::var("VAPI_LOCAL_SCHEDULING").is_ok_and(|value| value == "true");

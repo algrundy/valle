@@ -39,6 +39,18 @@ service ExecutionService {
   // Admits one bounded target-job-v1 into an active saved pipeline whose root
   // accepts target jobs. The path must be allowed by the deployed binding.
   rpc ScheduleTarget(ScheduleTargetRequest) returns (ScheduleDocumentResponse);
+  // Indexes the verified document-text-v1 artifact of one completed job for
+  // page search in the receipt's workspace. Re-indexing replaces its pages.
+  rpc IndexExecutionResult(IndexExecutionResultRequest) returns (IndexExecutionResultResponse);
+  // Bounded page search within one workspace and one filing.
+  rpc SearchPages(SearchPagesRequest) returns (SearchPagesResponse);
+  // Re-reads the verified artifact behind a search hit and returns that page.
+  rpc ReadPage(ReadPageRequest) returns (ReadPageResponse);
+  // Compiles client-plane Valang and runs one `search` block whose index is
+  // `extracted-pages` through the same page search as SearchPages.
+  rpc RunSavedSearch(RunSavedSearchRequest) returns (RunSavedSearchResponse);
+  rpc SavePageSearch(SavePageSearchRequest) returns (SavedPageSearch);
+  rpc ListPageSearches(ListPageSearchesRequest) returns (ListPageSearchesResponse);
 }
 
 // Fact blueprint authoring (row blueprints and label mappings). A preview runs the same evaluator the resident
@@ -482,6 +494,7 @@ message ExecutionResult {
   // `state` is completed only when all of them completed.
   repeated StageResult stages = 8;
   ArchiveEvidence archive = 9;
+  string filing_id = 10;
 }
 
 message ArchiveEvidence {
@@ -513,6 +526,98 @@ message ExtractedPage {
   uint64 end = 3;
   string evidence_ref = 4;
   string text = 5;
+}
+
+message IndexExecutionResultRequest {
+  // The admission receipt; its space_id is the workspace indexed into.
+  GetExecutionResultRequest result = 1;
+  // Optional expected filing ID. The verified capture determines the actual ID.
+  string filing_id = 2;
+}
+
+message IndexExecutionResultResponse {
+  string artifact_id = 1;
+  TypedObjectReference artifact = 2;
+  uint32 pages_indexed = 3;
+}
+
+message SearchPagesRequest {
+  string space_id = 1;
+  string filing_id = 2;
+  // All terms must occur on the page. At most 256 bytes.
+  string query = 3;
+  // 0 means 10; capped at 50.
+  uint32 limit = 4;
+}
+
+message PageHit {
+  string workspace_id = 1;
+  string filing_id = 2;
+  string artifact_id = 3;
+  // <algorithm>:<hex> of the verified artifact object.
+  optional string artifact_digest = 4;
+  uint32 page = 5;
+  // The artifact's page locator, verbatim.
+  string evidence_ref = 6;
+  // Code-point offsets of the page in the artifact's canonical text.
+  uint64 start = 7;
+  uint64 end = 8;
+  // Matched fragment, layout whitespace collapsed.
+  string snippet = 9;
+  string world_id = 10;
+  string execution_id = 11;
+  PageBalance contribution_balance = 12;
+}
+message PageBalance {
+  sint64 cents = 1;
+  string period_end = 2;
+  string evidence_ref = 3;
+}
+
+message SearchPagesResponse { repeated PageHit hits = 1; }
+
+message RunSavedSearchRequest {
+  string space_id = 1;
+  // Client-plane Valang source, at most 16 KiB.
+  string source = 2;
+  // The `search` block to run; may be empty when the source has exactly one.
+  string search_id = 3;
+}
+
+message RunSavedSearchResponse {
+  string search_id = 1;
+  // Valang's digest of the compiled search block.
+  string search_digest = 2;
+  repeated PageHit hits = 3;
+}
+
+message SavePageSearchRequest {
+  string space_id = 1;
+  string source = 2;
+  string search_id = 3;
+}
+message SavedPageSearch {
+  string search_id = 1;
+  string source = 2;
+}
+message ListPageSearchesRequest { string space_id = 1; }
+message ListPageSearchesResponse { repeated SavedPageSearch searches = 1; }
+
+message ReadPageRequest {
+  string space_id = 1;
+  string filing_id = 2;
+  string artifact_id = 3;
+  uint32 page = 4;
+}
+
+message ReadPageResponse {
+  string workspace_id = 1;
+  string filing_id = 2;
+  TypedObjectReference artifact = 3;
+  string artifact_id = 4;
+  string document_id = 5;
+  uint32 page_count = 6;
+  ExtractedPage page = 7;
 }
 
 message ExecutionEvent {

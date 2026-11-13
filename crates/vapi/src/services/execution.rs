@@ -20,11 +20,14 @@ use valled::{
 
 use crate::proto::{
     ArchiveEvidence, ExecutionEvent, ExecutionResult, ExtractedDocument, ExtractedPage, GetExecutionResultRequest,
-    ScheduleDocumentRequest, ScheduleDocumentResponse, ScheduleTargetRequest, StageResult,
+    IndexExecutionResultRequest, IndexExecutionResultResponse, ReadPageRequest, ReadPageResponse,
+    ListPageSearchesRequest, ListPageSearchesResponse, SavePageSearchRequest, SavedPageSearch,
+    RunSavedSearchRequest, RunSavedSearchResponse, SearchPagesRequest, SearchPagesResponse, ScheduleDocumentRequest, ScheduleDocumentResponse, ScheduleTargetRequest, StageResult,
     TypedObjectReference, WatchExecutionRequest, execution_service_server::ExecutionService,
 };
 use valled::proto::deploy::DeploymentPlan;
 use crate::services::missions::{MinioBuckets, typed_reference};
+use crate::services::page_search::{PageIndex, PageSource};
 
 /// Largest `document-text-v1` artifact read back for display. Matches the
 /// Vextract output limit the Investigation pipeline deploys with.
@@ -33,11 +36,52 @@ const MAX_TARGET_CAPTURE_BYTES: u64 = 8 * 1024 * 1024;
 const DOCUMENT_TEXT: &str = "document-text-v1";
 const TARGET_JOB: &str = "target-job-v1";
 const MAX_TARGET_PATH: usize = 1024;
+const MAX_SEARCH_QUERY: usize = 256;
+const DEFAULT_SEARCH_HITS: usize = 10;
+const MAX_SEARCH_HITS: usize = 50;
+const MAX_SAVED_SEARCH_SOURCE: usize = 16 * 1024;
+const PAGE_SEARCH_INDEX: &str = "extracted-pages";
+
+fn check_label(value: &str, message: &'static str) -> Result<(), Status> {
+    if value.is_empty() || value.len() > 200 || !value.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Status::invalid_argument(message));
+    }
+    Ok(())
+}
+
+/// The reference stored with an indexed artifact; its digest is checked again
+/// when the bytes are read.
+fn object_ref(object: &crate::proto::ImmutableObjectReference) -> Result<ObjectRef, Status> {
+    let corrupt = || Status::data_loss("The indexed artifact reference is invalid");
+    let digest = match object.digest_algorithm.as_str() {
+        "blake3" => ContentDigest::blake3(&object.digest_hex),
+        "sha256" => ContentDigest::sha256(&object.digest_hex),
+        _ => return Err(corrupt()),
+    }
+    .map_err(|_| corrupt())?;
+    ObjectRef::immutable(
+        &object.store_id,
+        &object.bucket,
+        &object.object_key,
+        digest,
+        object.size_bytes,
+        &object.media_type,
+    )
+    .map_err(|_| corrupt())
+}
+
+fn search_error(error: tantivy::TantivyError) -> Status {
+    tracing::warn!(%error, "page index failed");
+    Status::internal("The page index failed")
+}
 
 #[derive(Clone, Default)]
 pub struct ExecutionApi {
     pool: Option<PgPool>,
     objects: Option<Arc<MinioBuckets>>,
+    page_index_path: Option<std::path::PathBuf>,
+    saved_search_writes: Arc<std::sync::Mutex<()>>,
+    pages: Arc<std::sync::Mutex<Option<PageIndex>>>,
 }
 
 impl ExecutionApi {
@@ -50,6 +94,181 @@ impl ExecutionApi {
     pub fn with_objects(mut self, objects: Arc<MinioBuckets>) -> Self {
         self.objects = Some(objects);
         self
+    }
+
+    pub fn with_page_index_path(mut self, path: std::path::PathBuf) -> Self {
+        self.page_index_path = Some(path);
+        self
+    }
+
+    fn saved_search_dir(&self, space_id: &str) -> Result<std::path::PathBuf, Status> {
+        check_label(space_id, "A workspace ID is required")?;
+        let path = self.page_index_path.as_ref().ok_or_else(|| Status::unavailable("Saved search storage is not configured"))?;
+        Ok(path.join("saved-searches").join(blake3::hash(space_id.as_bytes()).to_hex().as_str()))
+    }
+
+    fn page_hits(
+        &self,
+        space_id: &str,
+        filing_id: &str,
+        query: &str,
+        world_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<crate::proto::PageHit>, Status> {
+        let hits = self.with_pages(|index| index.search(space_id, filing_id, query, world_id, limit))?;
+        Ok(hits
+            .into_iter()
+            .map(|hit| crate::proto::PageHit {
+                workspace_id: hit.workspace_id,
+                filing_id: hit.filing_id,
+                artifact_id: hit.artifact_id,
+                artifact_digest: hit.artifact_digest,
+                page: hit.page,
+                evidence_ref: hit.evidence_ref,
+                start: hit.start,
+                end: hit.end,
+                snippet: hit.snippet,
+                world_id: hit.world_id,
+                execution_id: hit.execution_id,
+                contribution_balance: hit.balance,
+            })
+            .collect())
+    }
+
+    fn with_pages<T>(&self, run: impl FnOnce(&mut PageIndex) -> tantivy::Result<T>) -> Result<T, Status> {
+        let mut pages = self.pages.lock().map_err(|_| Status::internal("The page index is unavailable"))?;
+        if pages.is_none() {
+            *pages = Some(PageIndex::open(self.page_index_path.as_deref()).map_err(search_error)?);
+        }
+        run(pages.as_mut().expect("initialized above")).map_err(search_error)
+    }
+
+    /// Resolves one admission receipt to its worker result, reading back the
+    /// verified `document-text-v1` artifact when one was produced.
+    async fn execution_result(&self, request: GetExecutionResultRequest) -> Result<ExecutionResult, Status> {
+        let pool = self.pool.as_ref().ok_or_else(|| {
+            Status::failed_precondition("Local pipeline scheduling is not enabled")
+        })?;
+        let deployment_id = Uuid::parse_str(&request.deployment_id)
+            .map_err(|_| Status::invalid_argument("A deployment ID is required"))?;
+        if request.job_id.is_empty()
+            || request.job_id.len() > 200
+            || !request.job_id.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(Status::invalid_argument("A job ID is required"));
+        }
+        let repository = PostgresRepository::new(pool.clone());
+        // Same visibility and entry resolution as admission: a receipt from
+        // another workspace or a retired deployment reads nothing.
+        let entry = pipeline_entry(&repository, &request.space_id, &request.world_id, deployment_id, None)
+            .await?;
+        let archive_required = target_binding(&entry).is_ok_and(|binding| binding.require_archive);
+        let jetstream = jetstream().await?;
+        let mut result = ExecutionResult {
+            job_id: request.job_id.clone(),
+            system_id: entry.system_id.clone(),
+            ..Default::default()
+        };
+        let mut envelopes = Vec::new();
+        let entry_outcome =
+            find_outcome(&jetstream, deployment_id, &entry.runner_id, Wanted::Job(&request.job_id)).await?;
+        result.stages.push(stage(&entry.runner_id, &entry_outcome));
+        if let Some(JobOutcome::Completed(envelope)) = entry_outcome {
+            result.execution_id = envelope.execution_id.clone();
+            envelopes.push(envelope);
+            // Routed hops carry the same execution id under new job ids.
+            for runner in downstream_runners(&entry.plan, &entry.runner_id) {
+                let outcome = find_outcome(
+                    &jetstream,
+                    deployment_id,
+                    &runner,
+                    Wanted::Execution(&result.execution_id),
+                )
+                .await?;
+                result.stages.push(stage(&runner, &outcome));
+                if let Some(JobOutcome::Completed(envelope)) = outcome {
+                    envelopes.push(envelope);
+                }
+            }
+        }
+        let failed = result.stages.iter().find(|stage| stage.state == "failed");
+        let pending = result.stages.iter().find(|stage| stage.state == "pending");
+        (result.state, result.message) = match (failed, pending) {
+            (Some(stage), _) => ("failed".into(), format!("{}: {}", stage.system_id, stage.message)),
+            (None, Some(stage)) if stage.system_id == entry.runner_id && archive_required => (
+                "pending".into(),
+                "Waiting for the target fetch and WARC archive commit".into(),
+            ),
+            (None, Some(stage)) if stage.system_id == entry.runner_id => (
+                "pending".into(),
+                "The worker has not reported a result for this job yet".into(),
+            ),
+            (None, Some(stage)) => (
+                "pending".into(),
+                format!("Waiting for {} to report its routed job", stage.system_id),
+            ),
+            (None, None) => ("completed".into(), String::new()),
+        };
+        for envelope in &envelopes {
+            result.outputs.extend(
+                envelope
+                    .outputs
+                    .iter()
+                    .map(|output| typed_reference(output.contract.as_str(), &output.object)),
+            );
+        }
+        let capture = envelopes.first().and_then(|envelope| envelope.outputs.iter()
+            .find(|output| output.contract.as_str() == "target-capture-v1"));
+        let mut captured = None;
+        if let Some(capture) = capture.filter(|_| archive_required || result.state == "completed") {
+            if capture.object.size_bytes() > MAX_TARGET_CAPTURE_BYTES {
+                return Err(Status::resource_exhausted("The target capture is too large to inspect"));
+            }
+            let objects = self.objects.as_ref().ok_or_else(|| {
+                Status::failed_precondition("Object storage is not configured")
+            })?;
+            let bytes = objects.read_verified(&capture.object).await?;
+            if archive_required {
+                result.archive = Some(archive_evidence(&bytes)?);
+            }
+            captured = Some(bytes);
+        } else if archive_required && !envelopes.is_empty() {
+            return Err(Status::data_loss("The archived acquisition did not report a capture"));
+        }
+        if let Some(output) = envelopes
+            .iter()
+            .flat_map(|envelope| &envelope.outputs)
+            .find(|output| output.contract.as_str() == DOCUMENT_TEXT)
+        {
+            if output.object.size_bytes() > MAX_DOCUMENT_TEXT_BYTES {
+                return Err(Status::resource_exhausted(
+                    "The extracted artifact is too large to display",
+                ));
+            }
+            let objects = self.objects.as_ref().ok_or_else(|| {
+                Status::failed_precondition("Object storage is not configured")
+            })?;
+            let bytes = objects.read_verified(&output.object).await?;
+            let mut document = extracted_document(&bytes)?;
+            if result.archive.as_ref().is_some_and(|archive| archive.payload_sha256 != document.source_sha256) {
+                return Err(Status::data_loss("Extracted document does not match the archived payload"));
+            }
+            document.artifact = Some(typed_reference(DOCUMENT_TEXT, &output.object));
+            if result.state == "completed" {
+                if let Some(bytes) = captured.as_deref() {
+                    result.filing_id = capture_filing_id(bytes, &document.source_sha256)?.unwrap_or_default();
+                }
+                if !result.filing_id.is_empty() {
+                    let balance = filing_balance(&bytes, captured.as_deref().expect("filing has capture"));
+                    self.with_pages(|index| index.index(&PageSource {
+                        workspace_id: &request.space_id, world_id: &request.world_id,
+                        execution_id: &result.execution_id, filing_id: &result.filing_id, document: &document, balance: balance.as_ref(),
+                    }))?;
+                }
+            }
+            result.document = Some(document);
+        }
+        Ok(result)
     }
 }
 
@@ -185,112 +404,164 @@ impl ExecutionService for ExecutionApi {
         &self,
         request: Request<GetExecutionResultRequest>,
     ) -> Result<Response<ExecutionResult>, Status> {
-        let pool = self.pool.as_ref().ok_or_else(|| {
-            Status::failed_precondition("Local pipeline scheduling is not enabled")
-        })?;
+        Ok(Response::new(self.execution_result(request.into_inner()).await?))
+    }
+
+    async fn index_execution_result(
+        &self,
+        request: Request<IndexExecutionResultRequest>,
+    ) -> Result<Response<IndexExecutionResultResponse>, Status> {
         let request = request.into_inner();
-        let deployment_id = Uuid::parse_str(&request.deployment_id)
-            .map_err(|_| Status::invalid_argument("A deployment ID is required"))?;
-        if request.job_id.is_empty()
-            || request.job_id.len() > 200
-            || !request.job_id.bytes().all(|b| b.is_ascii_graphic())
-        {
-            return Err(Status::invalid_argument("A job ID is required"));
+        let filing_id = request.filing_id;
+        let result = request.result.ok_or_else(|| Status::invalid_argument("An execution result is required"))?;
+        let result = self.execution_result(result).await?;
+        if result.state != "completed" {
+            return Err(Status::failed_precondition("Only a completed execution can be indexed"));
         }
-        let repository = PostgresRepository::new(pool.clone());
-        // Same visibility and entry resolution as admission: a receipt from
-        // another workspace or a retired deployment reads nothing.
-        let entry = pipeline_entry(&repository, &request.space_id, &request.world_id, deployment_id, None)
-            .await?;
-        let archive_required = target_binding(&entry).is_ok_and(|binding| binding.require_archive);
-        let jetstream = jetstream().await?;
-        let mut result = ExecutionResult {
-            job_id: request.job_id.clone(),
-            system_id: entry.system_id.clone(),
-            ..Default::default()
+        if result.filing_id.is_empty() {
+            return Err(Status::failed_precondition("The execution has no verified filing ID"));
+        }
+        if !filing_id.is_empty() && filing_id != result.filing_id {
+            return Err(Status::invalid_argument("Expected filing ID does not match the verified capture"));
+        }
+        let document = result.document.ok_or_else(|| Status::failed_precondition("No extracted document"))?;
+        let pages = document.pages.len();
+        Ok(Response::new(IndexExecutionResultResponse {
+            artifact_id: document.artifact_id,
+            artifact: document.artifact,
+            pages_indexed: pages as u32,
+        }))
+    }
+
+    async fn search_pages(
+        &self,
+        request: Request<SearchPagesRequest>,
+    ) -> Result<Response<SearchPagesResponse>, Status> {
+        let request = request.into_inner();
+        check_label(&request.space_id, "A workspace ID is required")?;
+        if !request.filing_id.is_empty() { check_label(&request.filing_id, "Invalid filing ID")?; }
+        if request.query.trim().is_empty() || request.query.len() > MAX_SEARCH_QUERY {
+            return Err(Status::invalid_argument("A search query of at most 256 bytes is required"));
+        }
+        let limit = match request.limit {
+            0 => DEFAULT_SEARCH_HITS,
+            limit => (limit as usize).min(MAX_SEARCH_HITS),
         };
-        let mut envelopes = Vec::new();
-        let entry_outcome =
-            find_outcome(&jetstream, deployment_id, &entry.runner_id, Wanted::Job(&request.job_id)).await?;
-        result.stages.push(stage(&entry.runner_id, &entry_outcome));
-        if let Some(JobOutcome::Completed(envelope)) = entry_outcome {
-            result.execution_id = envelope.execution_id.clone();
-            envelopes.push(envelope);
-            // Routed hops carry the same execution id under new job ids.
-            for runner in downstream_runners(&entry.plan, &entry.runner_id) {
-                let outcome = find_outcome(
-                    &jetstream,
-                    deployment_id,
-                    &runner,
-                    Wanted::Execution(&result.execution_id),
-                )
-                .await?;
-                result.stages.push(stage(&runner, &outcome));
-                if let Some(JobOutcome::Completed(envelope)) = outcome {
-                    envelopes.push(envelope);
-                }
+        let hits = self.page_hits(&request.space_id, &request.filing_id, &request.query, None, limit)?;
+        Ok(Response::new(SearchPagesResponse { hits }))
+    }
+
+    async fn run_saved_search(
+        &self,
+        request: Request<RunSavedSearchRequest>,
+    ) -> Result<Response<RunSavedSearchResponse>, Status> {
+        let request = request.into_inner();
+        check_label(&request.space_id, "A workspace ID is required")?;
+        let source = if request.source.is_empty() {
+            check_label(&request.search_id, "A saved search ID is required")?;
+            let file = self.saved_search_dir(&request.space_id)?.join(saved_search_key(&request.search_id));
+            read_saved_search(&file)?.1
+        } else { request.source };
+        let (search, filing_id) = compile_saved_search(&source, &request.search_id)?;
+        let limit = (search.limit as usize).clamp(1, MAX_SEARCH_HITS);
+        let hits = self.page_hits(&request.space_id, &filing_id, &search.text, Some(&search.world), limit)?;
+        Ok(Response::new(RunSavedSearchResponse { search_id: search.id, search_digest: search.digest, hits }))
+    }
+
+    async fn save_page_search(&self, request: Request<SavePageSearchRequest>) -> Result<Response<SavedPageSearch>, Status> {
+        let request = request.into_inner();
+        let (search, _) = compile_saved_search(&request.source, &request.search_id)?;
+        let dir = self.saved_search_dir(&request.space_id)?;
+        std::fs::create_dir_all(&dir).map_err(|_| Status::internal("Could not create saved search storage"))?;
+        let path = dir.join(saved_search_key(&search.id));
+        // Vapi owns this local store. Serializing writes makes the cap apply
+        // to concurrent saves while reads see the previous or new file.
+        let _guard = self.saved_search_writes.lock()
+            .map_err(|_| Status::internal("Saved search storage is unavailable"))?;
+        if !path.exists() {
+            let count = std::fs::read_dir(&dir).map_err(|_| Status::internal("Could not list saved searches"))?
+                .filter(|entry| entry.as_ref().is_ok_and(|entry| entry.path().extension().is_some_and(|ext| ext == "json")))
+                .take(100).count();
+            if count == 100 {
+                return Err(Status::resource_exhausted("This workspace already has 100 saved searches"));
             }
         }
-        let failed = result.stages.iter().find(|stage| stage.state == "failed");
-        let pending = result.stages.iter().find(|stage| stage.state == "pending");
-        (result.state, result.message) = match (failed, pending) {
-            (Some(stage), _) => ("failed".into(), format!("{}: {}", stage.system_id, stage.message)),
-            (None, Some(stage)) if stage.system_id == entry.runner_id && archive_required => (
-                "pending".into(),
-                "Waiting for the target fetch and WARC archive commit".into(),
-            ),
-            (None, Some(stage)) if stage.system_id == entry.runner_id => (
-                "pending".into(),
-                "The worker has not reported a result for this job yet".into(),
-            ),
-            (None, Some(stage)) => (
-                "pending".into(),
-                format!("Waiting for {} to report its routed job", stage.system_id),
-            ),
-            (None, None) => ("completed".into(), String::new()),
+        let temp = dir.join(format!(".{}.tmp", Uuid::new_v4()));
+        let stored = serde_json::to_vec(&(&search.id, &request.source))
+            .map_err(|_| Status::internal("Could not encode the saved search"))?;
+        let written = (|| -> std::io::Result<()> {
+            use std::{io::Write, os::unix::fs::OpenOptionsExt};
+            let mut file = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&temp)?;
+            file.write_all(&stored)?;
+            file.sync_all()?;
+            std::fs::rename(&temp, &path)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(temp);
+            return Err(Status::internal("Could not save the search"));
+        }
+        Ok(Response::new(SavedPageSearch { search_id: search.id, source: request.source }))
+    }
+
+    async fn list_page_searches(&self, request: Request<ListPageSearchesRequest>) -> Result<Response<ListPageSearchesResponse>, Status> {
+        let dir = self.saved_search_dir(&request.into_inner().space_id)?;
+        let files = match std::fs::read_dir(dir) {
+            Ok(files) => files,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Response::new(ListPageSearchesResponse::default()));
+            }
+            Err(_) => return Err(Status::internal("Could not list saved searches")),
         };
-        for envelope in &envelopes {
-            result.outputs.extend(
-                envelope
-                    .outputs
-                    .iter()
-                    .map(|output| typed_reference(output.contract.as_str(), &output.object)),
-            );
-        }
-        if archive_required && !envelopes.is_empty() {
-            let capture = envelopes[0].outputs.iter()
-                .find(|output| output.contract.as_str() == "target-capture-v1")
-                .ok_or_else(|| Status::data_loss("The archived acquisition did not report a capture"))?;
-            if capture.object.size_bytes() > MAX_TARGET_CAPTURE_BYTES {
-                return Err(Status::resource_exhausted("The target capture is too large to inspect"));
+        let mut searches = Vec::new();
+        for file in files {
+            let path = file.map_err(|_| Status::internal("Could not list saved searches"))?.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("json") { continue; }
+            if searches.len() == 100 {
+                return Err(Status::resource_exhausted("Saved search list exceeds 100 entries"));
             }
-            let objects = self.objects.as_ref().ok_or_else(|| {
-                Status::failed_precondition("Object storage is not configured")
-            })?;
-            result.archive = Some(archive_evidence(&objects.read_verified(&capture.object).await?)?);
+            let (search_id, source) = read_saved_search(&path)?;
+            searches.push(SavedPageSearch { search_id, source });
         }
-        if let Some(output) = envelopes
-            .iter()
-            .flat_map(|envelope| &envelope.outputs)
-            .find(|output| output.contract.as_str() == DOCUMENT_TEXT)
-        {
-            if output.object.size_bytes() > MAX_DOCUMENT_TEXT_BYTES {
-                return Err(Status::resource_exhausted(
-                    "The extracted artifact is too large to display",
-                ));
-            }
-            let objects = self.objects.as_ref().ok_or_else(|| {
-                Status::failed_precondition("Object storage is not configured")
-            })?;
-            let bytes = objects.read_verified(&output.object).await?;
-            let mut document = extracted_document(&bytes)?;
-            if result.archive.as_ref().is_some_and(|archive| archive.payload_sha256 != document.source_sha256) {
-                return Err(Status::data_loss("Extracted document does not match the archived payload"));
-            }
-            document.artifact = Some(typed_reference(DOCUMENT_TEXT, &output.object));
-            result.document = Some(document);
+        searches.sort_by(|a, b| a.search_id.cmp(&b.search_id));
+        Ok(Response::new(ListPageSearchesResponse { searches }))
+    }
+
+    async fn read_page(&self, request: Request<ReadPageRequest>) -> Result<Response<ReadPageResponse>, Status> {
+        let request = request.into_inner();
+        check_label(&request.space_id, "A workspace ID is required")?;
+        check_label(&request.filing_id, "A filing ID is required")?;
+        // Only an artifact indexed in this workspace resolves; anything else
+        // reads as absent, whether or not it exists elsewhere.
+        let artifact = self
+            .with_pages(|index| index.artifact_ref(&request.space_id, &request.filing_id, &request.artifact_id))?
+            .ok_or_else(|| Status::not_found("No such indexed page in this workspace"))?;
+        let object = artifact.object.as_ref().ok_or_else(|| Status::data_loss("The indexed artifact has no object"))?;
+        let object = object_ref(object)?;
+        if object.size_bytes() > MAX_DOCUMENT_TEXT_BYTES {
+            return Err(Status::resource_exhausted("The extracted artifact is too large to display"));
         }
-        Ok(Response::new(result))
+        let objects = self
+            .objects
+            .as_ref()
+            .ok_or_else(|| Status::failed_precondition("Object storage is not configured"))?;
+        let document = extracted_document(&objects.read_verified(&object).await?)?;
+        if document.artifact_id != request.artifact_id {
+            return Err(Status::data_loss("The indexed artifact does not match its object"));
+        }
+        let page = document
+            .pages
+            .into_iter()
+            .find(|page| page.page == request.page)
+            .ok_or_else(|| Status::not_found("No such indexed page in this workspace"))?;
+        Ok(Response::new(ReadPageResponse {
+            workspace_id: request.space_id,
+            filing_id: request.filing_id,
+            artifact: Some(artifact),
+            artifact_id: document.artifact_id,
+            document_id: document.document_id,
+            page_count: document.page_count,
+            page: Some(page),
+        }))
     }
 
     async fn schedule_target(
@@ -436,6 +707,93 @@ struct TargetBinding {
     store_id: String,
     bucket: String,
     input_prefix: String,
+}
+
+fn saved_search_key(id: &str) -> String {
+    format!("{}.json", blake3::hash(id.as_bytes()).to_hex())
+}
+
+fn read_saved_search(path: &std::path::Path) -> Result<(String, String), Status> {
+    let bytes = std::fs::read(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => Status::not_found("No such saved search in this workspace"),
+        _ => Status::internal("Saved search could not be loaded"),
+    })?;
+    serde_json::from_slice(&bytes).map_err(|_| Status::data_loss("Saved search could not be decoded"))
+}
+
+fn compile_saved_search(source: &str, search_id: &str) -> Result<(valang::SearchManifest, String), Status> {
+        if source.is_empty() || source.len() > MAX_SAVED_SEARCH_SOURCE {
+            return Err(Status::invalid_argument("Saved search source must be 1 byte to 16 KiB"));
+        }
+        let manifest = valang::compile(
+            source,
+            valang::CompileOptions::client(valang::LanguageProfile::Valle),
+        )
+        .map_err(|error| Status::invalid_argument(format!("Saved search does not compile: {error}")))?;
+        let mut searches = manifest
+            .searches
+            .into_iter()
+            .filter(|search| search_id.is_empty() || search.id == search_id);
+        let search = match (searches.next(), searches.next()) {
+            (Some(search), None) => search,
+            (None, _) => return Err(Status::not_found("No such search block in this source")),
+            (Some(_), Some(_)) => return Err(Status::invalid_argument("Name the search block to run")),
+        };
+        if search.index != PAGE_SEARCH_INDEX {
+            return Err(Status::invalid_argument("Only `index: extracted-pages` searches can run here"));
+        }
+        let filing_id = match search.filters.as_slice() {
+            [filter] if filter.component.is_empty()
+                && filter.field == "filing-id"
+                && filter.operator == valang::QueryOperator::Eq =>
+            {
+                filter.value.clone()
+            }
+            _ => return Err(Status::invalid_argument("A page search needs exactly one `filing-id|eq|<id>` filter")),
+        };
+        check_label(&filing_id, "A filing ID is required")?;
+        if search.text.trim().is_empty() || search.text.len() > MAX_SEARCH_QUERY {
+            return Err(Status::invalid_argument("A search text of at most 256 bytes is required"));
+        }
+    Ok((search, filing_id))
+}
+
+fn filing_balance(document: &[u8], capture: &[u8]) -> Option<crate::proto::PageBalance> {
+    let mapping = serde_json::from_str::<valle_core::label_mappings::LabelMapping>(include_str!(
+        "tec-contribution-balance.json"
+    )).ok()?;
+    mapping.validate().ok()?;
+    let document = serde_json::from_slice(document).ok()?;
+    let provenance = serde_json::from_slice(capture).ok()?;
+    let fact = mapping.evaluate(&document, Some(&provenance), 1).facts.into_iter().next()?;
+    Some(crate::proto::PageBalance {
+        cents: fact.object.strip_prefix("USD:")?.parse().ok()?,
+        period_end: fact.evidence.pointer("/fields/period_end/value")?.as_str()?.to_owned(),
+        evidence_ref: fact.evidence.get("evidence_ref")?.as_str()?.to_owned(),
+    })
+}
+
+fn capture_filing_id(bytes: &[u8], source_sha256: &str) -> Result<Option<String>, Status> {
+    #[derive(serde::Deserialize)]
+    struct Capture {
+        body_sha256: String,
+        final_url: String,
+    }
+    let capture: Capture = serde_json::from_slice(bytes)
+        .map_err(|_| Status::data_loss("Invalid target capture provenance"))?;
+    if capture.body_sha256 != source_sha256 {
+        return Err(Status::data_loss("Extracted document does not match its target capture"));
+    }
+    let url = reqwest::Url::parse(&capture.final_url)
+        .map_err(|_| Status::data_loss("Invalid target capture URL"))?;
+    if url.scheme() != "https" || url.host_str() != Some("prd.tecprd.ethicsefile.com") {
+        return Ok(None);
+    }
+    let filing = url.path_segments().and_then(|mut parts| parts.next_back())
+        .and_then(|name| name.strip_prefix("ScrubbedReport_"))
+        .and_then(|name| name.strip_suffix(".PDF"))
+        .filter(|id| !id.is_empty() && id.len() <= 20 && id.bytes().all(|byte| byte.is_ascii_digit()));
+    Ok(filing.map(str::to_owned))
 }
 
 fn archive_evidence(bytes: &[u8]) -> Result<ArchiveEvidence, Status> {
@@ -608,7 +966,7 @@ async fn scan_subject<T>(
 /// Builds the page-addressed view of a verified `document-text-v1` artifact.
 /// The page map must partition the canonical text exactly; anything else is
 /// a corrupt artifact, not something to display approximately.
-fn extracted_document(bytes: &[u8]) -> Result<ExtractedDocument, Status> {
+pub(crate) fn extracted_document(bytes: &[u8]) -> Result<ExtractedDocument, Status> {
     #[derive(serde::Deserialize)]
     struct Text {
         artifact_id: String,

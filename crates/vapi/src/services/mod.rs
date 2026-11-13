@@ -5,6 +5,7 @@ mod document;
 mod execution;
 mod facts;
 mod missions;
+mod page_search;
 mod query;
 mod tram;
 mod upload;
