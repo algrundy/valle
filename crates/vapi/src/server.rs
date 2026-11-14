@@ -90,6 +90,7 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
             .await
             .context("could not apply Valled's migrations through VAPI_DATABASE_URL")?;
         composer = composer
+            .with_local_retirement(local_scheduling)
             .with_store(std::sync::Arc::new(
                 crate::services::PgCompositionStore::new(pool.clone()),
             ))

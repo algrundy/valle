@@ -147,6 +147,22 @@ impl ComposerService for CatalogService {
         self.rejected_operations.fetch_add(1, Ordering::SeqCst);
         Err(Status::unimplemented("outside MCP discovery scope"))
     }
+    async fn retire_deployment(
+        &self,
+        _: Request<p::RetireDeploymentRequest>,
+    ) -> Result<Response<p::RetireDeploymentResponse>, Status> {
+        self.rejected_operations.fetch_add(1, Ordering::SeqCst);
+        Err(Status::unimplemented("outside MCP discovery scope"))
+    }
+
+    async fn list_composition_drafts(
+        &self,
+        _: Request<p::ListCompositionDraftsRequest>,
+    ) -> Result<Response<p::ListCompositionDraftsResponse>, Status> {
+        self.rejected_operations.fetch_add(1, Ordering::SeqCst);
+        Err(Status::unimplemented("outside MCP discovery scope"))
+    }
+
     async fn list_deployed_systems(
         &self,
         _: Request<p::ListDeployedSystemsRequest>,

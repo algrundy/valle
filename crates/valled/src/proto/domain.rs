@@ -152,6 +152,9 @@ pub struct RunningDeploymentStatus {
     pub source_digest: String,
     /// Present when the deployment came from a saved composer revision.
     pub composition: Option<CompositionSource>,
+    pub routes: Vec<(String, valle_core::plans::OutboundRoute)>,
+    pub admitted_jobs: i64,
+    pub last_admitted_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

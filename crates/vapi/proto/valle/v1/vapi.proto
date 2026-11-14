@@ -36,6 +36,7 @@ service ExecutionService {
   // Reads the worker result of one admitted PDF job in a saved pipeline and,
   // for document-text-v1, the verified extracted artifact and its page map.
   rpc GetExecutionResult(GetExecutionResultRequest) returns (ExecutionResult);
+  rpc ListPipelineRuns(ListPipelineRunsRequest) returns (ListPipelineRunsResponse);
   // Admits one bounded target-job-v1 into an active saved pipeline whose root
   // accepts target jobs. The path must be allowed by the deployed binding.
   rpc ScheduleTarget(ScheduleTargetRequest) returns (ScheduleDocumentResponse);
@@ -460,6 +461,24 @@ message GetExecutionResultRequest {
   string world_id = 2;
   string deployment_id = 3;
   string job_id = 4;
+}
+
+message ListPipelineRunsRequest {
+  string space_id = 1;
+  // Optional exact deployment filter.
+  string deployment_id = 2;
+}
+message PipelineRunReceipt {
+  string world_id = 1;
+  string deployment_id = 2;
+  string job_id = 3;
+  string execution_id = 4;
+  google.protobuf.Timestamp admitted_at = 5;
+  string input_contract = 6;
+}
+message ListPipelineRunsResponse {
+  repeated PipelineRunReceipt runs = 1;
+  bool truncated = 2;
 }
 
 message ScheduleTargetRequest {

@@ -60,6 +60,8 @@ service ComposerService {
   rpc GetCompositionSubmission(GetCompositionSubmissionRequest) returns (CompositionSubmission);
   // Current running systems in a space, including their runtime observations.
   rpc ListDeployedSystems(ListDeployedSystemsRequest) returns (ListDeployedSystemsResponse);
+  rpc RetireDeployment(RetireDeploymentRequest) returns (RetireDeploymentResponse);
+  rpc ListCompositionDrafts(ListCompositionDraftsRequest) returns (ListCompositionDraftsResponse);
 
   // Mode → blueprint. A high-level mode fills a pack template's parameters;
   // the result is an ordinary saved `Composition` revision, planned and
@@ -477,6 +479,42 @@ message CompositionDeployment {
   string source_digest = 8;
   // Set when this deployment came from a saved composer revision.
   CompositionSource source = 9;
+  repeated CompositionDeploymentRoute routes = 10;
+  DeploymentActivity activity = 11;
+  bool can_retire = 12;
+}
+
+message CompositionDeploymentRoute {
+  string id = 1;
+  string from_runner_id = 2;
+  string to_runner_id = 3;
+  string contract = 4;
+  string from_binding_id = 5;
+  string to_binding_id = 6;
+}
+
+message DeploymentActivity {
+  // Valled job admissions with a deployment-scoped dispatch subject.
+  uint64 admitted_jobs = 1;
+  google.protobuf.Timestamp last_admitted_at = 2;
+}
+
+message RetireDeploymentRequest {
+  string space_id = 1;
+  string deployment_id = 2;
+}
+message RetireDeploymentResponse { string status = 1; }
+
+message ListCompositionDraftsRequest { string space_id = 1; }
+message ListCompositionDraftsResponse {
+  repeated CompositionDraft drafts = 1;
+  bool truncated = 2;
+}
+message CompositionDraft {
+  string composition_id = 1;
+  string title = 2;
+  uint64 revision = 3;
+  google.protobuf.Timestamp updated_at = 4;
 }
 
 message ListDeployedSystemsRequest { string space_id = 1; }

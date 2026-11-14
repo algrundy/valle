@@ -74,9 +74,9 @@ def main():
         write({"jsonrpc": "2.0", "method": "notifications/initialized"})
         tools = request(2, "tools/list", {})["tools"]
         names = [tool["name"] for tool in tools]
-        if sorted(names) != ["valle_list_capabilities", "valle_query_facts"]:
-            raise RuntimeError("Unexpected MCP tool surface: " + repr(names))
         tool = "valle_query_facts" if args.tool == "facts" else "valle_list_capabilities"
+        if tool not in names:
+            raise RuntimeError(f"MCP did not advertise {tool}; discovered tools: {names!r}")
         arguments = ({"subject": args.subject, "predicate": args.predicate, "object": args.object, "after": args.after,
                       "limit": args.limit} if args.tool == "facts" else {"query": args.query, "limit": args.limit})
         result = request(3, "tools/call", {"name": tool, "arguments": arguments})

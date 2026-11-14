@@ -91,6 +91,9 @@ struct RunningDeploymentRow {
     created_at: DateTime<Utc>,
     activation_state: String,
     source_digest: String,
+    deployment_plan: Option<sqlx::types::Json<crate::proto::deploy::DeploymentPlan>>,
+    admitted_jobs: i64,
+    last_admitted_at: Option<DateTime<Utc>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -263,7 +266,21 @@ impl PostgresRepository {
         space_id: &str,
     ) -> Result<Vec<RunningDeploymentStatus>, ControlPlaneError> {
         let rows = sqlx::query_as::<_, RunningDeploymentRow>(
-            "SELECT d.id, d.system_id, d.revision, d.rollback_of, d.status, d.created_at, d.activation_state, m.source_digest FROM system_deployments d JOIN system_manifests m ON m.digest = d.manifest_digest WHERE d.tenant_id = $1 AND d.desired_state = 'running' AND d.activation_state IN ('candidate', 'active', 'draining') ORDER BY d.system_id, d.revision DESC",
+            "SELECT d.id, d.system_id, d.revision, d.rollback_of, d.status,
+                      d.created_at, d.activation_state, m.source_digest, d.deployment_plan,
+                      a.admitted_jobs, a.last_admitted_at
+               FROM system_deployments d
+               JOIN system_manifests m ON m.digest = d.manifest_digest
+               CROSS JOIN LATERAL (
+                   SELECT count(DISTINCT o.job_id) AS admitted_jobs, max(j.created_at) AS last_admitted_at
+                   FROM dispatch_outbox o JOIN jobs j ON j.id = o.job_id
+                   WHERE o.subject COLLATE \"C\" >= 'valle.deployments.' || replace(d.id::text, '-', '') || '.runners.'
+                     AND o.subject COLLATE \"C\" < 'valle.deployments.' || replace(d.id::text, '-', '') || '.runners/'
+               ) a
+               WHERE d.tenant_id = $1 AND
+                   ((d.desired_state = 'running' AND d.activation_state IN ('candidate', 'active', 'draining'))
+                     OR d.status = 'stopping')
+               ORDER BY d.system_id, d.revision DESC",
         )
         .bind(space_id)
         .fetch_all(&self.pool)
@@ -306,6 +323,14 @@ impl PostgresRepository {
                 activation_state: row.activation_state,
                 source_digest: row.source_digest,
                 composition,
+                routes: row.deployment_plan.into_iter().flat_map(|plan| plan.0.runners)
+                    .flat_map(|runner| {
+                        let id = runner.plan.tram_id;
+                        runner.plan.routes.into_iter().map(move |route| (id.clone(), route))
+                    })
+                    .collect(),
+                admitted_jobs: row.admitted_jobs,
+                last_admitted_at: row.last_admitted_at,
             });
         }
         Ok(deployments)

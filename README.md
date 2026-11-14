@@ -4,9 +4,9 @@ Valle compiles world descriptions, deploys pinned workers and native services,
 and executes typed jobs with durable output references. It owns shared
 contracts, the control plane, worker runtime and workflow routing.
 
-Start with [bulk report ingestion](docs/bulk-reports.md) for the current document happy path,
-[the documentation index](docs/README.md) for current versus historical guides,
-and the [functionality and code map](docs/code-map.md). It connects the
+Start with [the Texas investigation in Vux and Wallace](docs/page-search-happy-path.md)
+or [bulk report ingestion](docs/bulk-reports.md). Use [the documentation index](docs/README.md)
+to find other workflows and the [functionality and code map](docs/code-map.md) to find the code. It connects the
 main user/operator actions to source, contracts, tests and current integration
 limits across Valle, Sact, Vact, Valagent and Vux. Use the
 [documentation maintenance guide](docs/documenting-code.md) when extending it.
@@ -19,7 +19,8 @@ limits across Valle, Sact, Vact, Valagent and Vux. Use the
 - [Vworker](crates/vworker/src/lib.rs): authorized native and Wasm execution.
 - [Vroster](crates/vroster/README.md): durable output routing and cataloguing.
 - [Fact definitions and service](docs/fact-service.md): pinned declarative mappings, durable assertions and bounded queries.
-- [Wallace MCP adapter](docs/wallace-mcp.md): read-only capability discovery for AI clients.
+- [Wallace MCP adapter](docs/wallace-mcp.md): read-only catalog discovery and fact queries.
+- [Vsearch](crates/vsearch/src/lib.rs): opt-in full-text indexing and page citations through [VAPI](docs/page-search-happy-path.md).
 - [VAPI](crates/vapi/src/server.rs): UI-facing composition, document and query APIs.
 - [VGate](crates/vgate/README.md): signed component release admission.
 

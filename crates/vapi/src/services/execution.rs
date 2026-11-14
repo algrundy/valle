@@ -203,7 +203,7 @@ impl ExecutionApi {
     /// verified `document-text-v1` artifact when one was produced. Reading a
     /// result never writes the page index.
     async fn execution_result(&self, request: GetExecutionResultRequest) -> Result<ExecutionResult, Status> {
-        Ok(self.execution_result_verified(request).await?.0)
+        Ok(self.execution_result_verified(request, false).await?.0)
     }
 
     /// The result plus the verified bytes and deployed plan behind it, for the
@@ -211,6 +211,7 @@ impl ExecutionApi {
     async fn execution_result_verified(
         &self,
         request: GetExecutionResultRequest,
+        require_active: bool,
     ) -> Result<(ExecutionResult, Option<VerifiedText>), Status> {
         let pool = self.pool.as_ref().ok_or_else(|| {
             Status::failed_precondition("Local pipeline scheduling is not enabled")
@@ -224,10 +225,9 @@ impl ExecutionApi {
             return Err(Status::invalid_argument("A job ID is required"));
         }
         let repository = PostgresRepository::new(pool.clone());
-        // Same visibility and entry resolution as admission: a receipt from
-        // another workspace or a retired deployment reads nothing.
-        let entry = pipeline_entry(&repository, &request.space_id, &request.world_id, deployment_id, None)
-            .await?;
+        let entry = pipeline_entry(
+            &repository, &request.space_id, &request.world_id, deployment_id, None, require_active,
+        ).await?;
         let archive_required = target_binding(&entry).is_ok_and(|binding| binding.require_archive);
         let jetstream = jetstream().await?;
         let mut result = ExecutionResult {
@@ -513,6 +513,63 @@ impl ExecutionService for ExecutionApi {
         ))
     }
 
+    async fn list_pipeline_runs(
+        &self,
+        request: Request<crate::proto::ListPipelineRunsRequest>,
+    ) -> Result<Response<crate::proto::ListPipelineRunsResponse>, Status> {
+        use crate::proto::{ListPipelineRunsResponse, PipelineRunReceipt};
+        use chrono::{DateTime, Utc};
+
+        let request = request.into_inner();
+        check_label(&request.space_id, "A workspace ID is required")?;
+        let deployment_id = if request.deployment_id.is_empty() {
+            None
+        } else {
+            Some(Uuid::parse_str(&request.deployment_id)
+                .map_err(|_| Status::invalid_argument("A valid deployment ID is required"))?)
+        };
+        let pool = self.pool.as_ref()
+            .ok_or_else(|| Status::unavailable("Pipeline admission history is unavailable"))?;
+        type RunRow = (String, Uuid, String, String, DateTime<Utc>, String);
+        let mut rows = sqlx::query_as::<_, RunRow>(
+            r#"SELECT d.system_id, d.id, run.job_id, run.execution_id, run.created_at, run.contract
+               FROM system_deployments d
+               CROSS JOIN LATERAL (
+                   SELECT j.payload->>'id' AS job_id,
+                          j.payload #>> '{execution,execution_id}' AS execution_id,
+                          j.created_at, j.payload #>> '{inputs,0,contract}' AS contract
+                   FROM dispatch_outbox o JOIN jobs j ON j.id = o.job_id
+                   WHERE o.subject COLLATE "C" >= 'valle.deployments.' || replace(d.id::text, '-', '') || '.runners.'
+                     AND o.subject COLLATE "C" < 'valle.deployments.' || replace(d.id::text, '-', '') || '.runners/'
+                     AND j.payload #>> '{inputs,0,contract}' IN ('document.pdf', 'target-job-v1')
+                     AND (j.payload #> '{workflow,trail}' IS NULL OR j.payload #> '{workflow,trail}' = '[]'::jsonb)
+                     AND j.payload->>'id' IS NOT NULL AND j.payload #>> '{execution,execution_id}' IS NOT NULL
+                   ORDER BY j.created_at DESC, j.id DESC LIMIT 101
+               ) run
+               WHERE d.tenant_id = $1 AND ($2::uuid IS NULL OR d.id = $2)
+                 AND EXISTS (SELECT 1 FROM composition_submissions cs JOIN virlang_submissions s
+                     ON s.id = cs.submission_id WHERE s.manifest_digest = d.manifest_digest
+                     AND cs.space_id = $1 AND cs.world_id = d.system_id)
+               ORDER BY run.created_at DESC, run.job_id DESC LIMIT 101"#,
+        )
+        .bind(&request.space_id)
+        .bind(deployment_id)
+        .fetch_all(pool).await.map_err(|error| {
+            tracing::warn!(%error, "could not list workspace pipeline runs");
+            Status::unavailable("Could not read pipeline admission history")
+        })?;
+        let truncated = rows.len() > 100;
+        rows.truncate(100);
+        let runs = rows.into_iter().map(|(world_id, deployment_id, job_id, execution_id, time, input_contract)| {
+            PipelineRunReceipt {
+                world_id, deployment_id: deployment_id.to_string(), job_id, execution_id,
+                admitted_at: Some(prost_types::Timestamp { seconds: time.timestamp(), nanos: time.timestamp_subsec_nanos() as i32 }),
+                input_contract,
+            }
+        }).collect();
+        Ok(Response::new(ListPipelineRunsResponse { runs, truncated }))
+    }
+
     async fn get_execution_result(
         &self,
         request: Request<GetExecutionResultRequest>,
@@ -527,7 +584,7 @@ impl ExecutionService for ExecutionApi {
         let request = request.into_inner();
         let filing_id = request.filing_id;
         let receipt = request.result.ok_or_else(|| Status::invalid_argument("An execution result is required"))?;
-        let (result, verified) = self.execution_result_verified(receipt.clone()).await?;
+        let (result, verified) = self.execution_result_verified(receipt.clone(), true).await?;
         if result.state != "completed" {
             return Err(Status::failed_precondition("Only a completed execution can be indexed"));
         }
@@ -724,6 +781,7 @@ impl ExecutionService for ExecutionApi {
             &request.world_id,
             deployment_id,
             Some(&contract),
+            true,
         )
         .await?;
         let binding = target_binding(&entry)?;
@@ -1286,7 +1344,7 @@ async fn pdf_pipeline_entry(
     deployment_id: Uuid,
     pdf: &ContractId,
 ) -> Result<String, Status> {
-    Ok(pipeline_entry(repository, space_id, world_id, deployment_id, Some(pdf)).await?.system_id)
+    Ok(pipeline_entry(repository, space_id, world_id, deployment_id, Some(pdf), true).await?.system_id)
 }
 
 /// Resolves the one root service binding of an active saved pipeline in this
@@ -1297,29 +1355,16 @@ async fn pipeline_entry(
     world_id: &str,
     deployment_id: Uuid,
     contract: Option<&ContractId>,
+    require_active: bool,
 ) -> Result<PipelineEntry, Status> {
     if space_id.is_empty() || space_id.len() > 120 {
         return Err(Status::invalid_argument("A workspace ID is required"));
     }
-    let unavailable = || Status::unavailable("Could not read the deployed pipeline");
-    let visible = repository.running_deployments(space_id).await.map_err(|_| unavailable())?;
-    let available = visible.iter().any(|item| {
-        item.deployment.deployment_id == deployment_id
-            && item.deployment.system_id == world_id
-            && item.activation_state == "active"
-            && item.composition.is_some()
-    });
-    if !available {
-        return Err(Status::failed_precondition(
-            "Deploy this pipeline in the current workspace before running it",
-        ));
-    }
     let plan = repository
-        .resolve_active_deployment_plan(world_id)
+        .workspace_composition_plan(space_id, world_id, deployment_id, require_active)
         .await
-        .map_err(|_| unavailable())?
-        .filter(|plan| plan.deployment_id == deployment_id)
-        .ok_or_else(|| Status::failed_precondition("The selected deployment is no longer active"))?;
+        .map_err(|_| Status::unavailable("Could not read the deployed pipeline"))?
+        .ok_or_else(|| Status::failed_precondition("The pipeline is unavailable in this workspace"))?;
     let routed = |id: &str| {
         plan.runners
             .iter()

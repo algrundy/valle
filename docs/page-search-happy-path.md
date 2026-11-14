@@ -12,6 +12,20 @@ The Texas proof found **$612,268.31** for the period ending January 22,
 later balance was **$42,592.76 lower**. Both amounts are on page 2.
 Wallace used the typed amounts and returned the exact page citations.
 
+## Deployments, runs, and saved drafts
+
+Open **Deployments** and select a pipeline to see the routes pinned in its
+runtime plan, runner health, and job admissions. The count and last-admission
+time come from Valled's dispatch records. **View runs** opens the deployment's
+recent PDF and target-fetch admissions, including work scheduled outside Vux.
+
+Use **New draft** or open an entry under **Saved drafts**. The builder's
+**Save** button stores the drawing and layout as a revision independently of
+deployment. **Stop deployment → Confirm stop** requests teardown in local
+operator mode. Valle removes the runners and keeps the saved revision. The
+run receipt stays in **Runs** and its result can be opened while the result
+messages and output objects are retained.
+
 ## Storage and scope
 
 - Vroster queues a page-index request for each completed output opted in by
@@ -19,12 +33,18 @@ Wallace used the typed amounts and returned the exact page citations.
   Tantivy before acknowledging the request. Run-result reads leave the index
   alone. Deployments that omit the option stay out of the index, including
   when the explicit indexing RPC is called.
-- The current intake supports the Texas Ethics Commission PDF path. A fresh
-  opted-in deployment needs a Vworker image built from a revision that
-  understands `WorkflowPlan.page_index`. During the proof the shared default
-  image rejected that field. The compatible image was applied to the
-  disposable deployments only. Check worker compatibility before scheduling
-  because the same path and deployment replay the original admission.
+- The current intake supports the Texas Ethics Commission PDF path. Opted-in
+  deployments need a Vworker build that understands `WorkflowPlan.page_index`.
+  The local Valled default now points to the verified image by digest. A fresh
+  Vux deployment inherited that image and Wallace opened the indexed page
+  without a per-deployment override. Existing deployments keep their pinned
+  images. The rollout and verification receipts are under
+  `.local-k3s/page-search/default-vworker-proof-20261113/`.
+- To update the local worker default, change only `VALLE_WORKER_IMAGE` in the
+  live `valle-valled-env` ConfigMap and restart `deployment/valle-valled`.
+  Reapplying the generated control manifest resets the local service and
+  resource settings. Check the worker image before scheduling because the same
+  path and deployment replay the original admission.
 - Vapi obtains the filing ID from the capture's final URL and checks that the
   capture and extraction agree on the source SHA-256. It also checks the WARC
   payload digest when the deployment requires archival capture.

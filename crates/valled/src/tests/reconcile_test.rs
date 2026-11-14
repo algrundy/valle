@@ -753,6 +753,15 @@ async fn undeploy_phased_lifecycle_and_failure_retry() {
     assert_eq!(desired_state, "stopped");
     assert_eq!(status, "stopping");
 
+    // A late runtime status write cannot turn stop intent back into a failure.
+    assert!(repository.record_deployment_runtime_status(deployment_id, "failed").await.is_err());
+    let status: String = sqlx::query_scalar("SELECT status FROM system_deployments WHERE id = $1")
+        .bind(deployment_id)
+        .fetch_one(repository.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "stopping");
+
     // Runtime instances remain while cleanup is incomplete
     let count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM runtime_instances WHERE deployment_id = $1")

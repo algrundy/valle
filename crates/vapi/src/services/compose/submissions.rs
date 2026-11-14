@@ -51,6 +51,15 @@ pub trait SubmissionInbox: Send + Sync {
         composition_id: &str,
     ) -> Result<Option<CompositionSource>, Status>;
     async fn status(&self, id: Uuid) -> Result<Option<SubmissionStatus>, Status>;
+    async fn retire_deployment(
+        &self,
+        _space_id: &str,
+        _id: Uuid,
+    ) -> Result<Option<String>, Status> {
+        Err(Status::unimplemented(
+            "Deployment retirement is unavailable",
+        ))
+    }
     async fn running_deployments(
         &self,
         space_id: &str,
@@ -89,6 +98,16 @@ impl SubmissionInbox for PostgresRepository {
 
     async fn status(&self, id: Uuid) -> Result<Option<SubmissionStatus>, Status> {
         self.submission_status(id).await.map_err(inbox_error)
+    }
+
+    async fn retire_deployment(&self, space_id: &str, id: Uuid) -> Result<Option<String>, Status> {
+        self.request_workspace_undeploy(space_id, id)
+            .await
+            .map(|result| result.map(|request| request.status))
+            .map_err(|error| match error {
+                ControlPlaneError::Invalid(message) => Status::failed_precondition(message),
+                error => inbox_error(error),
+            })
     }
 
     async fn running_deployments(
