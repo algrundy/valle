@@ -9,6 +9,7 @@ use tonic::metadata::{Ascii, MetadataValue};
 pub struct Config {
     pub(crate) endpoint: String,
     pub(crate) space_id: String,
+    pub(crate) workspace_name: Option<String>,
     pub(crate) token: Option<MetadataValue<Ascii>>,
     pub(crate) timeout: Duration,
 }
@@ -20,6 +21,9 @@ impl Config {
         let space = std::env::var("VALLE_MCP_SPACE_ID")
             .context("VALLE_MCP_SPACE_ID is required (for example, ch-robinson)")?;
         let mut config = Self::new(&endpoint, &space)?;
+        config.workspace_name = std::env::var("VALLE_MCP_WORKSPACE_NAME").ok().filter(|name| {
+            !name.trim().is_empty() && name.chars().count() <= 120 && !name.chars().any(char::is_control)
+        });
         if let Ok(token) = std::env::var("VALLE_MCP_BEARER_TOKEN") {
             ensure!(
                 !token.trim().is_empty(),
@@ -63,6 +67,7 @@ impl Config {
         Ok(Self {
             endpoint: endpoint.into(),
             space_id: space_id.into(),
+            workspace_name: None,
             token: None,
             timeout: Duration::from_secs(5),
         })

@@ -134,6 +134,14 @@ registered in the local Valle stack.
 4. Select **Validate → Deploy**, then **Open inputs**. Select the original ZIP
    and click **Run source in this pipeline**. Open **Runs** for the result.
 
+To resolve reporting committee IDs, add `fec-writer.backend.committee_master`
+in **FEC bindings**. Set its `archive` to the verified `cm24.zip` object and
+its `header` to the verified `cm_header_file.csv` object. Both references
+are in the same source receipt file used above. Use the master file from the
+transaction archive's cycle. Save and deploy the edited draft, then submit
+the original ZIP to that revision. Vwriter verifies the master inputs and
+commits the lookup. Valle joins its records by `CMTE_ID` for this run.
+
 VAPI uploads the ZIP unchanged to MinIO and schedules it on the saved
 deployment. The native Vwriter reads the archive and the pinned header by
 digest, resolves the column positions, and writes typed rows to ClickHouse.
@@ -154,6 +162,9 @@ archive** in the workspace that deployed it. From its deployment, use
 run shows the committed row count, source digests, and a record table. Enter
 an exact FEC record ID or reporting committee ID to narrow the results.
 Each row carries its original member line number.
+If the draft pins a committee master, a matching row includes the reporting
+committee name, FEC type code, and exact `cm.txt` line. The lookup uses the
+master snapshot pinned by the selected deployment.
 
 Wallace uses the same `QueryFecImport` API through
 `valle_query_fec_import`. It resolves the job in the active workspace and

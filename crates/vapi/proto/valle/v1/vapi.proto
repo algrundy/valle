@@ -490,6 +490,16 @@ message QueryFecImportRequest {
   string record_id = 3;
   string committee_id = 4;
   uint32 limit = 5;
+  bool summary_only = 6;
+}
+
+message FecCommittee {
+  string name = 1;
+  string type_code = 2;
+  string designation_code = 3;
+  uint64 source_line = 4;
+  string archive_blake3 = 5;
+  string header_blake3 = 6;
 }
 
 message FecTransaction {
@@ -503,6 +513,7 @@ message FecTransaction {
   string amendment = 8;
   string memo_code = 9;
   optional string image_number = 10;
+  FecCommittee reporting_committee = 11;
 }
 
 message QueryFecImportResponse {

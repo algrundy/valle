@@ -10,7 +10,7 @@ use valle_core::{components::ContractId, objects::ObjectRef};
 
 use super::{ExecutionApi, JobOutcome, Wanted, check_label, jetstream, pipeline_entry};
 use crate::{
-    proto::{FecTransaction, QueryFecImportRequest, QueryFecImportResponse},
+    proto::{FecCommittee, FecTransaction, QueryFecImportRequest, QueryFecImportResponse},
     services::upload::FEC_ARCHIVE_CONTRACT,
 };
 
@@ -152,6 +152,23 @@ struct Row {
     image_number: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct Committee {
+    committee_id: String,
+    name: String,
+    type_code: String,
+    designation_code: String,
+    source_line: u64,
+}
+
+fn pinned_digest<'a>(value: &'a serde_json::Value, field: &str) -> Result<&'a str, Status> {
+    value
+        .pointer(field)
+        .and_then(|value| value.as_str())
+        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| Status::data_loss("The FEC writer has an invalid pinned reference"))
+}
+
 impl From<Row> for FecTransaction {
     fn from(row: Row) -> Self {
         Self {
@@ -165,6 +182,7 @@ impl From<Row> for FecTransaction {
             amendment: row.amendment,
             memo_code: row.memo_code,
             image_number: row.image_number,
+            reporting_committee: None,
         }
     }
 }
@@ -272,11 +290,7 @@ impl ExecutionApi {
                 "This run's FEC warehouse has no configured read access",
             ));
         }
-        let header = binding
-            .pointer("/header/digest/hex")
-            .and_then(|value| value.as_str())
-            .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
-            .ok_or_else(|| Status::data_loss("The FEC writer has no pinned header digest"))?;
+        let header = pinned_digest(binding, "/header/digest/hex")?;
         let source_digest = source.digest().hex();
         let snapshot = reader.read::<Snapshot>(
             "SELECT snapshot_sha256, row_count FROM fec_import_receipts FINAL WHERE source_blake3 = {source:String} AND header_digest = {header:String} LIMIT 1 FORMAT JSONEachRow",
@@ -284,7 +298,10 @@ impl ExecutionApi {
             .pop().ok_or_else(|| Status::data_loss("The completed run has no FEC warehouse receipt"))?;
         let limit = query.limit.max(1);
         let fetch_limit = (limit + 1).to_string();
-        let mut records = reader.read::<Row>(r#"SELECT source_line, record_id, committee_id, candidate_id,
+        let mut records = if query.summary_only {
+            Vec::new()
+        } else {
+            reader.read::<Row>(r#"SELECT source_line, record_id, committee_id, candidate_id,
            transaction_date, amount_cents, transaction_type, amendment, memo_code, image_number
            FROM fec_committed_transactions WHERE snapshot_sha256 = {snapshot:String} AND header_digest = {header:String}
              AND ({record:String} = '' OR record_id = {record:String})
@@ -292,9 +309,41 @@ impl ExecutionApi {
            ORDER BY source_line, record_id LIMIT {max:UInt32} FORMAT JSONEachRow"#,
             &[("param_snapshot", &snapshot.snapshot_sha256), ("param_header", header),
               ("param_record", &query.record_id), ("param_committee", &query.committee_id),
-              ("param_max", &fetch_limit)], (limit + 1) as usize).await?;
+              ("param_max", &fetch_limit)], (limit + 1) as usize).await?
+        };
         let truncated = records.len() > limit as usize;
         records.truncate(limit as usize);
+        let mut records: Vec<FecTransaction> = records.into_iter().map(Into::into).collect();
+        if let Some(master) = binding
+            .get("committee_master")
+            .filter(|master| !master.is_null())
+            && !records.is_empty()
+        {
+            let archive = pinned_digest(master, "/archive/digest/hex")?;
+            let header = pinned_digest(master, "/header/digest/hex")?;
+            let ids = records
+                .iter()
+                .map(|record| record.committee_id.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            let committees: std::collections::BTreeMap<_, _> = reader.read::<Committee>(
+                "SELECT committee_id, name, type_code, designation_code, source_line FROM fec_committed_committee_master WHERE archive_blake3 = {archive:String} AND header_blake3 = {header:String} AND has(splitByChar(',', {ids:String}), committee_id) LIMIT 25 FORMAT JSONEachRow",
+                &[("param_archive", archive), ("param_header", header), ("param_ids", &ids)], records.len()
+            ).await?.into_iter().map(|committee| (committee.committee_id.clone(), committee)).collect();
+            for record in &mut records {
+                record.reporting_committee =
+                    committees
+                        .get(&record.committee_id)
+                        .map(|committee| FecCommittee {
+                            name: committee.name.clone(),
+                            type_code: committee.type_code.clone(),
+                            designation_code: committee.designation_code.clone(),
+                            source_line: committee.source_line,
+                            archive_blake3: archive.to_owned(),
+                            header_blake3: header.to_owned(),
+                        });
+            }
+        }
         Ok(QueryFecImportResponse {
             job_id,
             deployment_id: deployment_id.to_string(),
@@ -304,7 +353,7 @@ impl ExecutionApi {
             header_blake3: header.to_owned(),
             committed_rows: snapshot.row_count,
             archive_member: "itpas2.txt".into(),
-            records: records.into_iter().map(Into::into).collect(),
+            records,
             truncated,
         })
     }

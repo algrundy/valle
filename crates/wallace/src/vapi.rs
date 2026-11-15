@@ -37,6 +37,10 @@ impl CatalogClient {
         &self.config.space_id
     }
 
+    pub(crate) fn workspace_name(&self) -> &str {
+        self.config.workspace_name.as_deref().unwrap_or("the active workspace")
+    }
+
     pub(crate) async fn facts(
         &self,
         mut query: QueryFactsRequest,

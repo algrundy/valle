@@ -175,7 +175,7 @@
       "template_id": "fec-pas2-archive",
       "mode": "intelligence",
       "display_name": "FEC committee transaction archive",
-      "description": "Load an official PAS2 ZIP into ClickHouse. In FEC bindings, set the verified reference to the official column header before deploying.",
+      "description": "Load an official PAS2 ZIP into ClickHouse. Set its column header in FEC bindings. Pin a committee master archive and header to resolve reporting committee IDs.",
       "scope": "public",
       "parameters_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

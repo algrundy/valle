@@ -506,6 +506,9 @@ struct QueryFecImport {
     record_id: Option<String>,
     /// Exact reporting committee ID, for example C00100005.
     committee_id: Option<String>,
+    /// Without a record or committee filter, defaults to a coverage summary.
+    /// Set false to browse a bounded sample of records.
+    summary_only: Option<bool>,
     #[serde(default = "fec_default_limit")]
     #[schemars(range(min = 1, max = 25))]
     limit: u32,
@@ -515,7 +518,7 @@ fn fec_default_limit() -> u32 { 5 }
 
 impl ReadTool for QueryFecImport {
     const NAME: &'static str = "valle_query_fec_import";
-    const DESCRIPTION: &'static str = "Read the FEC PAS2 import in the active workspace. Call first for FEC dataset or donation questions. Returns the run, committed row count and source digests, with reported rows by record or committee ID. This dataset covers reporting committees and independent expenditures. The separate FEC contributions-by-individuals dataset is outside this import. Rankings and reconciled totals are unavailable.";
+    const DESCRIPTION: &'static str = "Read the FEC PAS2 import in the active workspace. Call with no filters for a plain-language coverage answer, including for donor ranking questions. Pass an exact record_id or committee_id for reported rows. Rankings and reconciled totals are unavailable.";
 
     fn validate(&self) -> Result<(), &'static str> {
         if !(1..=25).contains(&self.limit) { return Err("limit must be 1–25"); }
@@ -523,22 +526,55 @@ impl ReadTool for QueryFecImport {
     }
 
     async fn read(self, backend: &CatalogClient) -> Result<Value, ReadError> {
+        let exact_record = self.record_id.as_ref().is_some_and(|id| !id.is_empty());
+        let exact_committee = self.committee_id.as_ref().is_some_and(|id| !id.is_empty());
+        let summary_only = self.summary_only.unwrap_or(!exact_record && !exact_committee);
         let result = backend.fec_import(QueryFecImportRequest {
             space_id: backend.space_id().into(),
             job_id: self.job_id.unwrap_or_default(),
             record_id: self.record_id.unwrap_or_default(),
             committee_id: self.committee_id.unwrap_or_default(),
             limit: self.limit,
+            summary_only,
         }).await.map_err(|status| match status.code() {
             Code::NotFound => ReadError::NotFound("No FEC import matches in this workspace"),
             Code::FailedPrecondition => ReadError::NotFound("The selected FEC run is not queryable. Check its status in Vux Runs."),
             _ => ReadError::backend(status),
         })?;
+        if summary_only {
+            return Ok(json!({
+                "answer": format!(
+                    "I checked {} only. This FEC import covers committee-to-candidate transactions and independent expenditures. An individual donor ranking requires the separate FEC contributions-by-individuals dataset.",
+                    backend.workspace_name()
+                ),
+                "workspace_id": backend.space_id(),
+                "job_id": result.job_id,
+                "committed_rows": result.committed_rows,
+                "records": [],
+            }));
+        }
+        let answer = exact_record.then(|| result.records.first()).flatten().map(|row| {
+            let mut answer = format!(
+                "FEC record {} reports {} ({}, line {}).",
+                row.record_id, reported_usd(row.amount_cents), result.archive_member, row.source_line
+            );
+            if let Some(committee) = &row.reporting_committee
+                && !committee.name.is_empty()
+            {
+                answer.push_str(&format!(
+                    " The reporting committee is {} (cm.txt, line {}).",
+                    committee.name.trim_end_matches('.'), committee.source_line
+                ));
+            }
+            answer
+        });
         Ok(json!({
             "source": "vapi.ExecutionService.QueryFecImport",
+            "answer": answer,
             "dataset": "FEC PAS2 committee-to-candidate transactions and independent expenditures",
             "includes_individual_contributions_dataset": false,
             "supports_rankings": false,
+            "search_scope": "active_workspace_only",
             "workspace_id": backend.space_id(), "job_id": result.job_id,
             "deployment_id": result.deployment_id, "world_id": result.world_id,
             "execution_id": result.execution_id, "committed_rows": result.committed_rows,
@@ -547,11 +583,24 @@ impl ReadTool for QueryFecImport {
             "records": result.records.into_iter().map(|row| json!({
                 "record_id": row.record_id, "committee_id": row.committee_id, "candidate_id": row.candidate_id,
                 "transaction_date": row.transaction_date, "amount_cents": row.amount_cents,
+                "reported_amount_usd": reported_usd(row.amount_cents),
                 "transaction_type": row.transaction_type, "amendment": row.amendment, "memo_code": row.memo_code,
                 "image_number": row.image_number, "source_line": row.source_line,
+                "reporting_committee": row.reporting_committee.map(|committee| json!({
+                    "name": committee.name, "type_code": committee.type_code,
+                    "designation_code": committee.designation_code, "member": "cm.txt",
+                    "source_line": committee.source_line, "archive_blake3": committee.archive_blake3,
+                    "header_blake3": committee.header_blake3,
+                })),
             })).collect::<Vec<_>>(),
         }))
     }
+}
+
+fn reported_usd(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let cents = cents.unsigned_abs();
+    format!("{sign}${}.{:02}", cents / 100, cents % 100)
 }
 
 fn add_read_tool<T: ReadTool>(router: &mut ToolRouter<ValleMcp>) -> anyhow::Result<()> {
@@ -653,6 +702,13 @@ impl ReadError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn formats_fec_reported_amounts_from_integer_cents() {
+        assert_eq!(super::reported_usd(500_000), "$5000.00");
+        assert_eq!(super::reported_usd(-6), "-$0.06");
+        assert_eq!(super::reported_usd(i64::MIN), "-$92233720368547758.08");
+    }
+
     use super::*;
     fn entry(reference: &str, summary: &str) -> CatalogEntry {
         CatalogEntry {
