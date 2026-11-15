@@ -1,0 +1,67 @@
+// Test with an uploaded public Texas C/OH PDF. The source identity is the PDF
+// digest. An upload has no verified TEC filing URL.
+system vextract {
+    version: 0.2.0
+    uses: sact.vextract@0.2.0
+    lane: service
+    reads: [document.pdf]
+    writes: [document-text-v1]
+    with: {
+        document_text: {
+            vextract: {
+                space_id: "valle:public"
+                execution_scope: { visibility: public }
+                input_contract: document.pdf
+                output_contract: document-text-v1
+                reader: poppler-pdftotext-layout-v1
+                input: { connection_id: minio-primary, store_id: primary, bucket: valle-evidence, prefix: sources }
+                output: { connection_id: minio-primary, store_id: primary, bucket: valle-evidence, prefix: document-text }
+                limits: {
+                    maximum_input_bytes: 3145728
+                    maximum_pages: 100
+                    maximum_text_chars: 1000000
+                    maximum_output_bytes: 8388608
+                    timeout_seconds: 25
+                }
+            }
+        }
+    }
+}
+
+system texas_upload_facts {
+    version: 0.1.0
+    uses: valle:vtransform@0.2.0
+    lane: service
+    // The descriptor declares both inputs. This binding does not use capture.
+    reads: [document-text-v1, target-capture-v1]
+    writes: [fact-assertions-v1]
+    with: {
+        catalog: { postgres_connection_id: transform-catalog, poll_interval_ms: 1000 }
+        bindings: {
+            texas_upload_facts: {
+                space_id: "valle:public"
+                execution_scope: { visibility: public }
+                input_contract: document-text-v1
+                output_contract: fact-assertions-v1
+                source: { store_id: primary, bucket: valle-evidence, prefix: document-text }
+                transform_namespace: { tenant_id: local, space_id: texas-upload-facts }
+                facts: {
+                    postgres_connection_id: fact-ledger
+                    minio_connection_id: minio-primary
+                    output: { store_id: primary, bucket: valle-evidence, prefix: fact-assertions }
+                    maximum_input_bytes: 8388608
+                    maximum_rows: 1
+                }
+            }
+        }
+    }
+}
+
+world texas-upload-facts {
+    version: 0.1.0
+    scope: public
+    systems: [vextract@0.2.0, texas_upload_facts@0.1.0]
+    routes: [
+        {id: text-to-facts, from: vextract, to: texas_upload_facts, contract: document-text-v1, delivery: direct, transform: tec-coh-uploaded-contribution-balance}
+    ]
+}

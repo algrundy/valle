@@ -1,5 +1,4 @@
-//! Verified ingress for a bounded original PDF. The returned object reference
-//! is the same `document.pdf` input consumed by the deployed Vextract world.
+//! Verified ingress for bounded originals accepted by deployed pipelines.
 use std::{env, sync::Arc};
 
 use object_store::{
@@ -17,6 +16,16 @@ use crate::proto::{
 };
 
 pub const MAX_PDF_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_FEC_ARCHIVE_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const FEC_ARCHIVE_CONTRACT: &str = "fec-committee-transactions.zip";
+
+pub(crate) fn upload_format(media_type: &str) -> Option<(&'static str, &'static str, usize, &'static [u8])> {
+    match media_type {
+        "application/pdf" => Some(("document.pdf", "pdf", MAX_PDF_BYTES, b"%PDF-")),
+        "application/zip" => Some((FEC_ARCHIVE_CONTRACT, "zip", MAX_FEC_ARCHIVE_BYTES, b"PK\x03\x04")),
+        _ => None,
+    }
+}
 
 #[derive(Clone)]
 pub struct UploadApi {
@@ -100,16 +109,17 @@ impl UploadService for UploadApi {
             Status::failed_precondition("Valle object storage is not configured for uploads")
         })?;
         let input = request.into_inner();
+        let (contract, extension, maximum_bytes, signature) = upload_format(&input.declared_content_type)
+            .ok_or_else(|| Status::invalid_argument("Choose a PDF or FEC ZIP archive"))?;
         if input.filename.trim().is_empty()
             || input.filename.len() > 240
-            || input.declared_content_type != "application/pdf"
             || input.content.is_empty()
-            || input.content.len() > MAX_PDF_BYTES
+            || input.content.len() > maximum_bytes
             || input.byte_length != input.content.len() as u64
-            || !input.content.starts_with(b"%PDF-")
+            || !input.content.starts_with(signature)
         {
             return Err(Status::invalid_argument(
-                "Upload a nonempty PDF up to 16 MiB with its exact byte length",
+                "Upload a PDF up to 16 MiB or an FEC ZIP up to 32 MiB with its exact byte length",
             ));
         }
         let expected = input.client_sha256.to_ascii_lowercase();
@@ -121,18 +131,18 @@ impl UploadService for UploadApi {
         let sha256 = format!("{:x}", Sha256::digest(&input.content));
         if sha256 != expected {
             return Err(Status::invalid_argument(
-                "PDF bytes do not match client_sha256",
+                "Source bytes do not match client_sha256",
             ));
         }
         let blake3 = blake3::hash(&input.content).to_hex().to_string();
-        let key = format!("sources/blake3/{blake3}.pdf");
+        let key = format!("sources/blake3/{blake3}.{extension}");
         let object = ObjectRef::immutable(
             &self.store_id,
             &self.bucket,
             &key,
             ContentDigest::blake3(&blake3).map_err(|_| Status::internal("Invalid digest"))?,
             input.byte_length,
-            "application/pdf",
+            &input.declared_content_type,
         )
         .map_err(|_| Status::internal("Invalid object store configuration"))?;
         let path = Path::parse(&key).map_err(|_| Status::internal("Invalid object key"))?;
@@ -186,7 +196,7 @@ impl UploadService for UploadApi {
             sha256,
             already_present: !uploaded,
             input: Some(TypedObjectReference {
-                contract: "document.pdf".into(),
+                contract: contract.into(),
                 object: Some(ImmutableObjectReference {
                     store_id: object.store_id().into(),
                     bucket: object.bucket().into(),
@@ -258,6 +268,26 @@ mod tests {
             .into_inner();
         assert!(second.already_present);
         assert_eq!(second.input.unwrap().object.unwrap(), object);
+    }
+
+    #[tokio::test]
+    async fn fec_upload_requires_the_zip_signature_and_returns_its_contract() {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let api = UploadApi::with_store(store);
+        let zip_request = |bytes: &[u8]| UploadDocumentRequest {
+            filename: "pas224.zip".into(),
+            declared_content_type: "application/zip".into(),
+            ..request(bytes)
+        };
+        let output = api.upload_document(Request::new(zip_request(b"PK\x03\x04fixture")))
+            .await.unwrap().into_inner().input.unwrap();
+        assert_eq!(output.contract, FEC_ARCHIVE_CONTRACT);
+        let object = output.object.unwrap();
+        assert_eq!(object.media_type, "application/zip");
+        assert_eq!(object.object_key, format!("sources/blake3/{}.zip", object.digest_hex));
+        let error = api.upload_document(Request::new(zip_request(b"%PDF-1.7")))
+            .await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
     }
 
     #[tokio::test]

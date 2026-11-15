@@ -37,6 +37,7 @@ service ExecutionService {
   // for document-text-v1, the verified extracted artifact and its page map.
   rpc GetExecutionResult(GetExecutionResultRequest) returns (ExecutionResult);
   rpc ListPipelineRuns(ListPipelineRunsRequest) returns (ListPipelineRunsResponse);
+  rpc QueryFecImport(QueryFecImportRequest) returns (QueryFecImportResponse);
   // Admits one bounded target-job-v1 into an active saved pipeline whose root
   // accepts target jobs. The path must be allowed by the deployed binding.
   rpc ScheduleTarget(ScheduleTargetRequest) returns (ScheduleDocumentResponse);
@@ -481,6 +482,42 @@ message ListPipelineRunsResponse {
   bool truncated = 2;
 }
 
+// A query restricted to a completed, admitted FEC archive in this workspace.
+message QueryFecImportRequest {
+  string space_id = 1;
+  // Empty selects the most recent FEC admission in this workspace.
+  string job_id = 2;
+  string record_id = 3;
+  string committee_id = 4;
+  uint32 limit = 5;
+}
+
+message FecTransaction {
+  uint64 source_line = 1;
+  string record_id = 2;
+  string committee_id = 3;
+  optional string candidate_id = 4;
+  optional string transaction_date = 5;
+  int64 amount_cents = 6;
+  string transaction_type = 7;
+  string amendment = 8;
+  string memo_code = 9;
+  optional string image_number = 10;
+}
+
+message QueryFecImportResponse {
+  string job_id = 1;
+  string deployment_id = 2;
+  string world_id = 3;
+  string execution_id = 4;
+  string archive_sha256 = 5;
+  string header_blake3 = 6;
+  uint64 committed_rows = 7;
+  string archive_member = 8;
+  repeated FecTransaction records = 9;
+  bool truncated = 10;
+}
+
 message ScheduleTargetRequest {
   string space_id = 1;
   string world_id = 2;
@@ -514,6 +551,7 @@ message ExecutionResult {
   repeated StageResult stages = 8;
   ArchiveEvidence archive = 9;
   string filing_id = 10;
+  string input_contract = 11;
 }
 
 message ArchiveEvidence {

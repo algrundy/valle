@@ -69,7 +69,7 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
         std::env::var_os("VAPI_PAGE_INDEX_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| ".local-k3s/page-search/index".into()),
-    );
+    ).with_fec_reader_from_env()?;
     let mut mission_pool = None;
     let local_scheduling =
         std::env::var("VAPI_LOCAL_SCHEDULING").is_ok_and(|value| value == "true");
@@ -171,7 +171,7 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
         .add_service(QueryServiceServer::new(QueryApi(state.clone())))
         .add_service(TramServiceServer::new(TramApi(state.clone())))
         .add_service(DocumentServiceServer::new(DocumentApi(state.clone())))
-        .add_service(UploadServiceServer::new(upload).max_decoding_message_size(20 * 1024 * 1024))
+        .add_service(UploadServiceServer::new(upload).max_decoding_message_size(36 * 1024 * 1024))
         .add_service(ExecutionServiceServer::new(execution))
         .add_service(crate::proto::blueprint_service_server::BlueprintServiceServer::new(blueprints))
         .add_service(BuildServiceServer::new(BuildApi(state.clone())))

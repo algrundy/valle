@@ -2,7 +2,7 @@
 use crate::{
     Config,
     proto::{
-        Catalog, GetCatalogRequest, QueryFactsRequest, QueryFactsResponse, ReadPageRequest,
+        Catalog, GetCatalogRequest, QueryFactsRequest, QueryFactsResponse, QueryFecImportRequest, QueryFecImportResponse, ReadPageRequest,
         ReadPageResponse, SearchPagesRequest, SearchPagesResponse,
         ListPageSearchesRequest, ListPageSearchesResponse, RunSavedSearchRequest, RunSavedSearchResponse,
         composer_service_client::ComposerServiceClient,
@@ -123,6 +123,15 @@ impl CatalogClient {
             .max_decoding_message_size(MAX_PAGE_BYTES);
         tokio::time::timeout(self.config.timeout, client.run_saved_search(request))
             .await.map_err(|_| Status::deadline_exceeded("VAPI saved search deadline"))?
+            .map(tonic::Response::into_inner)
+    }
+
+    pub(crate) async fn fec_import(&self, mut query: QueryFecImportRequest) -> Result<QueryFecImportResponse, Status> {
+        query.space_id = self.config.space_id.clone();
+        let request = self.request(query);
+        let mut client = ExecutionServiceClient::new(self.channel.clone()).max_decoding_message_size(64 * 1024);
+        tokio::time::timeout(self.config.timeout, client.query_fec_import(request))
+            .await.map_err(|_| Status::deadline_exceeded("VAPI FEC query deadline"))?
             .map(tonic::Response::into_inner)
     }
 

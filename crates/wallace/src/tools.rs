@@ -16,7 +16,7 @@ use tonic::{Code, Status};
 
 use crate::{
     ValleMcp,
-    proto::{Catalog, CatalogEntry, Port, QueryFactsRequest, ReadPageRequest, SearchPagesRequest, SymbolKind},
+    proto::{Catalog, CatalogEntry, Port, QueryFactsRequest, QueryFecImportRequest, ReadPageRequest, SearchPagesRequest, SymbolKind},
     vapi::CatalogClient,
 };
 
@@ -29,6 +29,7 @@ pub(crate) fn router() -> anyhow::Result<ToolRouter<ValleMcp>> {
     add_read_tool::<SearchPages>(&mut router)?;
     add_read_tool::<OpenPage>(&mut router)?;
     add_read_tool::<SavedSearch>(&mut router)?;
+    add_read_tool::<QueryFecImport>(&mut router)?;
     Ok(router)
 }
 
@@ -494,6 +495,63 @@ fn catalog_page(mut catalog: Catalog, args: &ListCapabilities, space_id: &str) -
             "evidence_retrieval": "Use valle_search_pages and valle_open_page for extracted page text indexed in this workspace."
         }
     })
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct QueryFecImport {
+    /// Optional job UUID from Vux Runs. Omit to inspect the latest FEC admission.
+    job_id: Option<String>,
+    /// Exact FEC SUB_ID, kept as text to preserve its full precision.
+    record_id: Option<String>,
+    /// Exact reporting committee ID, for example C00100005.
+    committee_id: Option<String>,
+    #[serde(default = "fec_default_limit")]
+    #[schemars(range(min = 1, max = 25))]
+    limit: u32,
+}
+
+fn fec_default_limit() -> u32 { 5 }
+
+impl ReadTool for QueryFecImport {
+    const NAME: &'static str = "valle_query_fec_import";
+    const DESCRIPTION: &'static str = "Read the FEC PAS2 import in the active workspace. Call first for FEC dataset or donation questions. Returns the run, committed row count and source digests, with reported rows by record or committee ID. This dataset covers reporting committees and independent expenditures. The separate FEC contributions-by-individuals dataset is outside this import. Rankings and reconciled totals are unavailable.";
+
+    fn validate(&self) -> Result<(), &'static str> {
+        if !(1..=25).contains(&self.limit) { return Err("limit must be 1–25"); }
+        Ok(())
+    }
+
+    async fn read(self, backend: &CatalogClient) -> Result<Value, ReadError> {
+        let result = backend.fec_import(QueryFecImportRequest {
+            space_id: backend.space_id().into(),
+            job_id: self.job_id.unwrap_or_default(),
+            record_id: self.record_id.unwrap_or_default(),
+            committee_id: self.committee_id.unwrap_or_default(),
+            limit: self.limit,
+        }).await.map_err(|status| match status.code() {
+            Code::NotFound => ReadError::NotFound("No FEC import matches in this workspace"),
+            Code::FailedPrecondition => ReadError::NotFound("The selected FEC run is not queryable. Check its status in Vux Runs."),
+            _ => ReadError::backend(status),
+        })?;
+        Ok(json!({
+            "source": "vapi.ExecutionService.QueryFecImport",
+            "dataset": "FEC PAS2 committee-to-candidate transactions and independent expenditures",
+            "includes_individual_contributions_dataset": false,
+            "supports_rankings": false,
+            "workspace_id": backend.space_id(), "job_id": result.job_id,
+            "deployment_id": result.deployment_id, "world_id": result.world_id,
+            "execution_id": result.execution_id, "committed_rows": result.committed_rows,
+            "archive_sha256": result.archive_sha256, "header_blake3": result.header_blake3,
+            "archive_member": result.archive_member, "truncated": result.truncated,
+            "records": result.records.into_iter().map(|row| json!({
+                "record_id": row.record_id, "committee_id": row.committee_id, "candidate_id": row.candidate_id,
+                "transaction_date": row.transaction_date, "amount_cents": row.amount_cents,
+                "transaction_type": row.transaction_type, "amendment": row.amendment, "memo_code": row.memo_code,
+                "image_number": row.image_number, "source_line": row.source_line,
+            })).collect::<Vec<_>>(),
+        }))
+    }
 }
 
 fn add_read_tool<T: ReadTool>(router: &mut ToolRouter<ValleMcp>) -> anyhow::Result<()> {

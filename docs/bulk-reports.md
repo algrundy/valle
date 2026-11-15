@@ -118,6 +118,95 @@ attachments currently send names/IDs rather than the source bytes. A supported
 evidence read API with provenance is the next integration boundary; Wallace
 should reuse it before being given autonomous pipeline actions.
 
+## Run the FEC archive pipeline from Vux
+
+Use an Investigation workspace with the FEC writer and its ClickHouse resource
+registered in the local Valle stack.
+
+1. Import the original `pas224.zip` in **Sources**.
+2. In an empty draft, choose **Start from template → FEC committee transaction
+   archive**. This template is scoped to public FEC data.
+3. Click the writer on the canvas. In **FEC bindings**, set
+   `fec-writer.backend.header` to the verified object reference for the official
+   `pas2_header_file.csv`. The local proof's
+   `.local-k3s/fec/2024-proof-20261115/source-receipts.json` contains that
+   reference as `["pas2_header_file.csv"].object`.
+4. Select **Validate → Deploy**, then **Open inputs**. Select the original ZIP
+   and click **Run source in this pipeline**. Open **Runs** for the result.
+
+VAPI uploads the ZIP unchanged to MinIO and schedules it on the saved
+deployment. The native Vwriter reads the archive and the pinned header by
+digest, resolves the column positions, and writes typed rows to ClickHouse.
+The `fec_committed_transactions` view exposes a snapshot after the writer
+verifies its row count and records the import receipt.
+
+The live proof ran with Vux closed after admission. The 2023–2024 archive
+produced 703,163 committed rows. Reopening Vux showed the run completed, and
+submitting the same ZIP returned the same job. The workspace's **Runs** panel
+reports completion. The committed row count is in the ClickHouse receipt.
+The local Vux and database proof is in `.local-k3s/fec/vux-proof-20261115/`.
+
+### Reopen and query an import
+
+Use **Deployments → Saved drafts** to reopen **FEC committee transaction
+archive** in the workspace that deployed it. From its deployment, use
+**View runs**, or open **Runs** and select the FEC archive run. The completed
+run shows the committed row count, source digests, and a record table. Enter
+an exact FEC record ID or reporting committee ID to narrow the results.
+Each row carries its original member line number.
+
+Wallace uses the same `QueryFecImport` API through
+`valle_query_fec_import`. It resolves the job in the active workspace and
+uses its completed run and pinned header to select the ClickHouse snapshot.
+Without a job ID, it uses the newest FEC admission in that workspace.
+PAS2 contains reported committee transactions and independent expenditures.
+Individual donor rankings need a different source. Committee-level totals
+need an explicit treatment of amendments, memo items, and transaction types.
+
+The local launcher enables this query when
+`.local-k3s/fec/reader.json` configures the read-only ClickHouse account. The
+current query checks the retained worker completion before reading the
+warehouse receipt.
+
+## Earlier FEC structured-data profiling
+
+The first structured batch used the FEC's [2023–2024 committee-to-candidate
+transactions](https://www.fec.gov/campaign-finance-data/contributions-committees-candidates-file-description/),
+[committee master](https://www.fec.gov/campaign-finance-data/committee-master-file-description/),
+and [candidate master](https://www.fec.gov/campaign-finance-data/candidate-master-file-description/).
+Each archive and its official positional header was uploaded and read back
+through verified MinIO ingress. The transaction archive was 24,678,487 bytes.
+The normal Vhttp binding caps the response body at 16 MiB, so this proof used
+operator upload. An acquisition binding for this source needs bounded archive
+streaming and an approved redirect destination.
+
+The [ClickHouse tables](../../sact/runners/vwriter/examples/fec-committee-transactions/schema.sql)
+loaded 703,163 transaction rows, 20,937 committees, and 9,796 candidates in an
+isolated database. The loader split each unheaded file on pipes and read its
+column order from the preserved header. It retained source archive SHA-256,
+one-based member line number, and exact FEC record ID, along with signed integer
+cents and nullable dates. The member for the transaction rows is `itpas2.txt`.
+One joined row was checked against its exact source line. Replaying a 25,000-row
+batch left the same 703,163 distinct records in the `FINAL` query.
+
+All transaction filing-committee IDs joined to the committee master. The
+transaction file had 1,728 rows without a candidate ID and 8,903 more whose
+candidate ID did not join to the candidate master snapshot. The loader kept those
+rows, as well as amendment and memo codes. These are reported records. A later
+fact blueprint or aggregate must state how it handles amendments, memo items,
+and independent expenditures.
+
+Snoop recorded the row count after each successful ClickHouse batch commit.
+An independent read while the load was active saw 25,000 committed rows. A
+new CLI process replayed the terminal count of 703,163 after verification.
+Proof receipts are under `.local-k3s/fec/2024-proof-20261115/`.
+
+The next product slice is a read-only Wallace run-status tool. Resolve a run in
+the active workspace through VAPI before reading its progress. Return the latest
+stage, committed count, last event time, and terminal outcome when available.
+Keep the worker responsible for batch retries and progress emission. The
+Snoop progress producer in the profiling proof used an operator harness.
+
 ## Acceptance
 
 ```sh

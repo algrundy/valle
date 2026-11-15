@@ -136,6 +136,40 @@ Use `valled schedule --file <work.json>` for the current dev proof. A direct
 route carries one output at a time. Joining the saved text and capture in
 Vux and automatically admitting that pair are follow-up work.
 
+### Uploaded Texas filing and ClickHouse projection
+
+The [upload world](../crates/valled/examples/fact-blueprints/texas-upload-facts.val)
+accepts a public Texas C/OH PDF through Vextract. Register and activate
+`tec-coh-uploaded-contribution-balance` in `local/texas-upload-facts` using
+the [Sact definition](../../sact/runners/vtransform/facts/tec-coh-uploaded-contribution-balance.json),
+then submit the world with Valled. Upload the PDF into `valle-evidence/sources`
+and schedule Vextract with the returned `document.pdf` reference. The deployed
+route submits its text output to Vtransform and Valled pins the rule revision.
+
+The upload rule gets the filer ID and reporting dates from the form.
+The evidence carries the source SHA-256 and the balance's page and span.
+An upload has no authoritative Texas filing ID. The existing fetched-filing
+rule gets that ID from the verified capture.
+
+In the local proof, uploading the saved PDF for filing `101040189` produced
+one unreviewed assertion for filer `00019652`, period end `2026-02-21`,
+and `56,967,555` USD cents on page 2. Re-admitting the same request returned
+the original job and the ledger held one assertion.
+
+The [ClickHouse schema](../../sact/runners/vwriter/examples/tec-balances/schema.sql)
+and [projection query](../../sact/runners/vwriter/examples/tec-balances/project.sql)
+were run against a disposable ClickHouse database using the digest-verified
+MinIO assertion objects from the upload and the prior fetched-filing proof.
+The caller supplies the trusted space and verified batch digest as query
+parameters. The view returns one row per assertion even after repeat inserts.
+The upload row has a null filing ID and the captured row has the ID from the
+URL. Both cite the same evidence, so they are two assertions about one source.
+
+This used the local operator path. Next, wire the projection into Vwriter,
+derive the space from the deployment, and expose a bounded filer/date lookup
+for Vux and Wallace. A second-year Wallace fetch needs an approved target and
+an automatic handoff of its verified capture and text to the fetched-filing rule.
+
 ## Query contract
 
 `POST /v1/facts/query` uses the existing mounted-token and deployment/space header

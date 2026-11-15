@@ -40,6 +40,7 @@ ensure_infra_credentials() {
 
 start_forward() {
   local name=$1 port=$2
+  local remote_port=${3:-$port}
   local unit="$namespace-$name-forward.service"
   if systemctl --user is-active --quiet "$unit"; then return; fi
   systemctl --user reset-failed "$unit" 2>/dev/null || true
@@ -47,7 +48,7 @@ start_forward() {
   systemd-run --user --unit="${unit%.service}" --collect \
     --property=Restart=always --property=RestartSec=1 -- \
     kubectl -n "$namespace" port-forward "service/$name" \
-    "$port:$port" --address 127.0.0.1 >/dev/null
+    "$port:$remote_port" --address 127.0.0.1 >/dev/null
   for _ in {1..30}; do
     if systemctl --user is-active --quiet "$unit"; then return; fi
     if systemctl --user is-failed --quiet "$unit"; then
@@ -68,6 +69,9 @@ forwards() {
   start_forward postgres 5432
   start_forward nats 4222
   start_forward minio 9000
+  if [[ -s "$state/fec/reader.json" ]]; then
+    start_forward fec-clickhouse-dev 18123 8123
+  fi
 }
 
 up() {
@@ -299,7 +303,7 @@ status() {
 }
 
 stop_forwards() {
-  for name in postgres nats minio; do
+  for name in postgres nats minio fec-clickhouse-dev; do
     systemctl --user stop "$namespace-$name-forward.service" 2>/dev/null || true
   done
   say 'Stopped local port-forwards; cluster data and workloads were left intact'

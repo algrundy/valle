@@ -12,6 +12,7 @@ use valle_core::{
     context::ExecutionContext,
     jobs::TypedObjectRef,
     objects::{ContentDigest, ObjectRef},
+    plans::ScopePolicy,
 };
 use valled::{
     data::pgsql::postgres::PostgresRepository,
@@ -30,8 +31,10 @@ use valled::proto::deploy::DeploymentPlan;
 use vsearch::{Page, PageIndex, PageSource};
 
 pub mod page_index;
+mod fec;
 
 use crate::services::missions::{MinioBuckets, typed_reference};
+use crate::services::upload::upload_format;
 
 /// Largest `document-text-v1` artifact read back for display. Matches the
 /// Vextract output limit the Investigation pipeline deploys with.
@@ -144,6 +147,7 @@ fn index_pages(
 
 #[derive(Clone, Default)]
 pub struct ExecutionApi {
+    fec: Option<fec::Reader>,
     pool: Option<PgPool>,
     objects: Option<Arc<MinioBuckets>>,
     page_index_path: Option<std::path::PathBuf>,
@@ -233,6 +237,11 @@ impl ExecutionApi {
         let mut result = ExecutionResult {
             job_id: request.job_id.clone(),
             system_id: entry.system_id.clone(),
+            input_contract: entry.plan.runners.iter()
+                .flat_map(|runner| &runner.plan.bindings)
+                .find(|binding| binding.id == entry.system_id)
+                .and_then(|binding| (binding.accepts.len() == 1).then(|| binding.accepts.first()).flatten())
+                .map(|contract| contract.as_str().to_owned()).unwrap_or_default(),
             ..Default::default()
         };
         let mut envelopes = Vec::new();
@@ -391,6 +400,12 @@ type EventStream = Pin<Box<dyn Stream<Item = Result<ExecutionEvent, Status>> + S
 impl ExecutionService for ExecutionApi {
     type WatchExecutionStream = EventStream;
 
+    async fn query_fec_import(
+        &self, request: Request<crate::proto::QueryFecImportRequest>,
+    ) -> Result<Response<crate::proto::QueryFecImportResponse>, Status> {
+        self.read_fec_import(request.into_inner()).await.map(Response::new)
+    }
+
     async fn schedule_document(
         &self,
         request: Request<ScheduleDocumentRequest>,
@@ -418,7 +433,7 @@ impl ExecutionService for ExecutionApi {
         }
         let input = request
             .input
-            .ok_or_else(|| Status::invalid_argument("PDF input is required"))?;
+            .ok_or_else(|| Status::invalid_argument("A source input is required"))?;
         let object = input
             .object
             .ok_or_else(|| Status::invalid_argument("Object reference is required"))?;
@@ -426,18 +441,20 @@ impl ExecutionService for ExecutionApi {
             std::env::var("VAPI_UPLOAD_STORE_ID").unwrap_or_else(|_| "primary".into());
         let expected_bucket =
             std::env::var("VAPI_UPLOAD_BUCKET").unwrap_or_else(|_| "valle-evidence".into());
-        if input.contract != "document.pdf"
+        let (contract, extension, maximum_bytes, _) = upload_format(&object.media_type)
+            .ok_or_else(|| Status::invalid_argument("Unsupported pipeline upload format"))?;
+        if input.contract != contract
+            || (!selected_pipeline && contract != "document.pdf")
             || object.store_id != expected_store
             || object.bucket != expected_bucket
             || object.digest_algorithm != "blake3"
             || !hex(&object.digest_hex)
-            || object.object_key != format!("sources/blake3/{}.pdf", object.digest_hex)
-            || object.media_type != "application/pdf"
+            || object.object_key != format!("sources/blake3/{}.{extension}", object.digest_hex)
             || object.size_bytes == 0
-            || object.size_bytes > 16 * 1024 * 1024
+            || object.size_bytes > maximum_bytes as u64
         {
             return Err(Status::invalid_argument(
-                "Input must be a verified Valle PDF reference",
+                "Input must be a verified Valle upload for the selected pipeline",
             ));
         }
         let immutable = ObjectRef::immutable(
@@ -449,22 +466,30 @@ impl ExecutionService for ExecutionApi {
             object.size_bytes,
             &object.media_type,
         )
-        .map_err(|_| Status::invalid_argument("Invalid PDF reference"))?;
+        .map_err(|_| Status::invalid_argument("Invalid source reference"))?;
         let repository = Arc::new(PostgresRepository::new(pool.clone()));
-        let pdf = ContractId::declared("document.pdf")
+        let contract = ContractId::declared(contract)
             .map_err(|_| Status::internal("Invalid contract"))?;
         let (system_id, deployment_id) = if selected_pipeline {
             let deployment_id = Uuid::parse_str(&request.deployment_id)
                 .map_err(|_| Status::invalid_argument("A deployment ID is required"))?;
-            let system_id = pdf_pipeline_entry(
+            let entry = pipeline_entry(
                 &repository,
                 &request.space_id,
                 &request.world_id,
                 deployment_id,
-                &pdf,
+                Some(&contract),
+                true,
             )
             .await?;
-            (system_id, Some(deployment_id))
+            if entry.plan.runners.iter().any(|runner| {
+                runner.plan.tram_id == entry.runner_id && runner.plan.security.scope == ScopePolicy::TenantOnly
+            }) {
+                return Err(Status::failed_precondition(
+                    "This upload requires a pipeline that accepts public input",
+                ));
+            }
+            (entry.system_id, Some(deployment_id))
         } else {
             (request.system_id, None)
         };
@@ -475,6 +500,12 @@ impl ExecutionService for ExecutionApi {
             || request.world_id.clone(),
             |id| id.to_string(),
         );
+        let input_key = if contract.as_str() == "document.pdf" {
+            &request.source_sha256
+        } else {
+            immutable.digest().hex()
+        };
+        let idempotency_key = format!("{pipeline_key}-{input_key}-v1");
         let work = ScheduleRequest {
             execution: ExecutionContext::public(
                 format!("vux-exec-{nonce}"),
@@ -482,8 +513,8 @@ impl ExecutionService for ExecutionApi {
             ),
             world_id: request.world_id.clone(),
             system_id: system_id.clone(),
-            inputs: vec![TypedObjectRef { contract: pdf, object: immutable }],
-            idempotency_key: format!("{}-{}-v1", pipeline_key, request.source_sha256),
+            inputs: vec![TypedObjectRef { contract, object: immutable }],
+            idempotency_key,
             transform_id: None,
         };
         let dispatch = match deployment_id {
@@ -541,7 +572,7 @@ impl ExecutionService for ExecutionApi {
                    FROM dispatch_outbox o JOIN jobs j ON j.id = o.job_id
                    WHERE o.subject COLLATE "C" >= 'valle.deployments.' || replace(d.id::text, '-', '') || '.runners.'
                      AND o.subject COLLATE "C" < 'valle.deployments.' || replace(d.id::text, '-', '') || '.runners/'
-                     AND j.payload #>> '{inputs,0,contract}' IN ('document.pdf', 'target-job-v1')
+                     AND j.payload #>> '{inputs,0,contract}' IN ('document.pdf', 'target-job-v1', 'fec-committee-transactions.zip')
                      AND (j.payload #> '{workflow,trail}' IS NULL OR j.payload #> '{workflow,trail}' = '[]'::jsonb)
                      AND j.payload->>'id' IS NOT NULL AND j.payload #>> '{execution,execution_id}' IS NOT NULL
                    ORDER BY j.created_at DESC, j.id DESC LIMIT 101
@@ -1337,18 +1368,6 @@ struct PipelineEntry {
 
 /// Resolve a PDF entry from the same plan that Valled made active for the
 /// saved pipeline. Multiple entry systems require an explicit choice.
-async fn pdf_pipeline_entry(
-    repository: &PostgresRepository,
-    space_id: &str,
-    world_id: &str,
-    deployment_id: Uuid,
-    pdf: &ContractId,
-) -> Result<String, Status> {
-    Ok(pipeline_entry(repository, space_id, world_id, deployment_id, Some(pdf), true).await?.system_id)
-}
-
-/// Resolves the one root service binding of an active saved pipeline in this
-/// workspace: accepting `contract` when given, otherwise any root.
 async fn pipeline_entry(
     repository: &PostgresRepository,
     space_id: &str,

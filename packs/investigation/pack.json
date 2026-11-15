@@ -12,6 +12,10 @@
     {
       "service_id": "sact.vhttp",
       "version": "0.1.0"
+    },
+    {
+      "service_id": "sact.vwriter",
+      "version": "0.2.0"
     }
   ],
   "templates": [
@@ -163,6 +167,43 @@
           "from_port": "document.pdf",
           "to_symbol_id": "vextract",
           "to_port": "document.pdf"
+        }
+      ],
+      "parameters": []
+    },
+    {
+      "template_id": "fec-pas2-archive",
+      "mode": "intelligence",
+      "display_name": "FEC committee transaction archive",
+      "description": "Load an official PAS2 ZIP into ClickHouse. In FEC bindings, set the verified reference to the official column header before deploying.",
+      "scope": "public",
+      "parameters_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false
+      },
+      "symbols": [
+        {
+          "id": "fec-writer",
+          "label": "fec-writer",
+          "catalog_ref": "catalog/fec-writer",
+          "settings": {
+            "bindings": {
+              "fec-writer": {
+                "contract": "fec-committee-transactions.zip",
+                "maximum_batch_bytes": 33554432,
+                "backend": {
+                  "kind": "fec_clickhouse",
+                  "connection_id": "fec-clickhouse-dev",
+                  "database": "default",
+                  "minio_connection_id": "minio-primary",
+                  "store_id": "primary",
+                  "bucket": "valle-evidence",
+                  "source_prefix": "sources/blake3"
+                }
+              }
+            }
+          }
         }
       ],
       "parameters": []
