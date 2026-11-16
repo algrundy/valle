@@ -133,7 +133,7 @@ pub fn lower_with_components(
             page_index.insert((name.clone(), contract));
         }
 
-        let settings = settings_block(symbol)?;
+        let settings = settings_block(&bindings_for_system(symbol, name))?;
         if !settings.is_empty() {
             source.push_str("    with: {\n");
             for line in settings {
@@ -220,6 +220,32 @@ pub fn world_scope(composition: &Composition) -> Result<Option<&'static str>, Di
             remedy: "Choose public or tenant visibility for this world.".into(),
         }),
     }
+}
+
+/// A binding keyed by its symbol's own id belongs to that symbol's system;
+/// runtimes select bindings by system name, which lowering derives from the
+/// label. Re-key it so a renamed symbol keeps its binding. Bindings under any
+/// other key, or when the system name is already taken, are left as written.
+fn bindings_for_system(symbol: &crate::proto::Symbol, name: &str) -> crate::proto::Symbol {
+    use prost_types::value::Kind;
+    let mut symbol = symbol.clone();
+    if symbol.id == name {
+        return symbol;
+    }
+    let Some(Kind::StructValue(bindings)) = symbol
+        .settings
+        .as_mut()
+        .and_then(|settings| settings.fields.get_mut("bindings"))
+        .and_then(|value| value.kind.as_mut())
+    else {
+        return symbol;
+    };
+    if !bindings.fields.contains_key(name) {
+        if let Some(binding) = bindings.fields.remove(&symbol.id) {
+            bindings.fields.insert(name.to_owned(), binding);
+        }
+    }
+    symbol
 }
 
 #[cfg(test)]

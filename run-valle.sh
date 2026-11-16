@@ -97,8 +97,11 @@ else
   "$scripts/composer-dev.sh" vapi --facts
 fi
 
+# Vux's Wallace allowlist and the valle-mcp tool surface must change together.
+vux_tools=$(node -p "require(process.argv[1]).scopedTools.join(',')" "$vux_root/desktop/wallace.cjs") \
+  || die "Could not read the Wallace tool allowlist from $vux_root/desktop/wallace.cjs"
 for tool in capabilities facts; do
-  python3 "$scripts/mcp-smoke.py" --space facts-lab --vapi-url "$endpoint" --tool "$tool" --limit 1
+  python3 "$scripts/mcp-smoke.py" --space facts-lab --vapi-url "$endpoint" --tool "$tool" --limit 1 --require-tools "$vux_tools"
 done
 
 wallace start

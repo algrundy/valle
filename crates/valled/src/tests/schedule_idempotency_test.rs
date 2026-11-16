@@ -37,6 +37,7 @@ fn descriptor(id: &str, port: u16, accepts: &str, emits: &str) -> NativeServiceD
     let accepts = BTreeSet::from([ContractId::declared(accepts).unwrap()]);
     let emits = BTreeSet::from([ContractId::declared(emits).unwrap()]);
     NativeServiceDescriptor {
+        runtime_service_id: None,
         service_id: ComponentId::declared(id).unwrap(),
         version: ComponentVersion::declared("0.2.0").unwrap(),
         image: OciImageReference::pinned(

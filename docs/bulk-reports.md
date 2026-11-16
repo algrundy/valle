@@ -166,10 +166,11 @@ If the draft pins a committee master, a matching row includes the reporting
 committee name, FEC type code, and exact `cm.txt` line. The lookup uses the
 master snapshot pinned by the selected deployment.
 
-Wallace uses the same `QueryFecImport` API through
-`valle_query_fec_import`. It resolves the job in the active workspace and
-uses its completed run and pinned header to select the ClickHouse snapshot.
-Without a job ID, it uses the newest FEC admission in that workspace.
+The Runs view reads the import through `QueryFecImport`. It resolves the job
+in the active workspace and uses its completed run and pinned header to
+select the ClickHouse snapshot. Without a job ID, it uses the newest FEC
+admission in that workspace. In Vux, Wallace queries the import through the
+generic dataset tools described below, not through `valle_query_fec_import`.
 PAS2 contains reported committee transactions and independent expenditures.
 Individual donor rankings need a different source. Committee-level totals
 need an explicit treatment of amendments, memo items, and transaction types.
@@ -178,6 +179,89 @@ The local launcher enables this query when
 `.local-k3s/fec/reader.json` configures the read-only ClickHouse account. The
 current query checks the retained worker completion before reading the
 warehouse receipt.
+
+### Discover and count a dataset
+
+`ExecutionService.ListDatasets` lists the datasets a workspace can query.
+Wallace calls it through `valle_list_datasets`. A completed PAS2 import
+appears as `fec.pas2`. Its descriptor pins the snapshot from the ClickHouse
+receipt and the run that produced it. It also lists the queryable fields:
+`record_id`, `reporting_committee_id` and `candidate_id`. A workspace without a
+completed import lists no datasets.
+
+`ExecutionService.QueryDataset` counts rows in a listed dataset's snapshot.
+Wallace calls it through `valle_query_dataset`. A query takes exact-match
+filters, up to two grouping fields and a limit of 1–25 groups. Groups are
+sorted by row count, largest first. Ties sort by group value, with missing
+values last. VAPI resolves each field name against its own descriptor and
+binds every value as a parameter. It rejects unknown fields, repeated fields
+and malformed values. It returns not-found for a dataset the workspace has
+not listed. The response carries the snapshot, the normalized query, the
+matched row count and the number of distinct groups. If there are more groups
+than the limit, the response is marked truncated.
+
+In `fec.pas2`, one counted row is one `itpas2.txt` line as the committee
+reported it, which is one SUB_ID. Amendments, memo items and every
+transaction type count as separate rows. Nothing is netted or de-duplicated.
+A row count is not a dollar total or a count of unique contributions.
+
+Each `valle_query_dataset` result that Wallace receives in Vux is also written
+by `valle-mcp` to the file named by `VALLE_MCP_RECEIPT_FILE`. Vux shows it
+under the reply as a query receipt, with the dataset, snapshot, job, query
+and top groups. The receipt comes from the VAPI response, not from the
+model's text. `run-valle.sh` fails if `valle-mcp` does not expose every tool on
+the Vux Wallace allowlist.
+
+**Sources → Datasets** in Vux uses the same two calls. Pick a dataset, up to
+two grouping fields, exact filters and a limit, then run the query. The view
+shows the snapshot, what one row is, the query as the server ran it, and the
+result table. **Open in Sources** on a Wallace query receipt opens that exact
+query, pinned to the receipt's snapshot, and runs it.
+`vux/scripts/dataset-wallace-ui-check.cjs` checks that the rows match the
+receipt.
+
+On the 2023–2024 snapshot (`a04e4958…`), C00694323 has the most rows
+(348,042 of 703,163). Its rows name 622 candidates, and 321 rows have no
+candidate.
+
+## Fetch an individual-contributions archive in Vux
+
+In **Dev → Deployments → Saved drafts**, open **FEC individual contributions
+1982 verified**. In **Open inputs**, fetch the allowed path for
+`indiv82.zip`. The deployed revision reuses its first admission for the
+same path. Open **Runs** for the WARC receipt, `document.zip` object,
+and writer status.
+
+For a new draft, use **Start from template → FEC individual contributions
+archive**. It sets public execution scope and joins the HTTP target to
+Vwriter on `document.zip`. Import and publish the official
+`indiv_header_file.csv` in Sources and set the verified reference as
+`fec-writer.backend.header` in FEC bindings before deploying.
+The template uses the bounded `fec-bulk-archive` connection. In the
+local proof that connection admits only `/bulk-downloads/1982/indiv82.zip`
+at the FEC's bulk-file origin.
+
+The fetch binding opts into ZIP publication with `document_zip`.
+Vhttp verifies the downloaded format and writes the exact bytes as an
+immutable object after archival capture. The writer binding selects
+`individual_contributions`, so Vwriter reads `itcont.txt` and publishes
+the ClickHouse receipt after checking the row count. PAS2 uses the same
+writer with its existing default format. A fact blueprint is optional
+for interpretation or later identity resolution.
+
+The proof fetched a 4,498,736-byte ZIP and committed 169,023 reported
+rows. The archive and warehouse receipt SHA-256 matched the original.
+Receipts and the Runs screenshot are in
+`.local-k3s/fec/individual-archive-proof-20261115/`.
+A completed routed INDIV import appears as `fec.indiv` in **Sources →
+Datasets** and in Wallace. Valle checks the workspace's admission, both
+runner results, and the ClickHouse receipt for that ZIP and header before
+offering it. The local catalog can check the eight most recent matching
+admissions. Group by `reporting_committee_id` to rank the reported rows by
+receiving committee, or use `contributor_name` and `entity_type` to inspect
+what the source reported. The 1982 run has no entity-type values. Counting
+reported names does not resolve people or reconcile amendments and memo
+records. The full modern archive still requires streaming.
 
 ## Earlier FEC structured-data profiling
 

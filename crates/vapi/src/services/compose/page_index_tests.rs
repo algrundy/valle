@@ -45,6 +45,7 @@ fn descriptor(
     };
     let (accepts, emits) = (set(accepts), set(emits));
     NativeServiceDescriptor {
+        runtime_service_id: None,
         service_id: ComponentId::declared(id).unwrap(),
         version: ComponentVersion::declared(version).unwrap(),
         image: OciImageReference::pinned(

@@ -10,6 +10,20 @@ pub const LABEL_MANAGED_BY: &str = "app.kubernetes.io/managed-by";
 pub const LABEL_DEPLOYMENT_ID: &str = "valle.dev/deployment-id";
 pub const LABEL_WORLD_ID: &str = "valle.dev/world-id";
 pub const LABEL_RUNNER_ID: &str = "valle.dev/runner-id";
+/// The native service a runner hosts (e.g. `sact.vhttp`), so cluster policy
+/// can select a service's pods whatever their runner happens to be named.
+pub const LABEL_SERVICE: &str = "valle.dev/service";
+
+/// A component id as a Kubernetes label value: characters outside
+/// `[A-Za-z0-9._-]` become `-`, at most 63, alphanumeric at both ends.
+pub fn service_label_value(service_id: &str) -> String {
+    let mapped: String = service_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' })
+        .take(63)
+        .collect();
+    mapped.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_owned()
+}
 pub const MANAGED_BY: &str = "valled";
 
 /// The runner's full immutable plan digest. An annotation rather than a
@@ -70,7 +84,7 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
         // world share runner ids and may both exist, so the object name must
         // carry the deployment identity rather than the world's.
         let name = runner_workload_name(deployment.deployment_id, &runner.plan.tram_id);
-        let labels = json!({
+        let mut labels = json!({
             "app.kubernetes.io/name": "vworker",
             "app.kubernetes.io/instance": name,
             LABEL_MANAGED_BY: MANAGED_BY,
@@ -78,6 +92,12 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
             LABEL_WORLD_ID: deployment.world_id,
             LABEL_RUNNER_ID: runner.plan.tram_id,
         });
+        // A Deployment's selector is immutable, so it keeps exactly the
+        // identity labels; descriptive labels go on objects and pods only.
+        let selector = labels.clone();
+        if let Some(native) = runner.service.as_ref().and_then(|service| service.native.as_ref()) {
+            labels[LABEL_SERVICE] = json!(service_label_value(native.descriptor.service_id.as_str()));
+        }
         let mut environment = vec![
             env("VWORKER_PLAN_STORE", runner.object.store_id()),
             env("VWORKER_PLAN_BUCKET", runner.object.bucket()),
@@ -142,7 +162,16 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
                 .to_string();
 
             environment.push(env("VWORKER_RUNTIME_LANE", "service"));
-            environment.push(env("VWORKER_SERVICE_ID", &service.service_id));
+            // The identity handshake expects the name the service gives
+            // itself: the `service_id` its mounted configuration carries
+            // (a declared runtime name, else the system id). Sealed
+            // resources stay bound to the system id (init container).
+            let runtime_service_id = native
+                .configuration
+                .get("service_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&service.service_id);
+            environment.push(env("VWORKER_SERVICE_ID", runtime_service_id));
             environment.push(env(
                 "VWORKER_NATIVE_SERVICE_URL",
                 &format!("http://127.0.0.1:{}", descriptor.http.port),
@@ -425,7 +454,7 @@ pub fn render(deployment: &DeploymentPlan, config: &KubernetesConfig) -> anyhow:
                 // live `desired_replicas`; the immutable plan only renders the
                 // candidate's starting (baseline) capacity.
                 "replicas": runner.replicas.baseline,
-                "selector": {"matchLabels": labels},
+                "selector": {"matchLabels": selector},
                 "template": {
                     "metadata": {"labels": labels},
                     "spec": {

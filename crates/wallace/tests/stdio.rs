@@ -184,6 +184,14 @@ impl ComposerService for CatalogService {
         self.rejected_operations.fetch_add(1, Ordering::SeqCst);
         Err(Status::unimplemented("outside MCP discovery scope"))
     }
+    async fn resolve_target_url(
+        &self,
+        _: Request<p::ResolveTargetUrlRequest>,
+    ) -> Result<Response<p::ResolveTargetUrlResponse>, Status> {
+        self.rejected_operations.fetch_add(1, Ordering::SeqCst);
+        Err(Status::unimplemented("outside MCP discovery scope"))
+    }
+
     async fn read_template_parameters(
         &self,
         _: Request<p::ReadTemplateParametersRequest>,
@@ -269,8 +277,16 @@ async fn stdio_handshake_catalog_bounds_errors_and_scope_reach_real_grpc_transpo
     let tools = tools["result"]["tools"].as_array().unwrap();
     let mut names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort();
-    assert_eq!(names, ["valle_list_capabilities", "valle_open_page", "valle_query_facts", "valle_query_fec_import", "valle_saved_search", "valle_search_pages"]);
-    assert!(tools.iter().all(|t| t["annotations"]["readOnlyHint"] == true));
+    assert_eq!(names, ["valle_list_capabilities", "valle_list_datasets", "valle_list_pipelines", "valle_open_page", "valle_query_dataset", "valle_query_facts", "valle_query_fec_import", "valle_run_pipeline", "valle_saved_search", "valle_search_pages"]);
+    // valle_run_pipeline is the only tool that changes state.
+    assert!(tools.iter().all(|t| (t["annotations"]["readOnlyHint"] == true) != (t["name"] == "valle_run_pipeline")));
+    // Dataset discovery is generic: field names live in descriptors, never in the tool.
+    let datasets_tool = tools.iter().find(|t| t["name"] == "valle_list_datasets").unwrap();
+    assert!(datasets_tool["inputSchema"]["properties"].as_object().is_none_or(|p| p.is_empty()));
+    for name in ["valle_list_datasets", "valle_query_dataset"] {
+        let tool_text = tools.iter().find(|t| t["name"] == name).unwrap().to_string().to_lowercase();
+        assert!(["committee", "candidate", "fec", "pas2"].iter().all(|word| !tool_text.contains(word)), "{name}");
+    }
     let catalog_tool = tools
         .iter()
         .find(|t| t["name"] == "valle_list_capabilities")

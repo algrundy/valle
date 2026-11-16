@@ -49,6 +49,7 @@ fn descriptor(
         .map(|contract| ContractId::declared(*contract))
         .collect::<Result<BTreeSet<_>, _>>()?;
     Ok(NativeServiceDescriptor {
+        runtime_service_id: None,
         service_id: ComponentId::declared(id)?,
         version: ComponentVersion::declared(version)?,
         image: OciImageReference::pinned(

@@ -96,16 +96,19 @@ impl PostgresRepository {
         let mut transaction = self.pool.begin().await?;
 
         if let Some(space) = space_id {
-            let state: Option<String> = sqlx::query_scalar(
-                "SELECT activation_state FROM system_deployments WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+            let state: Option<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+                "SELECT activation_state, created_at FROM system_deployments WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
             )
             .bind(deployment_id)
             .bind(space)
             .fetch_optional(&mut *transaction)
             .await?;
-            match state.as_deref() {
+            match state {
                 None => return Ok(None),
-                Some("candidate") => {
+                Some((activation, created_at))
+                    if activation == "candidate"
+                        && !crate::proto::domain::retirable(&activation, created_at, chrono::Utc::now()) =>
+                {
                     return Err(ControlPlaneError::Invalid(
                         "Wait for this deployment to finish starting.".into(),
                     ));

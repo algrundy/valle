@@ -28,6 +28,7 @@ fn fact_store_descriptor() -> anyhow::Result<NativeServiceDescriptor> {
     let accepts = BTreeSet::from([ContractId::declared("facts")?]);
     let emits = BTreeSet::new();
     Ok(NativeServiceDescriptor {
+        runtime_service_id: None,
         service_id: ComponentId::declared("valle:fact-store")?,
         version: ComponentVersion::declared("1.0.0")?,
         image: OciImageReference::pinned(
@@ -736,5 +737,65 @@ fn active_and_candidate_revisions_render_distinct_resource_names() -> anyhow::Re
         active_names.is_disjoint(&candidate_names),
         "two revisions of one world must not share any Kubernetes object name"
     );
+    Ok(())
+}
+
+#[test]
+fn the_identity_handshake_expects_the_name_in_the_mounted_configuration() -> anyhow::Result<()> {
+    let mut deployment = mixed_lane_deployment()?;
+    let native = deployment
+        .runners
+        .iter_mut()
+        .filter_map(|runner| runner.service.as_mut())
+        .find_map(|service| service.native.as_mut())
+        .expect("the mixed deployment has a native service");
+    native.configuration["service_id"] = json!("store-runtime");
+    let resources = render(&deployment, &kubernetes_config())?;
+    let service_name = runner_workload_name(deployment.deployment_id, "fact-store");
+    let runner = resources["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "Deployment" && item["metadata"]["name"] == *service_name)
+        .unwrap();
+    let environment = runner["spec"]["template"]["spec"]["containers"][0]["env"]
+        .as_array()
+        .unwrap();
+    assert!(environment.iter().any(|entry| {
+        entry["name"] == "VWORKER_SERVICE_ID" && entry["value"] == "store-runtime"
+    }));
+    Ok(())
+}
+
+#[test]
+fn a_native_service_runner_is_labelled_with_its_service_for_cluster_policy() -> anyhow::Result<()> {
+    use crate::deploy::kubernetes::{LABEL_SERVICE, service_label_value};
+    let deployment = mixed_lane_deployment()?;
+    let resources = render(&deployment, &kubernetes_config())?;
+    let items = resources["items"].as_array().unwrap();
+    let workload = |runner: &str| {
+        let name = runner_workload_name(deployment.deployment_id, runner);
+        items.iter().find(|item| item["kind"] == "Deployment" && item["metadata"]["name"] == *name).unwrap().clone()
+    };
+    let service = workload("fact-store");
+    let expected = service_label_value(
+        deployment.runners.iter().find_map(|r| r.service.as_ref()?.native.as_ref()).unwrap().descriptor.service_id.as_str(),
+    );
+    assert_eq!(service["spec"]["template"]["metadata"]["labels"][LABEL_SERVICE], json!(expected));
+    assert!(workload("worker")["spec"]["template"]["metadata"]["labels"].get(LABEL_SERVICE).is_none());
+    assert_eq!(service_label_value("valle:vtransform"), "valle-vtransform");
+    Ok(())
+}
+
+#[test]
+fn the_service_label_never_enters_the_immutable_selector() -> anyhow::Result<()> {
+    use crate::deploy::kubernetes::LABEL_SERVICE;
+    let deployment = mixed_lane_deployment()?;
+    let resources = render(&deployment, &kubernetes_config())?;
+    let name = runner_workload_name(deployment.deployment_id, "fact-store");
+    let workload = resources["items"].as_array().unwrap().iter()
+        .find(|item| item["kind"] == "Deployment" && item["metadata"]["name"] == *name).unwrap();
+    assert!(workload["spec"]["selector"]["matchLabels"].get(LABEL_SERVICE).is_none());
+    assert!(workload["spec"]["template"]["metadata"]["labels"].get(LABEL_SERVICE).is_some());
     Ok(())
 }

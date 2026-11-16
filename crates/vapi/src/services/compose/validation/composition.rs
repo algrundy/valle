@@ -492,6 +492,7 @@ mod tests {
             label: id.into(),
             catalog_ref: catalog_ref.into(),
             annotation: String::new(),
+            source_url: None,
             settings: None,
         }
     }

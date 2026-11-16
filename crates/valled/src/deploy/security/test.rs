@@ -783,6 +783,7 @@ world demo { version: 1.0.0
         let accepts = BTreeSet::from([ContractId::declared("facts")?]);
         let emits = BTreeSet::new();
         Ok(NativeServiceDescriptor {
+            runtime_service_id: None,
             service_id: ComponentId::declared("valle:fact-store")?,
             version: ComponentVersion::declared("1.0.0")?,
             image: OciImageReference::pinned(

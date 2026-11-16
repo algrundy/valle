@@ -31,6 +31,7 @@ use valled::proto::deploy::DeploymentPlan;
 use vsearch::{Page, PageIndex, PageSource};
 
 pub mod page_index;
+mod dataset;
 mod fec;
 
 use crate::services::missions::{MinioBuckets, typed_reference};
@@ -248,6 +249,9 @@ impl ExecutionApi {
         let entry_outcome =
             find_outcome(&jetstream, deployment_id, &entry.runner_id, Wanted::Job(&request.job_id)).await?;
         result.stages.push(stage(&entry.runner_id, &entry_outcome));
+        if let Some(JobOutcome::Failed(failure)) = &entry_outcome {
+            result.execution_id.clone_from(&failure.execution_id);
+        }
         if let Some(JobOutcome::Completed(envelope)) = entry_outcome {
             result.execution_id = envelope.execution_id.clone();
             envelopes.push(envelope);
@@ -406,6 +410,18 @@ impl ExecutionService for ExecutionApi {
         self.read_fec_import(request.into_inner()).await.map(Response::new)
     }
 
+    async fn list_datasets(
+        &self, request: Request<crate::proto::ListDatasetsRequest>,
+    ) -> Result<Response<crate::proto::ListDatasetsResponse>, Status> {
+        self.list_datasets(&request.into_inner().space_id).await.map(Response::new)
+    }
+
+    async fn query_dataset(
+        &self, request: Request<crate::proto::QueryDatasetRequest>,
+    ) -> Result<Response<crate::proto::QueryDatasetResponse>, Status> {
+        self.query_dataset(request.into_inner()).await.map(Response::new)
+    }
+
     async fn schedule_document(
         &self,
         request: Request<ScheduleDocumentRequest>,
@@ -496,6 +512,7 @@ impl ExecutionService for ExecutionApi {
         let control = ControlPlane::new(repository)
             .with_readiness(Arc::new(NatsWorkflowReadiness::new(jetstream().await?)));
         let nonce = Uuid::new_v4();
+        let execution_id = format!("vux-exec-{nonce}");
         let pipeline_key = deployment_id.map_or_else(
             || request.world_id.clone(),
             |id| id.to_string(),
@@ -508,7 +525,7 @@ impl ExecutionService for ExecutionApi {
         let idempotency_key = format!("{pipeline_key}-{input_key}-v1");
         let work = ScheduleRequest {
             execution: ExecutionContext::public(
-                format!("vux-exec-{nonce}"),
+                execution_id.clone(),
                 format!("vux-trace-{nonce}"),
             ),
             world_id: request.world_id.clone(),
@@ -528,6 +545,7 @@ impl ExecutionService for ExecutionApi {
         Ok(Response::new(ScheduleDocumentResponse {
             world_id: request.world_id,
             system_id,
+            replayed: Some(dispatch.envelope.job.execution.execution_id != execution_id),
             execution_id: dispatch.envelope.job.execution.execution_id,
             trace_id: dispatch.envelope.job.execution.trace_id,
             job_id: dispatch.envelope.job.id,
@@ -815,6 +833,13 @@ impl ExecutionService for ExecutionApi {
             true,
         )
         .await?;
+        if entry.plan.runners.iter().any(|runner| {
+            runner.plan.tram_id == entry.runner_id && runner.plan.security.scope == ScopePolicy::TenantOnly
+        }) {
+            return Err(Status::failed_precondition(
+                "This target fetch requires a pipeline that accepts public input",
+            ));
+        }
         let binding = target_binding(&entry)?;
         // The job is bounded by what this deployment pinned, not by the client.
         if !path_allowed(&request.path, &binding.allowed_paths) {
@@ -833,9 +858,10 @@ impl ExecutionService for ExecutionApi {
         let control = ControlPlane::new(repository)
             .with_readiness(Arc::new(NatsWorkflowReadiness::new(jetstream().await?)));
         let nonce = Uuid::new_v4();
+        let execution_id = format!("vux-exec-{nonce}");
         let work = ScheduleRequest {
             execution: ExecutionContext::public(
-                format!("vux-exec-{nonce}"),
+                execution_id.clone(),
                 format!("vux-trace-{nonce}"),
             ),
             world_id: request.world_id.clone(),
@@ -855,6 +881,7 @@ impl ExecutionService for ExecutionApi {
         Ok(Response::new(ScheduleDocumentResponse {
             world_id: request.world_id,
             system_id: entry.system_id,
+            replayed: Some(dispatch.envelope.job.execution.execution_id != execution_id),
             execution_id: dispatch.envelope.job.execution.execution_id,
             trace_id: dispatch.envelope.job.execution.trace_id,
             job_id: dispatch.envelope.job.id,
@@ -876,7 +903,9 @@ fn stage(system_id: &str, outcome: &Option<JobOutcome>) -> StageResult {
     let (state, message, job_id, outputs): (&str, String, String, Vec<TypedObjectReference>) =
         match outcome {
             None => ("pending", String::new(), String::new(), Vec::new()),
-            Some(JobOutcome::Failed(reason)) => ("failed", reason.clone(), String::new(), Vec::new()),
+            Some(JobOutcome::Failed(failure)) => (
+                "failed", failure.reason.clone(), failure.job_id.clone(), Vec::new(),
+            ),
             Some(JobOutcome::Completed(envelope)) => (
                 "completed",
                 String::new(),
@@ -924,6 +953,8 @@ fn path_allowed(path: &str, allowed: &[String]) -> bool {
 struct TargetBinding {
     #[serde(default)]
     require_archive: bool,
+    #[serde(default)]
+    target_connection_id: String,
     allowed_paths: Vec<String>,
     #[serde(default = "default_methods")]
     methods: Vec<String>,
@@ -1068,6 +1099,29 @@ fn default_methods() -> Vec<String> {
 }
 
 /// The entry's target binding exactly as the active deployment generated it.
+/// What an active deployment's single target-job-v1 entry may fetch, from the
+/// binding pinned in its plan. None when it has no such entry.
+pub(in crate::services) async fn deployed_target(
+    repository: &PostgresRepository,
+    space_id: &str,
+    world_id: &str,
+    deployment_id: Uuid,
+) -> Result<Option<crate::proto::PipelineTarget>, Status> {
+    let contract = ContractId::declared(TARGET_JOB).map_err(|_| Status::internal("Invalid contract"))?;
+    let entry = match pipeline_entry(repository, space_id, world_id, deployment_id, Some(&contract), true).await {
+        Ok(entry) => entry,
+        Err(status) if status.code() == tonic::Code::FailedPrecondition => return Ok(None),
+        Err(status) => return Err(status),
+    };
+    let Ok(binding) = target_binding(&entry) else { return Ok(None) };
+    Ok(Some(crate::proto::PipelineTarget {
+        entry_system_id: entry.system_id,
+        connection_id: binding.target_connection_id,
+        allowed_paths: binding.allowed_paths,
+        methods: binding.methods,
+    }))
+}
+
 fn target_binding(entry: &PipelineEntry) -> Result<TargetBinding, Status> {
     let invalid = || Status::failed_precondition("The deployed entry system has no target binding");
     let configuration = entry
@@ -1088,7 +1142,13 @@ fn target_binding(entry: &PipelineEntry) -> Result<TargetBinding, Status> {
 
 enum JobOutcome {
     Completed(valle_core::transport::ResultEnvelope),
-    Failed(String),
+    Failed(FailedJob),
+}
+
+struct FailedJob {
+    reason: String,
+    job_id: String,
+    execution_id: String,
 }
 
 #[derive(Clone, Copy)]
@@ -1125,20 +1185,33 @@ async fn find_outcome(
     }
     let dead = names::runner_dead_letter_subject(deployment_id, runner_id);
     scan_subject(jetstream, runtime::DEAD_LETTER_STREAM, &dead, |payload| {
-        #[derive(serde::Deserialize)]
-        struct DeadLetter {
-            reason: String,
-            payload: Vec<u8>,
-        }
-        let letter = serde_json::from_slice::<DeadLetter>(payload).ok()?;
-        let job = serde_json::from_slice::<serde_json::Value>(&letter.payload).ok()?;
-        let matched = match wanted {
-            Wanted::Job(id) => job.get("id")?.as_str()? == id,
-            Wanted::Execution(id) => job.pointer("/execution/execution_id")?.as_str()? == id,
-        };
-        matched.then(|| JobOutcome::Failed(letter.reason))
+        failed_job(payload, wanted).map(JobOutcome::Failed)
     })
     .await
+}
+
+fn failed_job(payload: &[u8], wanted: Wanted<'_>) -> Option<FailedJob> {
+    #[derive(serde::Deserialize)]
+    struct DeadLetter {
+        reason: String,
+        payload: Vec<u8>,
+    }
+    let letter = serde_json::from_slice::<DeadLetter>(payload).ok()?;
+    // Some work envelopes are dead-lettered because validation failed.
+    // Extract only the identities needed to match an admitted run.
+    let envelope = serde_json::from_slice::<serde_json::Value>(&letter.payload).ok()?;
+    let job_id = envelope.pointer("/job/id")?.as_str()?;
+    let execution_id = envelope.pointer("/job/execution/execution_id")
+        .and_then(serde_json::Value::as_str).unwrap_or_default();
+    let matched = match wanted {
+        Wanted::Job(id) => job_id == id,
+        Wanted::Execution(id) => !execution_id.is_empty() && execution_id == id,
+    };
+    matched.then(|| FailedJob {
+        reason: letter.reason,
+        job_id: job_id.to_owned(),
+        execution_id: execution_id.to_owned(),
+    })
 }
 
 async fn scan_subject<T>(
@@ -1294,6 +1367,32 @@ mod tests {
         assert!(!path_allowed("/public/cf/2026/pdfs/../secret", &folder));
         assert!(!path_allowed("/public/cf/2026/pdfs/%2e%2e/secret", &folder));
         assert!(!path_allowed("public/cf/2026/pdfs/a.PDF", &folder));
+    }
+
+    #[test]
+    fn dead_letter_matches_the_job_inside_the_work_envelope() {
+        let work = serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1,
+            "system_id": "texas",
+            "tram_id": "vhttp",
+            "job": { "id": "job-1", "execution": { "execution_id": "exec-1" } }
+        })).unwrap();
+        let letter = serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1,
+            "reason": "target request failed",
+            "source_subject": "valle.deployments.test.runners.vhttp.commands",
+            "payload": work
+        })).unwrap();
+        for wanted in [Wanted::Job("job-1"), Wanted::Execution("exec-1")] {
+            let failure = failed_job(&letter, wanted).unwrap();
+            assert_eq!(failure.execution_id, "exec-1");
+            let stage = stage("vhttp", &Some(JobOutcome::Failed(failure)));
+            assert_eq!(stage.state, "failed");
+            assert_eq!(stage.job_id, "job-1");
+            assert_eq!(stage.message, "target request failed");
+        }
+        assert!(failed_job(&letter, Wanted::Job("job-2")).is_none());
+        assert!(failed_job(&letter, Wanted::Execution("exec-2")).is_none());
     }
 
     #[test]

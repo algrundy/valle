@@ -204,7 +204,10 @@ pub fn native_service_configuration(
     let mut document = Map::new();
     document.insert("schema_version".into(), json!(1));
     document.insert("deployment_id".into(), json!(deployment_id));
-    document.insert("service_id".into(), json!(system.id));
+    document.insert(
+        "service_id".into(),
+        json!(descriptor.runtime_service_id.as_deref().unwrap_or(&system.id)),
+    );
     document.insert(
         "runtime".into(),
         json!({

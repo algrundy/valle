@@ -40,6 +40,7 @@ pub(super) fn vtransform_descriptor() -> NativeServiceDescriptor {
     let accepts = BTreeSet::from([ContractId::declared("document").unwrap()]);
     let emits = BTreeSet::from([ContractId::declared("fact-candidate-v1").unwrap()]);
     NativeServiceDescriptor {
+        runtime_service_id: None,
         service_id: ComponentId::declared("valle:vtransform").unwrap(),
         version: ComponentVersion::declared("0.1.0").unwrap(),
         image: OciImageReference::pinned(

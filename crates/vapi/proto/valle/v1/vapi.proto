@@ -38,6 +38,12 @@ service ExecutionService {
   rpc GetExecutionResult(GetExecutionResultRequest) returns (ExecutionResult);
   rpc ListPipelineRuns(ListPipelineRunsRequest) returns (ListPipelineRunsResponse);
   rpc QueryFecImport(QueryFecImportRequest) returns (QueryFecImportResponse);
+  // Lists the datasets published in one workspace. Each descriptor pins the
+  // exact snapshot a query reads and declares the fields it can filter on.
+  rpc ListDatasets(ListDatasetsRequest) returns (ListDatasetsResponse);
+  // Counts rows of one listed dataset's committed snapshot, with exact
+  // filters and up to two grouping fields, ordered by count.
+  rpc QueryDataset(QueryDatasetRequest) returns (QueryDatasetResponse);
   // Admits one bounded target-job-v1 into an active saved pipeline whose root
   // accepts target jobs. The path must be allowed by the deployed binding.
   rpc ScheduleTarget(ScheduleTargetRequest) returns (ScheduleDocumentResponse);
@@ -451,6 +457,8 @@ message ScheduleDocumentResponse {
   string trace_id = 4;
   string job_id = 5;
   string dispatch_id = 6;
+  // The same input was already admitted on this deployment.
+  optional bool replayed = 7;
 }
 
 message WatchExecutionRequest { string execution_id = 1; }
@@ -527,6 +535,116 @@ message QueryFecImportResponse {
   string archive_member = 8;
   repeated FecTransaction records = 9;
   bool truncated = 10;
+}
+
+message ListDatasetsRequest {
+  string space_id = 1;
+}
+
+// The exact, immutable data a dataset descriptor refers to.
+message DatasetSnapshot {
+  // Content digest of the committed snapshot in the warehouse.
+  string snapshot_sha256 = 1;
+  // Digest of the pinned source header the snapshot was parsed with.
+  string header_digest = 2;
+  uint64 row_count = 3;
+  // The completed run that produced the snapshot.
+  string job_id = 4;
+  string deployment_id = 5;
+  string world_id = 6;
+  string execution_id = 7;
+}
+
+message DatasetField {
+  string name = 1;
+  // "string", "int64" or "date".
+  string type = 2;
+  string description = 3;
+}
+
+message DatasetDescriptor {
+  // Stable across snapshots, e.g. "fec.pas2".
+  string dataset_id = 1;
+  string title = 2;
+  string description = 3;
+  DatasetSnapshot snapshot = 4;
+  repeated DatasetField fields = 5;
+  // What one counted row is, in the dataset's own terms.
+  string row_description = 6;
+}
+
+message DatasetFilter {
+  string field = 1;
+  // Matched exactly.
+  string value = 2;
+}
+
+message QueryDatasetRequest {
+  string space_id = 1;
+  string dataset_id = 2;
+  // Optional pin. When set, it must equal the dataset's listed snapshot.
+  string snapshot_sha256 = 3;
+  // Each field at most once. All filters must match.
+  repeated DatasetFilter filters = 4;
+  // Zero to two distinct fields.
+  repeated string group_by = 5;
+  // 1 to 25 groups. Zero selects 10.
+  uint32 limit = 6;
+}
+
+// The query as the server ran it, after resolving defaults and ordering.
+message NormalizedDatasetQuery {
+  string dataset_id = 1;
+  // Sorted by field name.
+  repeated DatasetFilter filters = 2;
+  repeated string group_by = 3;
+  // Always "row_count desc", ties broken by group values ascending.
+  string order = 4;
+  uint32 limit = 5;
+}
+
+// Where a key's display label was read: one line of a pinned reference file.
+message DatasetKeyCitation {
+  // Reference file or archive member, e.g. "cm.txt".
+  string source = 1;
+  // 1-based line in that file.
+  uint64 line = 2;
+  // Pinned BLAKE3 digests of the reference archive and its header.
+  string archive_blake3 = 3;
+  string header_blake3 = 4;
+}
+
+message DatasetGroupKey {
+  string field = 1;
+  // Absent when the record has no value for the field. Always the raw value
+  // used for grouping and filtering.
+  optional string value = 2;
+  // Display name for value from a reference pinned by the dataset's run.
+  // Absent when no reference is pinned or it has no entry for value.
+  optional string label = 3;
+  optional DatasetKeyCitation citation = 4;
+}
+
+message DatasetGroup {
+  // One key per group_by field, in the same order.
+  repeated DatasetGroupKey keys = 1;
+  uint64 row_count = 2;
+}
+
+message QueryDatasetResponse {
+  DatasetSnapshot snapshot = 1;
+  NormalizedDatasetQuery query = 2;
+  repeated DatasetGroup groups = 3;
+  // Rows matching all filters, across every group.
+  uint64 matched_rows = 4;
+  // Distinct groups before the limit was applied.
+  uint64 group_count = 5;
+  bool truncated = 6;
+  string row_description = 7;
+}
+
+message ListDatasetsResponse {
+  repeated DatasetDescriptor datasets = 1;
 }
 
 message ScheduleTargetRequest {

@@ -695,6 +695,7 @@ pub fn test_native_receiver() -> NativeServiceDescriptor {
         apply_mode: ConfigurationApplyMode::Startup,
     }];
     NativeServiceDescriptor {
+        runtime_service_id: None,
         service_id: valle_core::components::ComponentId::declared("sact.receiver").unwrap(),
         version: valle_core::components::ComponentVersion::declared("0.1.0").unwrap(),
         image: OciImageReference::pinned(

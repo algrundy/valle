@@ -18,12 +18,26 @@ use crate::proto::{
 pub const MAX_PDF_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_FEC_ARCHIVE_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const FEC_ARCHIVE_CONTRACT: &str = "fec-committee-transactions.zip";
+/// Generic bound for a CSV source. Consumers apply their own tighter rules
+/// (for example the FEC writer's 8 KiB header limit).
+pub const MAX_CSV_BYTES: usize = 1024 * 1024;
 
 pub(crate) fn upload_format(media_type: &str) -> Option<(&'static str, &'static str, usize, &'static [u8])> {
     match media_type {
         "application/pdf" => Some(("document.pdf", "pdf", MAX_PDF_BYTES, b"%PDF-")),
         "application/zip" => Some((FEC_ARCHIVE_CONTRACT, "zip", MAX_FEC_ARCHIVE_BYTES, b"PK\x03\x04")),
+        "text/csv" => Some(("document.csv", "csv", MAX_CSV_BYTES, b"")),
         _ => None,
+    }
+}
+
+/// Content rules beyond the signature: a CSV must be UTF-8 text with no
+/// control characters other than tab, carriage return and line feed.
+pub(crate) fn content_allowed(media_type: &str, content: &[u8]) -> bool {
+    match media_type {
+        "text/csv" => std::str::from_utf8(content)
+            .is_ok_and(|text| !text.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))),
+        _ => true,
     }
 }
 
@@ -43,7 +57,7 @@ impl UploadApi {
         let bucket = env::var("VAPI_UPLOAD_BUCKET").unwrap_or_else(|_| "valle-evidence".into());
         let store_id = env::var("VAPI_UPLOAD_STORE_ID").unwrap_or_else(|_| "primary".into());
         let Ok(endpoint) = env::var("MINIO_ENDPOINT") else {
-            tracing::warn!("MINIO_ENDPOINT is unset; VAPI PDF ingress is disabled");
+            tracing::warn!("MINIO_ENDPOINT is unset; VAPI source ingress is disabled");
             return Ok(Self {
                 store: None,
                 bucket,
@@ -110,16 +124,17 @@ impl UploadService for UploadApi {
         })?;
         let input = request.into_inner();
         let (contract, extension, maximum_bytes, signature) = upload_format(&input.declared_content_type)
-            .ok_or_else(|| Status::invalid_argument("Choose a PDF or FEC ZIP archive"))?;
+            .ok_or_else(|| Status::invalid_argument("Choose a PDF, FEC ZIP archive or CSV file"))?;
         if input.filename.trim().is_empty()
             || input.filename.len() > 240
             || input.content.is_empty()
             || input.content.len() > maximum_bytes
             || input.byte_length != input.content.len() as u64
             || !input.content.starts_with(signature)
+            || !content_allowed(&input.declared_content_type, &input.content)
         {
             return Err(Status::invalid_argument(
-                "Upload a PDF up to 16 MiB or an FEC ZIP up to 32 MiB with its exact byte length",
+                "Upload a PDF up to 16 MiB, an FEC ZIP up to 32 MiB or a UTF-8 CSV up to 1 MiB with its exact byte length",
             ));
         }
         let expected = input.client_sha256.to_ascii_lowercase();
@@ -160,35 +175,35 @@ impl UploadService for UploadApi {
             Ok(_) => true,
             Err(object_store::Error::AlreadyExists { .. }) => false,
             Err(error) => {
-                tracing::error!(error = ?error, "PDF ingress write failed");
-                return Err(Status::unavailable("Valle could not store the PDF"));
+                tracing::error!(error = ?error, "source ingress write failed");
+                return Err(Status::unavailable("Valle could not store the source"));
             }
         };
         let metadata = store.head(&path).await.map_err(|error| {
-            tracing::error!(error = ?error, "PDF ingress read-back failed");
-            Status::unavailable("Valle could not verify the stored PDF")
+            tracing::error!(error = ?error, "source ingress read-back failed");
+            Status::unavailable("Valle could not verify the stored source")
         })?;
         if metadata.size as u64 != object.size_bytes() {
             return Err(Status::data_loss(
-                "Stored PDF size does not match the source",
+                "Stored source size does not match the upload",
             ));
         }
         let stored = store
             .get(&path)
             .await
             .map_err(|error| {
-                tracing::error!(error = ?error, "PDF ingress read-back failed");
-                Status::unavailable("Valle could not verify the stored PDF")
+                tracing::error!(error = ?error, "source ingress read-back failed");
+                Status::unavailable("Valle could not verify the stored source")
             })?
             .bytes()
             .await
             .map_err(|error| {
-                tracing::error!(error = ?error, "PDF ingress read-back failed");
-                Status::unavailable("Valle could not verify the stored PDF")
+                tracing::error!(error = ?error, "source ingress read-back failed");
+                Status::unavailable("Valle could not verify the stored source")
             })?;
         if stored.as_ref() != input.content.as_slice() {
             return Err(Status::data_loss(
-                "Stored PDF bytes do not match the source",
+                "Stored source bytes do not match the upload",
             ));
         }
         Ok(Response::new(UploadDocumentResponse {
@@ -288,6 +303,27 @@ mod tests {
         let error = api.upload_document(Request::new(zip_request(b"%PDF-1.7")))
             .await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    }
+
+    #[tokio::test]
+    async fn csv_upload_is_a_bounded_text_document() {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let api = UploadApi::with_store(store);
+        let csv = |bytes: &[u8]| UploadDocumentRequest {
+            filename: "companies.csv".into(),
+            declared_content_type: "text/csv".into(),
+            ..request(bytes)
+        };
+        let output = api.upload_document(Request::new(csv(b"name,city\r\n\"Acme, Inc.\",Z\xc3\xbcrich\n")))
+            .await.unwrap().into_inner().input.unwrap();
+        assert_eq!(output.contract, "document.csv");
+        let object = output.object.unwrap();
+        assert_eq!(object.media_type, "text/csv");
+        assert_eq!(object.object_key, format!("sources/blake3/{}.csv", object.digest_hex));
+        for bad in [&b"a,b\x00\n"[..], b"a,\xff\n", b"a\x1bb\n", &vec![b'a'; MAX_CSV_BYTES + 1]] {
+            let error = api.upload_document(Request::new(csv(bad))).await.unwrap_err();
+            assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        }
     }
 
     #[tokio::test]

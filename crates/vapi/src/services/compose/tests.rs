@@ -48,6 +48,7 @@ fn symbol(id: &str, label: &str, catalog_ref: &str, kind: SymbolKind) -> Symbol 
         label: label.into(),
         catalog_ref: catalog_ref.into(),
         annotation: String::new(),
+        source_url: None,
         settings: None,
     }
 }

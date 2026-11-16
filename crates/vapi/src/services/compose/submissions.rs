@@ -64,6 +64,15 @@ pub trait SubmissionInbox: Send + Sync {
         &self,
         space_id: &str,
     ) -> Result<Vec<RunningDeploymentStatus>, Status>;
+    /// What an active deployment's target entry may fetch, if it has one.
+    async fn deployment_target(
+        &self,
+        _space_id: &str,
+        _world_id: &str,
+        _deployment_id: Uuid,
+    ) -> Result<Option<crate::proto::PipelineTarget>, Status> {
+        Ok(None)
+    }
 }
 
 #[tonic::async_trait]
@@ -117,6 +126,15 @@ impl SubmissionInbox for PostgresRepository {
         PostgresRepository::running_deployments(self, space_id)
             .await
             .map_err(inbox_error)
+    }
+
+    async fn deployment_target(
+        &self,
+        space_id: &str,
+        world_id: &str,
+        deployment_id: Uuid,
+    ) -> Result<Option<crate::proto::PipelineTarget>, Status> {
+        crate::services::execution::deployed_target(self, space_id, world_id, deployment_id).await
     }
 }
 

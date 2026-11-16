@@ -1,4 +1,4 @@
-use std::{net::IpAddr, time::Duration};
+use std::{net::IpAddr, path::PathBuf, time::Duration};
 
 use anyhow::{Context, ensure};
 use tonic::metadata::{Ascii, MetadataValue};
@@ -12,6 +12,8 @@ pub struct Config {
     pub(crate) workspace_name: Option<String>,
     pub(crate) token: Option<MetadataValue<Ascii>>,
     pub(crate) timeout: Duration,
+    /// Operator-chosen file that receives one JSON line per query receipt.
+    pub(crate) receipt_file: Option<PathBuf>,
 }
 
 impl Config {
@@ -24,6 +26,11 @@ impl Config {
         config.workspace_name = std::env::var("VALLE_MCP_WORKSPACE_NAME").ok().filter(|name| {
             !name.trim().is_empty() && name.chars().count() <= 120 && !name.chars().any(char::is_control)
         });
+        if let Some(path) = std::env::var_os("VALLE_MCP_RECEIPT_FILE") {
+            let path = PathBuf::from(path);
+            ensure!(path.is_absolute(), "VALLE_MCP_RECEIPT_FILE must be an absolute path");
+            config.receipt_file = Some(path);
+        }
         if let Ok(token) = std::env::var("VALLE_MCP_BEARER_TOKEN") {
             ensure!(
                 !token.trim().is_empty(),
@@ -70,6 +77,7 @@ impl Config {
             workspace_name: None,
             token: None,
             timeout: Duration::from_secs(5),
+            receipt_file: None,
         })
     }
 }

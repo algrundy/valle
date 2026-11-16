@@ -26,6 +26,23 @@ operator mode. Valle removes the runners and keeps the saved revision. The
 run receipt stays in **Runs** and its result can be opened while the result
 messages and output objects are retained.
 
+### Run a target through Wallace
+
+Deploy the current **Texas campaign-finance filing** template in **Dev** and
+wait until it is healthy. The template pins the `tec-efile-archive` connection
+so Vhttp uses Vproxy and Vnet commits a WARC record. Earlier deployment
+revisions pinned to the direct `tec-efile` connection need a new archive-backed
+revision under the current proxy-only network policy.
+
+Ask Wallace to fetch filing `101035303` through the saved pipeline by name.
+Its admission receipt identifies the job and execution. Open that execution in
+**Runs** to see terminal status, the WARC receipt, the preserved PDF, and the
+extracted pages. Repeating the same path on the same deployment reuses the
+same job. A terminal worker failure appears as **Failed** in Runs.
+
+The November 15 proof is in
+`.local-k3s/fec/wallace-run-pipeline-proof-20261115/follow-up/`.
+
 ## Storage and scope
 
 - Vroster queues a page-index request for each completed output opted in by
@@ -53,10 +70,9 @@ messages and output objects are retained.
   Saved searches are stored per workspace and filter the indexed results by
   the exact deployment world named in Valang. The API returns standard page
   hits with citations.
-- Vux starts the read-only Wallace adapter with the active workspace supplied
-  by the desktop process. The model gets the page search, page open, and saved
-  search tools without a workspace argument. Vux supplies recent chat context
-  to each scoped OpenClaw turn.
+- Vux starts Wallace with the active workspace supplied by the desktop
+  process. Tools derive their workspace from that configuration. Vux supplies
+  recent chat context to each scoped OpenClaw turn.
 - The typed page balance is a preview produced by applying the
   `tec-coh-contribution-balance` rule to the verified extraction and capture.
   It carries integer USD cents, the reporting period end, and the page
