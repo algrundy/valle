@@ -8,7 +8,10 @@ use tokio::sync::{Semaphore, watch};
 use valle_core::{
     jobs::{Job, TypedObjectRef},
     transport::{ResultEnvelope, WorkEnvelope},
-    workflow::{RoutedAdmission, WorkflowCompletion, WorkflowPlan, admission_subject},
+    workflow::{
+        PageIndexPin, PageIndexRequest, RoutedAdmission, WorkflowCompletion, WorkflowPlan,
+        admission_subject, page_index_subject,
+    },
 };
 
 use crate::store::RosterStore;
@@ -46,7 +49,12 @@ pub struct WorkflowDispatch {
 pub enum DispatchPayload {
     Work(WorkEnvelope),
     Admission(RoutedAdmission),
+    /// A page-index request for an output the pinned plan opted in.
+    Index(PageIndexRequest),
 }
+
+/// The outbox `route_id` of every page-index request.
+pub const PAGE_INDEX_ROUTE: &str = "page-index";
 
 pub use valle_core::workflow::{
     dead_letter_subject, normalize_subject_token, source_commands_subject, workflow_consumer_name,
@@ -93,6 +101,54 @@ pub fn plan_result(
     let mut planned = Vec::new();
     for (output_index, output) in result.outputs.iter().enumerate() {
         let output_index = u32::try_from(output_index)?;
+        // Indexing is not a job, so it spends no hop budget. Only an output
+        // the pinned plan names is ever queued.
+        if pinned.indexes(&result.tram_id, &result.binding_id, &output.contract) {
+            let mut identity = blake3::Hasher::new();
+            for part in [
+                pinned.deployment_id.as_str(),
+                result.job_id.as_str(),
+                PAGE_INDEX_ROUTE,
+                result.binding_id.as_str(),
+                output.contract.as_str(),
+            ] {
+                identity.update(&(part.len() as u64).to_le_bytes());
+                identity.update(part.as_bytes());
+            }
+            identity.update(&output_index.to_le_bytes());
+            let request_id = format!("index-{}", identity.finalize().to_hex());
+            let request = PageIndexRequest {
+                schema_version: 1,
+                request_id: request_id.clone(),
+                deployment_id: pinned.deployment_id.clone(),
+                world_id: pinned.world_id.clone(),
+                pin: PageIndexPin {
+                    binding_id: result.binding_id.clone(),
+                    tram_id: result.tram_id.clone(),
+                    contract: output.contract.clone(),
+                },
+                source_job_id: result.job_id.clone(),
+                output_index,
+                execution_id: result.execution_id.clone(),
+                trace_id: result.trace_id.clone(),
+                artifact: TypedObjectRef {
+                    contract: output.contract.clone(),
+                    object: output.object.clone(),
+                },
+                // The last completion in the trail produced this job's input.
+                upstream: workflow.trail.last().cloned(),
+                // Resolved by the store from the recorded upstream outputs.
+                capture: None,
+            };
+            request.validate()?;
+            planned.push(WorkflowDispatch {
+                dispatch_id: request_id,
+                route_id: PAGE_INDEX_ROUTE.into(),
+                output_index,
+                subject: page_index_subject(&pinned.deployment_id),
+                payload: DispatchPayload::Index(request),
+            });
+        }
         for route in pinned.routes.iter().filter(|route| {
             route.from_binding_id == result.binding_id
                 && route.from_tram_id == result.tram_id
@@ -581,6 +637,138 @@ pub async fn run_workflow_engine(
     Ok(())
 }
 
+/// A Texas-shaped deployment: Vhttp writes a capture and a PDF, the PDF is
+/// routed to Vextract, and Vextract's terminal page text completes.
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use valle_core::{
+        components::{ComponentId, ComponentVersion, ContractId},
+        context::ExecutionContext,
+        jobs::NativeServiceTarget,
+        objects::{ContentDigest, ObjectRef},
+        services::OciImageReference,
+        transport::{PublishedOutput, ResultEnvelope},
+        workflow::{PageIndexPin, WorkflowCompletion, WorkflowPlan, WorkflowRoute, WorkflowState},
+    };
+
+    pub fn object(key: &str, fill: char) -> ObjectRef {
+        ObjectRef::immutable(
+            "primary",
+            "valle-evidence",
+            key,
+            ContentDigest::blake3(fill.to_string().repeat(64)).unwrap(),
+            10,
+            "application/json",
+        )
+        .unwrap()
+    }
+
+    pub fn plan(deployment_id: &str, opted_in: bool) -> WorkflowPlan {
+        WorkflowPlan {
+            schema_version: 1,
+            deployment_id: deployment_id.into(),
+            world_id: "texas-filing".into(),
+            max_hops: 16,
+            routes: vec![WorkflowRoute {
+                id: "route-1".into(),
+                from_binding_id: "vhttp".into(),
+                from_tram_id: "vhttp".into(),
+                contract: ContractId::declared("document.pdf").unwrap(),
+                to_binding_id: "vextract".into(),
+                to_tram_id: "vextract".into(),
+                to_subject: format!("valle.deployments.{deployment_id}.runners.vextract.runs"),
+                descriptor_ref: None,
+                native_service: Some(NativeServiceTarget {
+                    service_id: ComponentId::declared("sact.vextract").unwrap(),
+                    version: ComponentVersion::declared("0.2.0").unwrap(),
+                    image: OciImageReference::pinned(
+                        "localhost:5000/sact.vextract",
+                        ContentDigest::sha256("a".repeat(64)).unwrap(),
+                    )
+                    .unwrap(),
+                    transform: None,
+                }),
+                transform_id: None,
+            }],
+            page_index: if opted_in {
+                vec![PageIndexPin {
+                    binding_id: "vextract".into(),
+                    tram_id: "vextract".into(),
+                    contract: ContractId::declared("document-text-v1").unwrap(),
+                }]
+            } else {
+                vec![]
+            },
+        }
+    }
+
+    fn result(
+        plan: &WorkflowPlan,
+        job_id: &str,
+        binding: &str,
+        outputs: Vec<PublishedOutput>,
+        trail: Vec<WorkflowCompletion>,
+    ) -> ResultEnvelope {
+        let execution = ExecutionContext::public("execution-1", "trace-1");
+        ResultEnvelope {
+            schema_version: 1,
+            system_id: plan.world_id.clone(),
+            tram_id: binding.into(),
+            job_id: job_id.into(),
+            execution_id: execution.execution_id.clone(),
+            trace_id: execution.trace_id.clone(),
+            binding_id: binding.into(),
+            outputs,
+            execution: Some(execution),
+            workflow: Some(WorkflowState {
+                plan: plan.clone(),
+                trail,
+            }),
+        }
+    }
+
+    fn output(contract: &str, object: ObjectRef) -> PublishedOutput {
+        PublishedOutput {
+            contract: ContractId::declared(contract).unwrap(),
+            object,
+            emitted_records: 1,
+        }
+    }
+
+    /// Vhttp's fetch: capture record at output 0, the PDF at output 1.
+    pub fn fetch(plan: &WorkflowPlan) -> ResultEnvelope {
+        result(
+            plan,
+            "fetch-job",
+            "vhttp",
+            vec![
+                output("target-capture-v1", object("targets/captures/c.json", 'c')),
+                output("document.pdf", object("sources/s.pdf", 'd')),
+            ],
+            vec![],
+        )
+    }
+
+    /// Vextract's completion of the routed PDF.
+    pub fn extraction(plan: &WorkflowPlan, extract_job_id: &str) -> ResultEnvelope {
+        result(
+            plan,
+            extract_job_id,
+            "vextract",
+            vec![output(
+                "document-text-v1",
+                object("document-text/t.json", 'e'),
+            )],
+            vec![WorkflowCompletion {
+                job_id: "fetch-job".into(),
+                binding_id: "vhttp".into(),
+                output_index: 1,
+                contract: ContractId::declared("document.pdf").unwrap(),
+            }],
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,7 +785,7 @@ mod tests {
     fn work(dispatch: &WorkflowDispatch) -> &WorkEnvelope {
         match &dispatch.payload {
             DispatchPayload::Work(envelope) => envelope,
-            DispatchPayload::Admission(_) => panic!("expected a work dispatch"),
+            _ => panic!("expected a work dispatch"),
         }
     }
 
@@ -611,7 +799,15 @@ mod tests {
 
         // The ordinary route still carries its job directly.
         assert_eq!(dispatches[0].subject, plan.routes[0].to_subject);
-        assert!(work(&dispatches[0]).job.native_service.as_ref().unwrap().transform.is_none());
+        assert!(
+            work(&dispatches[0])
+                .job
+                .native_service
+                .as_ref()
+                .unwrap()
+                .transform
+                .is_none()
+        );
 
         // The transform route asks Valled, never pinning a revision itself.
         let dispatch = &dispatches[1];
@@ -626,7 +822,11 @@ mod tests {
         assert_eq!(admission.input.object, result.outputs[0].object);
         assert_eq!(admission.workflow.trail.len(), 1);
         assert_eq!(admission.workflow.trail[0].job_id, result.job_id);
-        assert!(!serde_json::to_string(admission).unwrap().contains("revision"));
+        assert!(
+            !serde_json::to_string(admission)
+                .unwrap()
+                .contains("revision")
+        );
 
         // Redelivery of the same result produces the same admission identity
         // and bytes, which the outbox and Valled both treat as one job.
@@ -673,6 +873,7 @@ mod tests {
             world_id: "investigation".into(),
             max_hops: 8,
             routes: routes.to_vec(),
+            page_index: vec![],
         };
         let execution = ExecutionContext::public("execution-1", "trace-1");
         let result = ResultEnvelope {
@@ -893,5 +1094,73 @@ mod tests {
 
         // Non-workflow runner should be rejected
         assert!(validate_workflow_result(&terminal_result, &plan, "unknown-runner").is_err());
+    }
+
+    fn index_requests(dispatches: &[WorkflowDispatch]) -> Vec<&PageIndexRequest> {
+        dispatches
+            .iter()
+            .filter_map(|dispatch| match &dispatch.payload {
+                DispatchPayload::Index(request) => Some(request),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_opted_in_completion_queues_one_pinned_index_request() {
+        let plan = fixtures::plan("deployment-1", true);
+        let result = fixtures::extraction(&plan, "extract-job");
+        let dispatches = plan_result(&result, &plan).unwrap();
+        assert_eq!(dispatches.len(), 1);
+        let dispatch = &dispatches[0];
+        assert_eq!(dispatch.route_id, PAGE_INDEX_ROUTE);
+        assert_eq!(
+            dispatch.subject,
+            "valle.deployments.deployment-1.page-index"
+        );
+        let DispatchPayload::Index(request) = &dispatch.payload else {
+            panic!("expected an index request");
+        };
+        assert_eq!(request.request_id, dispatch.dispatch_id);
+        assert_eq!(request.pin, plan.page_index[0]);
+        assert_eq!(
+            (
+                request.deployment_id.as_str(),
+                request.source_job_id.as_str()
+            ),
+            ("deployment-1", "extract-job")
+        );
+        assert_eq!(request.execution_id, "execution-1");
+        assert_eq!(request.artifact.object, result.outputs[0].object);
+        // The trail names the fetch whose PDF this extraction read.
+        let upstream = request.upstream.as_ref().unwrap();
+        assert_eq!(
+            (upstream.job_id.as_str(), upstream.output_index),
+            ("fetch-job", 1)
+        );
+        assert_eq!(request.capture, None, "the store resolves the capture");
+
+        // Replaying the completion plans the identical request.
+        let again = plan_result(&result, &plan).unwrap();
+        assert_eq!(index_requests(&again), index_requests(&dispatches));
+        // The fetch itself is not opted in.
+        assert!(index_requests(&plan_result(&fixtures::fetch(&plan), &plan).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn an_opted_out_completion_queues_nothing() {
+        let plan = fixtures::plan("deployment-1", false);
+        let result = fixtures::extraction(&plan, "extract-job");
+        assert!(plan_result(&result, &plan).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_result_cannot_opt_itself_in() {
+        let plan = fixtures::plan("deployment-1", false);
+        let mut result = fixtures::extraction(&plan, "extract-job");
+        let mut forged = plan.clone();
+        forged.page_index = fixtures::plan("deployment-1", true).page_index;
+        result.workflow.as_mut().unwrap().plan = forged;
+        assert!(plan_result(&result, &plan).is_err());
     }
 }

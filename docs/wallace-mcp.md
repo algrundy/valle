@@ -231,7 +231,8 @@ existing Vux desktop with the local API configured.
 The command requires the existing k3s dev cluster, signed development release,
 deployed acquisition world, sibling Vux checkout and `wallace`/`openclaw`
 commands. Existing listeners on the VGate or VAPI ports are reported before
-startup. Closing Vux or interrupting the launcher stops its VGate and VAPI
+startup. The launcher reuses running VGate and VAPI units. Closing Vux or
+interrupting the launcher stops only the VGate and VAPI
 units, including the fact forward. The k3s workloads, shared infrastructure
 forwards and Wallace services have their own lifecycle.
 

@@ -71,7 +71,51 @@ impl PostgresRepository {
         &self,
         deployment_id: Uuid,
     ) -> Result<UndeployRequest, ControlPlaneError> {
+        self.request_undeploy_scoped(deployment_id, None)
+            .await?
+            .ok_or_else(|| {
+                ControlPlaneError::Invalid(format!("deployment `{deployment_id}` does not exist"))
+            })
+    }
+
+    /// The local composer can stop only a deployment owned by its selected space.
+    pub async fn request_workspace_undeploy(
+        &self,
+        space_id: &str,
+        deployment_id: Uuid,
+    ) -> Result<Option<UndeployRequest>, ControlPlaneError> {
+        self.request_undeploy_scoped(deployment_id, Some(space_id))
+            .await
+    }
+
+    async fn request_undeploy_scoped(
+        &self,
+        deployment_id: Uuid,
+        space_id: Option<&str>,
+    ) -> Result<Option<UndeployRequest>, ControlPlaneError> {
         let mut transaction = self.pool.begin().await?;
+
+        if let Some(space) = space_id {
+            let state: Option<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+                "SELECT activation_state, created_at FROM system_deployments WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+            )
+            .bind(deployment_id)
+            .bind(space)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            match state {
+                None => return Ok(None),
+                Some((activation, created_at))
+                    if activation == "candidate"
+                        && !crate::proto::domain::retirable(&activation, created_at, chrono::Utc::now()) =>
+                {
+                    return Err(ControlPlaneError::Invalid(
+                        "Wait for this deployment to finish starting.".into(),
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
 
         let row = sqlx::query_as::<_, (Uuid, String)>(REQUEST_UNDEPLOY_DEPLOYMENT)
             .bind(deployment_id)
@@ -101,23 +145,19 @@ impl PostgresRepository {
                 .await?;
                 match existing {
                     Some((_, wid, _, status, _)) => (0, Some(wid), status),
-                    None => {
-                        return Err(ControlPlaneError::Invalid(format!(
-                            "deployment `{deployment_id}` does not exist"
-                        )));
-                    }
+                    None => return Ok(None),
                 }
             }
         };
 
         transaction.commit().await?;
 
-        Ok(UndeployRequest {
+        Ok(Some(UndeployRequest {
             world_id,
             deployment_id: Some(deployment_id),
             status,
             deployments_requested,
-        })
+        }))
     }
 
     /// Atomically finalizes undeploy after runtime cleanup succeeds: marks deployment

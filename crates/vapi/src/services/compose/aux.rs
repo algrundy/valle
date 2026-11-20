@@ -4,12 +4,12 @@ use valang::{ValangManifest, WorldManifest, derive_world_graph};
 
 use crate::{
     catalog,
+    catalog::ComponentMap,
     proto::{
         Anchor, Composition, CompositionPlan, Diagnostic, PlanPath, PlanSummary, PlanUnit,
         Severity, Symbol as ProtoSymbol, anchor::Target,
     },
     services::compose::{feedback::feedback_link_ids, proto::Lowering},
-    catalog::ComponentMap,
 };
 
 pub fn now() -> prost_types::Timestamp {
@@ -56,6 +56,83 @@ pub fn comma(values: &BTreeSet<String>) -> String {
     values.iter().cloned().collect::<Vec<_>>().join(", ")
 }
 
+/// The symbol setting that opts one producer output into page indexing:
+/// `page_index: { output: "<output port>" }`. It is deployment authority, not
+/// component configuration, so it never reaches the component's `with:`.
+pub const PAGE_INDEX_SETTING: &str = "page_index";
+
+/// The contract a symbol opts into page indexing, if any.
+///
+/// Absent means off, which is every composition saved before the option
+/// existed. A present value must be exactly `{output: <port>}` naming one of
+/// the release's outputs whose contract is `document-text-v1`.
+pub fn page_index_output(
+    symbol: &ProtoSymbol,
+    outputs: &[catalog::Port],
+) -> Result<Option<String>, Diagnostic> {
+    use prost_types::value::Kind;
+
+    let Some(value) = symbol
+        .settings
+        .as_ref()
+        .and_then(|settings| settings.fields.get(PAGE_INDEX_SETTING))
+    else {
+        return Ok(None);
+    };
+    let invalid = |message: String| Diagnostic {
+        code: "invalid_page_index".into(),
+        message,
+        severity: Severity::Error as i32,
+        anchor: Some(crate::services::compose::validation::aux::setting_anchor(
+            symbol,
+            PAGE_INDEX_SETTING,
+        )),
+        remedy: format!(
+            "Set `{PAGE_INDEX_SETTING}` to {{\"output\": \"{}\"}} on a producer with that output, or remove it.",
+            valang::PAGE_INDEX_CONTRACT
+        ),
+    };
+    let output = match &value.kind {
+        Some(Kind::StructValue(fields))
+            if fields.fields.len() == 1 && fields.fields.contains_key("output") =>
+        {
+            match &fields.fields["output"].kind {
+                Some(Kind::StringValue(output)) if !output.trim().is_empty() => output,
+                _ => {
+                    return Err(invalid(format!(
+                        "“{}” page indexing must name an output port.",
+                        symbol.label
+                    )));
+                }
+            }
+        }
+        _ => {
+            return Err(invalid(format!(
+                "“{}” page indexing must be an object with exactly one `output`.",
+                symbol.label
+            )));
+        }
+    };
+    let port = outputs
+        .iter()
+        .find(|port| &port.name == output)
+        .ok_or_else(|| {
+            invalid(format!(
+                "“{}” has no output `{output}` to index.",
+                symbol.label
+            ))
+        })?;
+    if port.contract.as_str() != valang::PAGE_INDEX_CONTRACT {
+        return Err(invalid(format!(
+            "“{}” output `{output}` carries `{}`; only `{}` can be page-indexed.",
+            symbol.label,
+            port.contract.as_str(),
+            valang::PAGE_INDEX_CONTRACT
+        )));
+    }
+    Ok(Some(port.contract.as_str().to_owned()))
+}
+
 /// Settings become `with:` entries, rendered from the exact protobuf values:
 /// keys verbatim, objects and lists recursively, integers and decimals as
 /// numbers. Nothing is reshaped or skipped. A value Valang cannot carry is an
@@ -66,6 +143,9 @@ pub fn settings_block(symbol: &ProtoSymbol) -> Result<Vec<String>, Diagnostic> {
     };
     let mut lines = Vec::new();
     for (key, value) in &settings.fields {
+        if key == PAGE_INDEX_SETTING {
+            continue;
+        }
         let rendered = setting_key(key, "")
             .and_then(|()| render_setting(value, &format!("/{}", pointer_token(key))))
             .map_err(|problem| problem.diagnostic(symbol, key))?;
@@ -103,11 +183,18 @@ impl UnsupportedSetting {
 const MAXIMUM_EXACT_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// Renders one setting value as Valang source.
-pub fn render_setting(value: &prost_types::Value, path: &str) -> Result<String, UnsupportedSetting> {
+pub fn render_setting(
+    value: &prost_types::Value,
+    path: &str,
+) -> Result<String, UnsupportedSetting> {
     use prost_types::value::Kind;
 
     let unsupported = |reason: &str| UnsupportedSetting {
-        path: if path.is_empty() { "/".into() } else { path.to_owned() },
+        path: if path.is_empty() {
+            "/".into()
+        } else {
+            path.to_owned()
+        },
         reason: reason.to_owned(),
     };
     match &value.kind {
@@ -147,8 +234,7 @@ pub fn render_setting(value: &prost_types::Value, path: &str) -> Result<String, 
                 .iter()
                 .map(|(key, item)| {
                     setting_key(key, path)?;
-                    let rendered =
-                        render_setting(item, &format!("{path}/{}", pointer_token(key)))?;
+                    let rendered = render_setting(item, &format!("{path}/{}", pointer_token(key)))?;
                     Ok(format!("{key}: {rendered}"))
                 })
                 .collect::<Result<Vec<_>, UnsupportedSetting>>()?;

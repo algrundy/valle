@@ -23,6 +23,7 @@ dev = texas.dev
 ROOT = texas.ROOT
 STATE = ROOT / '.local-k3s' / 'texas-archive'
 APP = 'texas-archive'
+ARCHIVE_TARGET = 'texas'
 HOST = f'{APP}.{dev.NAMESPACE}.svc.cluster.local'
 RESOURCE = 'tec-efile-archive'
 PREFIX = 'texas-archive'
@@ -96,11 +97,14 @@ def secret_data():
 
 
 def install_runtime(image, data):
-    labels = {'app.kubernetes.io/name': 'vproxy', 'valle.dev/archive-target': 'texas'}
+    labels = {'app.kubernetes.io/name': 'vproxy', 'valle.dev/archive-target': ARCHIVE_TARGET}
     def apply(api, kind, spec):
         dev.apply({'apiVersion': api, 'kind': kind,
                    'metadata': {'name': APP, 'namespace': dev.NAMESPACE}, **spec})
-    apply('v1', 'Secret', {'stringData': {**data, 'vproxy.json': json.dumps(config())}})
+    settings = config()
+    policy = settings['listen']['runner_egress']['capture_policy']
+    capture_limit = settings['capture_policies'][policy]['max_response_bytes']
+    apply('v1', 'Secret', {'stringData': {**data, 'vproxy.json': json.dumps(settings)}})
     apply('v1', 'PersistentVolumeClaim', {'spec': {
         'accessModes': ['ReadWriteOnce'], 'resources': {'requests': {'storage': '1Gi'}},
     }})
@@ -110,7 +114,7 @@ def install_runtime(image, data):
     # Only native acquisition runner pods can reach the target proxy.
     apply('networking.k8s.io/v1', 'NetworkPolicy', {'spec': {
         'podSelector': {'matchLabels': labels}, 'policyTypes': ['Ingress'],
-        'ingress': [{'from': [{'podSelector': {'matchLabels': {'valle.dev/runner-id': 'vhttp'}}}],
+        'ingress': [{'from': [{'podSelector': {'matchLabels': {'valle.dev/service': 'sact.vhttp'}}}],
                      'ports': [{'port': 3129, 'protocol': 'TCP'}]}],
     }})
     mount = lambda name, path: {'name': name, 'mountPath': path}
@@ -123,7 +127,7 @@ def install_runtime(image, data):
         'VNET_DEAD_LETTER_SUBJECT': SUBJECT + '.dlq', 'VNET_CONSUMER_NAME': APP,
         'VNET_STAGING_URL': 's3://valle-evidence', 'VNET_STAGING_PREFIX': PREFIX + '/staging',
         'VNET_OUTPUT_URL': 's3://valle-evidence', 'VNET_OUTPUT_PREFIX': PREFIX + '/warc',
-        'VNET_INDEX_PREFIX': PREFIX + '/index', 'VNET_MAX_CAPTURE_BYTES': '3145728',
+        'VNET_INDEX_PREFIX': PREFIX + '/index', 'VNET_MAX_CAPTURE_BYTES': str(capture_limit),
         'VNET_BATCH_FLUSH_INTERVAL_MS': '200',
     }
     env = minio_env + [{'name': key, 'value': value} for key, value in values.items()]

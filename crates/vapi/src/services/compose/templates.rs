@@ -94,6 +94,7 @@ pub fn composition_of(
                     annotation: existing(&symbol.id)
                         .map(|old| old.annotation.clone())
                         .unwrap_or_default(),
+                    source_url: None,
                 }
             })
             .collect(),

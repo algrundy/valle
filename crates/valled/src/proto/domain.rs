@@ -152,6 +152,31 @@ pub struct RunningDeploymentStatus {
     pub source_digest: String,
     /// Present when the deployment came from a saved composer revision.
     pub composition: Option<CompositionSource>,
+    pub routes: Vec<(String, valle_core::plans::OutboundRoute)>,
+    pub admitted_jobs: i64,
+    pub last_admitted_at: Option<DateTime<Utc>>,
+}
+
+/// How long a candidate may stay a candidate before it is treated as an
+/// abandoned activation. Activation waits for runner rollout (minutes at
+/// most); a candidate older than this is no longer being started by anyone.
+pub const STALLED_CANDIDATE_AFTER: chrono::TimeDelta = chrono::TimeDelta::minutes(15);
+
+/// Whether an operator may retire a deployment in this state: an active or
+/// draining one, or a candidate whose activation has stalled. A candidate
+/// still within its activation window is left to finish or roll back.
+pub fn retirable(activation_state: &str, created_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    match activation_state {
+        "active" | "draining" => true,
+        "candidate" => now - created_at >= STALLED_CANDIDATE_AFTER,
+        _ => false,
+    }
+}
+
+impl RunningDeploymentStatus {
+    pub fn retirable(&self, now: DateTime<Utc>) -> bool {
+        retirable(&self.activation_state, self.deployment.created_at, now)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -191,4 +216,20 @@ pub struct ResourceOwner {
     pub resource: String,
     pub owner_id: String,
     pub owner_kind: String,
+}
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::*;
+
+    #[test]
+    fn a_candidate_is_retirable_only_once_its_activation_has_stalled() {
+        let now = Utc::now();
+        assert!(retirable("active", now, now));
+        assert!(retirable("draining", now, now));
+        assert!(!retirable("inactive", now, now));
+        assert!(!retirable("candidate", now - chrono::TimeDelta::minutes(5), now));
+        assert!(retirable("candidate", now - STALLED_CANDIDATE_AFTER, now));
+        assert!(retirable("candidate", now - chrono::TimeDelta::days(4), now));
+    }
 }

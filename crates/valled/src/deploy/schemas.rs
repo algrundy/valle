@@ -264,6 +264,7 @@ mod tests {
         let accepts = BTreeSet::from([ContractId::declared("rf.capture-request.v1").unwrap()]);
         let emits = BTreeSet::from([ContractId::declared("rf.capture.v1").unwrap()]);
         NativeServiceDescriptor {
+            runtime_service_id: None,
             service_id: ComponentId::declared("sact.receiver").unwrap(),
             version: ComponentVersion::declared("0.1.0").unwrap(),
             image: OciImageReference::pinned(
@@ -352,6 +353,29 @@ mod tests {
             }})
         );
         assert!(published(&plans).await > 0);
+    }
+
+    #[tokio::test]
+    async fn service_id_is_the_system_id_unless_the_runtime_declares_its_own() {
+        let mut fixed = descriptor();
+        fixed.runtime_service_id = Some("receiver-runtime".into());
+        for (descriptor, expected) in [(descriptor(), "receiver"), (fixed, "receiver-runtime")] {
+            let plans = Arc::new(object_store::memory::InMemory::new());
+            let deployments = Deployer::with_store(config(), plans)
+                .with_native_services(vec![descriptor])
+                .with_schema_source(Arc::new(
+                    MemorySchemas::default().with(&reference(&schema_bytes()), schema_bytes()),
+                ))
+                .deploy("manifest", &manifest("{ bindings: { lab_1: { minimum_hz: 1, sample_rates_hz: [2048000], gains_db: { lna: 1 } } } }"))
+                .await
+                .unwrap();
+            let native = deployments[0].runners[0]
+                .service
+                .as_ref()
+                .and_then(|service| service.native.as_ref())
+                .unwrap();
+            assert_eq!(native.configuration["service_id"], json!(expected));
+        }
     }
 
     #[tokio::test]

@@ -1,0 +1,17 @@
+search tec-balance-101040189 {
+    world: texas-filing
+    index: extracted-pages
+    text: "contribution balance"
+    filters: [filing-id|eq|101040189]
+    select: [filing-id, page, evidence-ref, snippet]
+    limit: 5
+}
+
+search tec-balance-101035303 {
+    world: texas-filing
+    index: extracted-pages
+    text: "contribution balance"
+    filters: [filing-id|eq|101035303]
+    select: [filing-id, page, evidence-ref, snippet]
+    limit: 5
+}

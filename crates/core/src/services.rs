@@ -194,6 +194,11 @@ pub struct NativeServiceDescriptor {
     #[serde(default)]
     pub emits: BTreeSet<ContractId>,
     pub catalog: ComponentCatalog,
+    /// The identity the service's runtime requires as `service_id` in its
+    /// mounted configuration. Unset: the system id, which lets a service
+    /// accept any instance name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_service_id: Option<String>,
 }
 
 impl NativeServiceDescriptor {
@@ -600,6 +605,7 @@ mod tests {
         let accepts = BTreeSet::from([ContractId::declared("fact-candidates.ndjson")?]);
         let emits = BTreeSet::from([ContractId::declared("fact-candidates.written")?]);
         Ok(NativeServiceDescriptor {
+            runtime_service_id: None,
             service_id: ComponentId::declared("vwriter")?,
             version: ComponentVersion::declared("1.0.0")?,
             image: OciImageReference::pinned(

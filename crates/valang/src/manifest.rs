@@ -225,6 +225,11 @@ pub struct WorldManifest {
     /// bytes (and therefore the manifest digest) of a world without routes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<RouteManifest>,
+    /// Producer outputs this world opts into workspace page indexing.
+    /// Empty (and skipped, so older digests are unchanged) unless the world
+    /// declares `page-index`; nothing is indexed by default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_index: Vec<PageIndexManifest>,
     pub configuration: BTreeMap<String, ConfigValue>,
     pub digest: String,
     pub source_location: SourceLocation,
@@ -253,6 +258,18 @@ pub struct RouteManifest {
     /// routed job runs. Valled pins its active revision when it admits the job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<String>,
+}
+
+/// The only output contract a world can opt into page indexing.
+pub const PAGE_INDEX_CONTRACT: &str = "document-text-v1";
+
+/// One authored page-index opt-in: `from` names a system bound by this world
+/// and `contract` the output of it whose completed results may be indexed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageIndexManifest {
+    pub from: String,
+    pub contract: String,
 }
 
 /// How a route's messages are delivered to the target.
@@ -433,9 +450,16 @@ pub(crate) fn known_fields(kind: &str) -> BTreeSet<&'static str> {
         ]
         .into_iter()
         .collect(),
-        "world" => ["version", "systems", "facts", "scope", "routes"]
-            .into_iter()
-            .collect(),
+        "world" => [
+            "version",
+            "systems",
+            "facts",
+            "scope",
+            "routes",
+            "page-index",
+        ]
+        .into_iter()
+        .collect(),
         "query" => ["world", "all", "where", "select", "order-by", "limit"]
             .into_iter()
             .collect(),

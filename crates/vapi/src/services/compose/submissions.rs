@@ -51,10 +51,28 @@ pub trait SubmissionInbox: Send + Sync {
         composition_id: &str,
     ) -> Result<Option<CompositionSource>, Status>;
     async fn status(&self, id: Uuid) -> Result<Option<SubmissionStatus>, Status>;
+    async fn retire_deployment(
+        &self,
+        _space_id: &str,
+        _id: Uuid,
+    ) -> Result<Option<String>, Status> {
+        Err(Status::unimplemented(
+            "Deployment retirement is unavailable",
+        ))
+    }
     async fn running_deployments(
         &self,
         space_id: &str,
     ) -> Result<Vec<RunningDeploymentStatus>, Status>;
+    /// What an active deployment's target entry may fetch, if it has one.
+    async fn deployment_target(
+        &self,
+        _space_id: &str,
+        _world_id: &str,
+        _deployment_id: Uuid,
+    ) -> Result<Option<crate::proto::PipelineTarget>, Status> {
+        Ok(None)
+    }
 }
 
 #[tonic::async_trait]
@@ -91,6 +109,16 @@ impl SubmissionInbox for PostgresRepository {
         self.submission_status(id).await.map_err(inbox_error)
     }
 
+    async fn retire_deployment(&self, space_id: &str, id: Uuid) -> Result<Option<String>, Status> {
+        self.request_workspace_undeploy(space_id, id)
+            .await
+            .map(|result| result.map(|request| request.status))
+            .map_err(|error| match error {
+                ControlPlaneError::Invalid(message) => Status::failed_precondition(message),
+                error => inbox_error(error),
+            })
+    }
+
     async fn running_deployments(
         &self,
         space_id: &str,
@@ -98,6 +126,15 @@ impl SubmissionInbox for PostgresRepository {
         PostgresRepository::running_deployments(self, space_id)
             .await
             .map_err(inbox_error)
+    }
+
+    async fn deployment_target(
+        &self,
+        space_id: &str,
+        world_id: &str,
+        deployment_id: Uuid,
+    ) -> Result<Option<crate::proto::PipelineTarget>, Status> {
+        crate::services::execution::deployed_target(self, space_id, world_id, deployment_id).await
     }
 }
 

@@ -19,6 +19,7 @@ def main():
     parser.add_argument("--tool", choices=["capabilities", "facts"], default="capabilities")
     parser.add_argument("--local-facts", action="store_true", help="launch the existing-deployment fact bridge automatically")
     parser.add_argument("--print-result", action="store_true")
+    parser.add_argument("--require-tools", default="", help="comma-separated tool names valle-mcp must advertise")
     parser.add_argument("--subject")
     parser.add_argument("--predicate")
     parser.add_argument("--object")
@@ -74,9 +75,12 @@ def main():
         write({"jsonrpc": "2.0", "method": "notifications/initialized"})
         tools = request(2, "tools/list", {})["tools"]
         names = [tool["name"] for tool in tools]
-        if sorted(names) != ["valle_list_capabilities", "valle_query_facts"]:
-            raise RuntimeError("Unexpected MCP tool surface: " + repr(names))
         tool = "valle_query_facts" if args.tool == "facts" else "valle_list_capabilities"
+        if tool not in names:
+            raise RuntimeError(f"MCP did not advertise {tool}; discovered tools: {names!r}")
+        missing = sorted(set(filter(None, args.require_tools.split(","))) - set(names))
+        if missing:
+            raise RuntimeError(f"valle-mcp does not expose tools the Vux allowlist names: {missing!r}")
         arguments = ({"subject": args.subject, "predicate": args.predicate, "object": args.object, "after": args.after,
                       "limit": args.limit} if args.tool == "facts" else {"query": args.query, "limit": args.limit})
         result = request(3, "tools/call", {"name": tool, "arguments": arguments})

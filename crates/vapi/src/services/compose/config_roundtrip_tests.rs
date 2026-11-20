@@ -56,6 +56,7 @@ fn symbol(id: &str, label: &str, catalog_ref: &str, kind: SymbolKind, settings: 
         catalog_ref: catalog_ref.into(),
         settings: Some(settings),
         annotation: String::new(),
+        source_url: None,
     }
 }
 
@@ -342,4 +343,29 @@ fn links_lower_to_declared_routes_on_real_contracts() {
             .iter()
             .any(|diagnostic| diagnostic.code == "multi_input_join_unavailable")
     );
+}
+
+#[test]
+fn a_binding_keyed_by_its_symbol_id_reaches_the_runtime_under_the_system_name() {
+    let binding = receiver_settings()["bindings"]["lab_1"].clone();
+    let keyed = |key: &str| to_struct(json!({ "bindings": { key: binding.clone() } }));
+    for (settings, expected) in [
+        // Vux keys a new binding by the stable symbol id; the system is named from the label.
+        (keyed("sym_rx"), "rf-receiver"),
+        // Any other key is the author's and stays as written.
+        (keyed("lab_1"), "lab_1"),
+    ] {
+        let composition = composition(
+            vec![symbol("sym_rx", "RF receiver", "catalog/receiver", SymbolKind::Service, settings)],
+            vec![],
+        );
+        let (manifest, mut deployments) = plans_for(&composition);
+        valled::deploy::planner::attach_native_services(&manifest, &mut deployments, &[catalog::test_native_receiver()]).unwrap();
+        let native = deployments[0]
+            .runners
+            .iter()
+            .find_map(|runner| runner.service.as_ref()?.native.as_ref())
+            .unwrap();
+        assert_eq!(native.configuration["bindings"], json!({ expected: binding.clone() }));
+    }
 }

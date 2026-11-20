@@ -16,11 +16,12 @@ use sqlx::{PgPool, Row};
 use tokio::sync::Mutex;
 use tonic::Status;
 
-use crate::proto::{CanvasLayout, Composition};
+use crate::proto::{CanvasLayout, Composition, CompositionDraft};
 
 /// Bounds on what a save may carry, so one request cannot fill the table.
 const MAX_ID_BYTES: usize = 200;
 const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
+pub const DRAFT_LIST_LIMIT: usize = 100;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredRevision {
@@ -48,6 +49,8 @@ pub enum SaveResult {
 #[tonic::async_trait]
 pub trait CompositionStore: Send + Sync {
     /// `revision: None` loads the head.
+    async fn list(&self, space_id: &str) -> Result<Vec<CompositionDraft>, Status>;
+
     async fn load(
         &self,
         space_id: &str,
@@ -220,6 +223,24 @@ where
 
 #[tonic::async_trait]
 impl CompositionStore for PgCompositionStore {
+    async fn list(&self, space_id: &str) -> Result<Vec<CompositionDraft>, Status> {
+        let rows = sqlx::query_as::<_, (String, String, i64, chrono::DateTime<chrono::Utc>)>(
+            "SELECT c.composition_id, r.title, r.revision, c.updated_at
+             FROM compositions c JOIN composition_revisions r
+             ON r.space_id = c.space_id AND r.composition_id = c.composition_id
+             AND r.revision = c.head_revision
+             WHERE c.space_id = $1 ORDER BY c.updated_at DESC, c.composition_id LIMIT $2",
+        )
+        .bind(space_id)
+        .bind((DRAFT_LIST_LIMIT + 1) as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(database_error)?;
+        Ok(rows.into_iter().map(|(composition_id, title, revision, updated_at)| CompositionDraft {
+            composition_id, title, revision: revision as u64, updated_at: Some(timestamp(updated_at)),
+        }).collect())
+    }
+
     async fn load(
         &self,
         space_id: &str,
@@ -360,6 +381,23 @@ pub struct MemoryCompositionStore {
 
 #[tonic::async_trait]
 impl CompositionStore for MemoryCompositionStore {
+    async fn list(&self, space_id: &str) -> Result<Vec<CompositionDraft>, Status> {
+        let revisions = self.revisions.lock().await;
+        let mut drafts: Vec<_> = revisions.iter()
+            .filter(|((space, _), _)| space == space_id)
+            .filter_map(|((_, id), history)| history.last().map(|revision| CompositionDraft {
+                composition_id: id.clone(), title: revision.composition.title.clone(),
+                revision: revision.revision, updated_at: Some(revision.saved_at),
+            }))
+            .collect();
+        let timestamp_key = |value: &Option<prost_types::Timestamp>| {
+            value.as_ref().map(|time| (time.seconds, time.nanos))
+        };
+        drafts.sort_by(|a, b| timestamp_key(&b.updated_at).cmp(&timestamp_key(&a.updated_at)).then_with(|| a.composition_id.cmp(&b.composition_id)));
+        drafts.truncate(DRAFT_LIST_LIMIT + 1);
+        Ok(drafts)
+    }
+
     async fn load(
         &self,
         space_id: &str,

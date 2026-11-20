@@ -12,14 +12,15 @@ use uuid::Uuid;
 use crate::{
     config::RosterSettings,
     model::{TargetBatch, TargetInput, TargetJob},
-    workflow::plan_result,
+    workflow::{DispatchPayload, plan_result},
 };
 use valle_core::{
     components::ContractId,
     context::DataScope,
+    jobs::TypedObjectRef,
     objects::{ContentDigest, DigestAlgorithm, ObjectRef},
     transport::ResultEnvelope,
-    workflow::WorkflowPlan,
+    workflow::{CAPTURE_CONTRACT, WorkflowPlan, page_index_subject},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,57 @@ pub struct CatalogOutputRecord {
     pub scope_visibility: String,
     pub tenant_id: Option<String>,
     pub created_at: chrono::DateTime<Utc>,
+}
+
+/// The capture record the upstream job wrote, from the outputs Vroster
+/// committed for it in this deployment. An upstream job with no capture
+/// (an imported document) yields `None`; more than one is ambiguous.
+async fn upstream_capture(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    deployment_id: &str,
+    upstream_job_id: &str,
+) -> Result<Option<TypedObjectRef>> {
+    let rows = sqlx::query(
+        "SELECT object_store_id, object_bucket, object_key, object_digest_algo, \
+                object_digest_hex, object_size_bytes, object_media_type \
+         FROM vroster_output_catalog \
+         WHERE deployment_id=$1 AND source_job_id=$2 AND contract=$3 \
+         ORDER BY output_index LIMIT 2",
+    )
+    .bind(deployment_id)
+    .bind(upstream_job_id)
+    .bind(CAPTURE_CONTRACT)
+    .fetch_all(&mut **tx)
+    .await?;
+    ensure!(
+        rows.len() <= 1,
+        "conflicting replay: upstream job `{upstream_job_id}` recorded more than one capture"
+    );
+    let Some(row) = rows.into_iter().next() else {
+        return Ok(None);
+    };
+    Ok(Some(TypedObjectRef {
+        contract: ContractId::declared(CAPTURE_CONTRACT)?,
+        object: catalog_object(&row)?,
+    }))
+}
+
+fn catalog_object(row: &sqlx::postgres::PgRow) -> Result<ObjectRef> {
+    let digest_hex: String = row.try_get("object_digest_hex")?;
+    let digest = match row.try_get::<String, _>("object_digest_algo")?.as_str() {
+        "blake3" => ContentDigest::blake3(digest_hex)?,
+        "sha256" => ContentDigest::sha256(digest_hex)?,
+        other => anyhow::bail!("unsupported digest algorithm: {other}"),
+    };
+    let object_size: i64 = row.try_get("object_size_bytes")?;
+    Ok(ObjectRef::immutable(
+        row.try_get::<String, _>("object_store_id")?,
+        row.try_get::<String, _>("object_bucket")?,
+        row.try_get::<String, _>("object_key")?,
+        digest,
+        u64::try_from(object_size)?,
+        row.try_get::<String, _>("object_media_type")?,
+    )?)
 }
 
 #[derive(Clone)]
@@ -74,7 +126,7 @@ impl RosterStore {
         result: &ResultEnvelope,
         pinned: &WorkflowPlan,
     ) -> Result<usize> {
-        let dispatches = plan_result(result, pinned)?;
+        let mut dispatches = plan_result(result, pinned)?;
         let result_value = serde_json::to_value(result)?;
         let digest = blake3::hash(&serde_json::to_vec(result)?)
             .to_hex()
@@ -99,6 +151,17 @@ impl RosterStore {
         .fetch_one(&mut *tx)
         .await?;
         ensure!(stored == digest, "conflicting replay for workflow result");
+        for dispatch in &mut dispatches {
+            let DispatchPayload::Index(request) = &mut dispatch.payload else {
+                continue;
+            };
+            let Some(upstream) = &request.upstream else {
+                continue;
+            };
+            request.capture =
+                upstream_capture(&mut tx, &pinned.deployment_id, &upstream.job_id).await?;
+            request.validate()?;
+        }
         for dispatch in &dispatches {
             let envelope = serde_json::to_value(&dispatch.payload)?;
             sqlx::query(
@@ -216,7 +279,8 @@ impl RosterStore {
                     } else {
                         route.to_subject == subject
                     }
-                }),
+                }) || (!pinned.page_index.is_empty()
+                    && subject == page_index_subject(&pinned.deployment_id)),
                 "pending workflow dispatch has an unpinned destination"
             );
             let payload = serde_json::to_vec(&envelope)?;
@@ -506,22 +570,7 @@ impl RosterStore {
 
         let mut records = Vec::with_capacity(rows.len());
         for row in rows {
-            let digest_algo: String = row.try_get("object_digest_algo")?;
-            let digest_hex: String = row.try_get("object_digest_hex")?;
-            let digest = match digest_algo.as_str() {
-                "blake3" => ContentDigest::blake3(digest_hex)?,
-                "sha256" => ContentDigest::sha256(digest_hex)?,
-                other => anyhow::bail!("unsupported digest algorithm: {other}"),
-            };
-            let object_size: i64 = row.try_get("object_size_bytes")?;
-            let object = ObjectRef::immutable(
-                row.try_get::<String, _>("object_store_id")?,
-                row.try_get::<String, _>("object_bucket")?,
-                row.try_get::<String, _>("object_key")?,
-                digest,
-                object_size as u64,
-                row.try_get::<String, _>("object_media_type")?,
-            )?;
+            let object = catalog_object(&row)?;
             let contract_str: String = row.try_get("contract")?;
             let emitted_records: i64 = row.try_get("emitted_records")?;
             let output_index: i32 = row.try_get("output_index")?;
@@ -541,5 +590,185 @@ impl RosterStore {
             });
         }
         Ok(records)
+    }
+}
+
+/// Live proof against PostgreSQL and NATS JetStream:
+/// `VROSTER_TEST_DATABASE_URL=<any database on the server> NATS_URL=<url>
+///  cargo test -p vroster --lib page_index_outbox -- --ignored`.
+/// It creates and drops its own database and uses a fresh deployment id.
+#[cfg(test)]
+mod page_index_outbox {
+    use super::*;
+    use crate::workflow::{PAGE_INDEX_ROUTE, fixtures};
+    use valle_core::workflow::PageIndexRequest;
+
+    struct Scratch {
+        admin: PgPool,
+        name: String,
+        store: RosterStore,
+    }
+
+    async fn scratch() -> Scratch {
+        let url = std::env::var("VROSTER_TEST_DATABASE_URL")
+            .expect("VROSTER_TEST_DATABASE_URL names a database on the test server");
+        let admin = PgPool::connect(&url).await.unwrap();
+        let name = format!("vroster_test_{}", Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE DATABASE {name}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let options = PgConnectOptions::from_str(&url).unwrap().database(&name);
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let store = RosterStore { pool };
+        store.migrate().await.unwrap();
+        Scratch { admin, name, store }
+    }
+
+    impl Scratch {
+        async fn drop_database(self) {
+            self.store.pool.close().await;
+            sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.name))
+                .execute(&self.admin)
+                .await
+                .unwrap();
+        }
+
+        async fn index_rows(&self, deployment_id: &str) -> Vec<(String, serde_json::Value)> {
+            sqlx::query_as(
+                "SELECT dispatch_id, envelope FROM vroster_workflow_outbox \
+                 WHERE deployment_id=$1 AND route_id=$2 ORDER BY dispatch_id",
+            )
+            .bind(deployment_id)
+            .bind(PAGE_INDEX_ROUTE)
+            .fetch_all(&self.store.pool)
+            .await
+            .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL (VROSTER_TEST_DATABASE_URL) and NATS_URL"]
+    async fn page_index_outbox_records_once_and_survives_relay_retry() {
+        use futures_util::FutureExt;
+
+        let db = scratch().await;
+        // A failed assertion must not leave the scratch database behind.
+        let outcome = std::panic::AssertUnwindSafe(run(&db)).catch_unwind().await;
+        db.drop_database().await;
+        match outcome {
+            Ok(result) => result.unwrap(),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
+    async fn run(db: &Scratch) -> Result<()> {
+        use futures_util::FutureExt;
+
+        let store = &db.store;
+        let deployment_id = Uuid::new_v4().to_string();
+        let plan = fixtures::plan(&deployment_id, true);
+
+        // The fetch commits its capture; then the extraction completes twice.
+        let fetch = fixtures::fetch(&plan);
+        store.record_workflow_result(&fetch, &plan).await?;
+        let extraction = fixtures::extraction(&plan, "extract-job");
+        assert_eq!(store.record_workflow_result(&extraction, &plan).await?, 1);
+        assert_eq!(store.record_workflow_result(&extraction, &plan).await?, 1);
+        let rows = db.index_rows(&deployment_id).await;
+        assert_eq!(rows.len(), 1, "replay must not add a second request");
+        let (request_id, envelope) = &rows[0];
+        let request: PageIndexRequest = serde_json::from_value(envelope.clone())?;
+        request.validate()?;
+        assert_eq!(&request.request_id, request_id);
+        assert_eq!(request.artifact.object, extraction.outputs[0].object);
+        assert_eq!(request.execution_id, extraction.execution_id);
+        // The exact capture the upstream fetch wrote, found through the trail.
+        let capture = request.capture.as_ref().expect("upstream capture");
+        assert_eq!(capture.object, fetch.outputs[0].object);
+        assert_eq!(request.upstream.as_ref().unwrap().job_id, fetch.job_id);
+
+        // Opted out: the same completions queue no request.
+        let quiet_id = Uuid::new_v4().to_string();
+        let quiet = fixtures::plan(&quiet_id, false);
+        store
+            .record_workflow_result(&fixtures::fetch(&quiet), &quiet)
+            .await?;
+        assert_eq!(
+            store
+                .record_workflow_result(&fixtures::extraction(&quiet, "extract-job"), &quiet)
+                .await?,
+            0
+        );
+        assert!(db.index_rows(&quiet_id).await.is_empty());
+
+        // Keep the fixture's Vextract job out of the shared runs stream.
+        sqlx::query(
+            "UPDATE vroster_workflow_outbox SET published_at=now() \
+             WHERE deployment_id=$1 AND route_id<>$2",
+        )
+        .bind(&deployment_id)
+        .bind(PAGE_INDEX_ROUTE)
+        .execute(&store.pool)
+        .await?;
+
+        let nats = std::env::var("NATS_URL").expect("NATS_URL");
+        let js = async_nats::jetstream::new(async_nats::connect(nats).await?);
+        let subject = page_index_subject(&deployment_id);
+        let (stream_name, temporary) = match js.stream_by_subject(subject.clone()).await {
+            Ok(name) => (name, false),
+            Err(_) => {
+                let name = format!("VROSTER_PAGE_INDEX_TEST_{}", Uuid::new_v4().simple());
+                js.create_stream(async_nats::jetstream::stream::Config {
+                    name: name.clone(),
+                    subjects: vec![subject.clone()],
+                    ..Default::default()
+                })
+                .await?;
+                (name, true)
+            }
+        };
+        let outcome = std::panic::AssertUnwindSafe(async {
+            let stream = js.get_stream(&stream_name).await?;
+            assert_eq!(store.relay_workflow(&plan, 10, &js).await?, 1);
+            let first = stream.get_last_raw_message_by_subject(&subject).await?;
+
+            // A relay that published but lost its commit sees the row again.
+            sqlx::query(
+                "UPDATE vroster_workflow_outbox SET published_at=NULL WHERE dispatch_id=$1",
+            )
+            .bind(request_id)
+            .execute(&store.pool)
+            .await?;
+            assert_eq!(store.relay_workflow(&plan, 10, &js).await?, 1);
+            let second = stream.get_last_raw_message_by_subject(&subject).await?;
+            assert_eq!(second.sequence, first.sequence, "broker dedupes the retry");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&second.payload)?,
+                *envelope
+            );
+            assert_eq!(
+                second
+                    .headers
+                    .get(async_nats::header::NATS_MESSAGE_ID)
+                    .map(|value| value.as_str()),
+                Some(request_id.as_str())
+            );
+            assert_eq!(store.relay_workflow(&plan, 10, &js).await?, 0);
+            anyhow::Ok(())
+        })
+        .catch_unwind()
+        .await;
+        if temporary {
+            js.delete_stream(&stream_name).await?;
+        }
+        match outcome {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     }
 }

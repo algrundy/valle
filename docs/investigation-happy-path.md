@@ -1,55 +1,18 @@
-# Investigation happy path
+# Investigation checkpoint
 
-Start in a fresh Vux workspace, fetch two public filings, and build a hypothesis
-with evidence you can reopen. The next milestone is for someone new to Valle to
-reproduce that investigation and get a cited answer from Wallace on modest
-hardware.
+Follow [the Texas page search workflow](page-search-happy-path.md) to deploy
+from Vux, fetch the filings, attach page evidence, and ask Wallace.
 
-## Run the Texas investigation in Vux
+Both filings were archived and extracted through the deployed Vux pipeline.
+Opted-in page indexing completed with Vux closed. Wallace found and opened the
+exact cited page from the active workspace, including from **H‑001 → Ask
+Wallace**. Replay and a VAPI restart preserved the citations.
 
-Use the prepared local k3s stack and [Valle launcher](../run-valle.sh). The
-[launcher setup](wallace-mcp.md#start-valle-vux-and-wallace-together) covers
-prerequisites. The Texas template also requires the [Texas archive setup](../scripts/texas-archive-dev.py).
-Create a new **Investigation** workspace for a clean run.
-
-1. Open **Pipeline draft → Start from template → Texas campaign-finance
-   filing**. The graph should show **Vhttp → Vextract**. Vhttp fetches and
-   preserves the original PDF through Vproxy and Vnet before Vextract
-   produces page-addressed text.
-2. **Save** any changes, **Validate**, and click **Deploy**. Wait for
-   **active · healthy**, then click **Open inputs**.
-3. In **Hypotheses → New hypothesis**, use **Texas reported contribution
-   balance** as the title. In **Overview → Claim / question**, enter
-   “Did filer 00019652 report a lower contribution balance on February 21,
-   2026 than on January 22, 2026?”
-4. Return to the pipeline. Under **Target path**, choose a filing from the
-   table below and click **Fetch target in this pipeline**. Wait for
-   **completed** and check **WARC committed** for the archive reference.
-   Page 1 identifies the filer and
-   reporting period. Page 2 contains the reported balance.
-5. On **Page 2**, choose the hypothesis and click **Attach page**. Do this for
-   each result before fetching the next filing. Reopen both entries under
-   **Hypotheses → Evidence** and classify them after reviewing the text.
-
-| Target path ends in | Reporting period | Reported contribution balance on page 2 |
-| --- | --- | ---: |
-| `ScrubbedReport_101035303.PDF` | Jan 1–22, 2026 | $612,268.31 |
-| `ScrubbedReport_101040189.PDF` | Jan 23–Feb 21, 2026 | $569,675.55 |
-
-The reported balance fell by **$42,592.76**. Explaining the change would
-require contribution, expenditure, and amendment records.
-
-Both filings have run through the deployed Vux pipeline. Both page‑2
-attachments were reopened after a Vux reload in a test workspace. Vux saves the
-hypothesis, citation, and extracted text preview in the local workspace.
-
-The Texas fact blueprint has also recorded `reported_contribution_balance`
-assertions in `local/texas-facts` through explicit Valled admission. Automatic
-fact admission from this Vux pipeline is still open. The current Wallace
-launcher uses `facts-lab`, and Wallace still needs access to the selected
-hypothesis and its evidence. See the
-[Vux investigation guide](../../vux/docs/investigation-workflow.md) and the
-[Valle fact service guide](fact-service.md).
+The Texas blueprint has also recorded `reported_contribution_balance`
+assertions in `local/texas-facts` through explicit Valled admission. The
+Vux pipeline's page search exposes a typed preview. Automatic fact admission
+from that pipeline and Wallace lookup of its workspace ledger assertion still
+need a proof. See the [fact service guide](fact-service.md).
 
 ## Acquisition path and capture gap
 
@@ -80,20 +43,16 @@ The runner-facing tunnels still need per-target concurrency and rate limits.
 
 ## Pick up here
 
-1. **Wallace on modest hardware.** Start with one 15–20 minute unit. Pass the
-   selected hypothesis and its linked page references from Vux into **Ask
-   Wallace** using the current workspace. Prove that Wallace receives the
-   question and both citations through that entry point. Then test whether a
-   small local model can retrieve both balances, report the difference, and
-   cite the two pages. Use deterministic lookup and arithmetic where possible.
-   With one attachment missing or retrieval unavailable, Wallace should name
-   the missing evidence or the failed lookup.
-2. **A corpus that exercises the database.** Add a bounded Texas batch with
-   repeat filers, amendments, and similar names. Use it to test exact filing
-   lookup, workspace-scoped page search, date filters, and reopening the
-   original evidence. Replay a batch and check that identities and counts stay
-   stable. Try the same operations on Ohio or Wisconsin once they work on
-   Texas. See [bulk report ingestion](bulk-reports.md).
+1. **Wallace on modest hardware.** Give Wallace an exact lookup for the active
+   workspace's stored Texas balance assertion. Use the typed amount and date,
+   open the evidence by citation, and prove the complete answer from H‑001.
+   Test a missing assertion and an unavailable backend.
+2. **ClickHouse operations on a real corpus.** Use a bounded Texas batch with
+   repeat filers and amendments to prove a typed projection and a bounded
+   filing or date-range query. Preserve links to the source and definition
+   revision. Check replay and workspace isolation before exposing the query
+   to Wallace. The resident assertion ledger currently lives in PostgreSQL.
+   See [bulk reports](bulk-reports.md) and the [fact service](fact-service.md).
 3. **Evidence presentation.** Show the two balances side by side with dates,
    filing IDs, the exact lines, and links to the original pages. Give Vux and
    Wallace the same references. Do broader visual polish after trying that
@@ -107,3 +66,14 @@ The open-source readiness test is whether a first-time user can start with a
 clean workspace, reproduce the Texas answer, and share citations another
 person can verify. Keep the core usable locally. Hosting, setup, or support
 can be ways to sustain the work as people start using it.
+
+## Security review
+
+Start with the paths Wallace and Vux use today. Trace workspace identity from
+the desktop through MCP and VAPI to the ledger, search index, and evidence.
+Check query and result limits, read-only database permissions, and how source
+text reaches the model. Then review Valled's pinned resources, Vworker's
+execution authority, and Vproxy's outbound policy. Record each confirmed
+finding with the relevant code and a defensive regression check. The
+[acquisition and security backlog](../todo.md) is historical context to verify
+against current code.

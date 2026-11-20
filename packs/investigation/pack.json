@@ -12,6 +12,10 @@
     {
       "service_id": "sact.vhttp",
       "version": "0.1.0"
+    },
+    {
+      "service_id": "sact.vwriter",
+      "version": "0.2.0"
     }
   ],
   "templates": [
@@ -120,6 +124,9 @@
           "label": "vextract",
           "catalog_ref": "catalog/vextract",
           "settings": {
+            "page_index": {
+              "output": "document-text-v1"
+            },
             "document_text": {
               "vextract": {
                 "space_id": "valle:public",
@@ -160,6 +167,125 @@
           "from_port": "document.pdf",
           "to_symbol_id": "vextract",
           "to_port": "document.pdf"
+        }
+      ],
+      "parameters": []
+    },
+    {
+      "template_id": "fec-pas2-archive",
+      "mode": "intelligence",
+      "display_name": "FEC committee transaction archive",
+      "description": "Load an official PAS2 ZIP into ClickHouse. Set its column header in FEC bindings. Pin a committee master archive and header to resolve reporting committee IDs.",
+      "scope": "public",
+      "parameters_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false
+      },
+      "symbols": [
+        {
+          "id": "fec-writer",
+          "label": "fec-writer",
+          "catalog_ref": "catalog/fec-writer",
+          "settings": {
+            "bindings": {
+              "fec-writer": {
+                "contract": "fec-committee-transactions.zip",
+                "maximum_batch_bytes": 33554432,
+                "backend": {
+                  "kind": "fec_clickhouse",
+                  "connection_id": "fec-clickhouse-dev",
+                  "database": "default",
+                  "minio_connection_id": "minio-primary",
+                  "store_id": "primary",
+                  "bucket": "valle-evidence",
+                  "source_prefix": "sources/blake3"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "parameters": []
+    },
+    {
+      "template_id": "fec-individual-archive",
+      "mode": "intelligence",
+      "display_name": "FEC individual contributions archive",
+      "description": "Fetch and archive the bounded 1982 FEC INDIV sample, then import it into ClickHouse. Pin the official INDIV header in FEC bindings.",
+      "scope": "public",
+      "parameters_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false
+      },
+      "symbols": [
+        {
+          "id": "vhttp",
+          "label": "vhttp",
+          "catalog_ref": "catalog/vhttp",
+          "settings": {
+            "bindings": {
+              "vhttp": {
+                "input_contract": "target-job-v1",
+                "output_contract": "target-capture-v1",
+                "target_connection_id": "fec-bulk-archive",
+                "require_archive": true,
+                "store_connection_id": "minio-primary",
+                "store_id": "primary",
+                "bucket": "valle-evidence",
+                "input_prefix": "targets/jobs",
+                "output_prefix": "targets/captures",
+                "allowed_paths": [
+                  "/bulk-downloads/1982/indiv82.zip"
+                ],
+                "methods": [
+                  "GET"
+                ],
+                "user_agent": "ValleTarget/0.1",
+                "maximum_input_bytes": 4096,
+                "maximum_output_bytes": 8388608,
+                "timeout_ms": 120000,
+                "document_zip": {
+                  "output_contract": "document.zip",
+                  "output_prefix": "sources",
+                  "maximum_document_bytes": 5242880
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "fec-writer",
+          "label": "fec-writer",
+          "catalog_ref": "catalog/fec-writer",
+          "settings": {
+            "bindings": {
+              "fec-writer": {
+                "contract": "document.zip",
+                "maximum_batch_bytes": 5242880,
+                "backend": {
+                  "kind": "fec_clickhouse",
+                  "connection_id": "fec-clickhouse-dev",
+                  "database": "default",
+                  "minio_connection_id": "minio-primary",
+                  "store_id": "primary",
+                  "bucket": "valle-evidence",
+                  "source_prefix": "sources/blake3",
+                  "dataset": "individual_contributions"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "links": [
+        {
+          "id": "download-to-writer",
+          "from_symbol_id": "vhttp",
+          "from_port": "document.zip",
+          "to_symbol_id": "fec-writer",
+          "to_port": "document.zip"
         }
       ],
       "parameters": []

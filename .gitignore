@@ -11,6 +11,10 @@ vux/.svelte-kit
 
 **/.DS_Store
 
+# Generated Python bytecode.
+__pycache__/
+*.pyc
+
 # Generated local Vact/vworker demo state, including a development signing key.
 .local-demo/
 .local-k3s/

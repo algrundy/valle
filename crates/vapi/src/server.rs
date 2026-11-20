@@ -65,7 +65,11 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
             "MINIO_ENDPOINT is unset; native-service settings cannot be checked against their pinned schemas, so compositions using them are not deployable"
         );
     }
-    let mut execution = ExecutionApi::default();
+    let mut execution = ExecutionApi::default().with_page_index_path(
+        std::env::var_os("VAPI_PAGE_INDEX_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| ".local-k3s/page-search/index".into()),
+    ).with_fec_reader_from_env()?;
     let mut mission_pool = None;
     let local_scheduling =
         std::env::var("VAPI_LOCAL_SCHEDULING").is_ok_and(|value| value == "true");
@@ -86,6 +90,7 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
             .await
             .context("could not apply Valled's migrations through VAPI_DATABASE_URL")?;
         composer = composer
+            .with_local_retirement(local_scheduling)
             .with_store(std::sync::Arc::new(
                 crate::services::PgCompositionStore::new(pool.clone()),
             ))
@@ -111,6 +116,18 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
         blueprints = blueprints.with_objects(objects.clone());
         execution = execution.with_objects(objects.clone());
         missions = missions.with_objects(objects);
+    }
+    // Vapi is the single page-index writer: the consumer shares this
+    // process's index, so no second Tantivy writer ever opens the directory.
+    if execution.indexes_completions()
+        && !std::env::var("VAPI_PAGE_INDEX_CONSUMER").is_ok_and(|value| value == "false")
+    {
+        let nats_url =
+            std::env::var("NATS_URL").unwrap_or_else(|_| "nats://127.0.0.1:4222".into());
+        tokio::spawn(crate::services::page_index::supervise(
+            execution.clone(),
+            nats_url,
+        ));
     }
     let (health_reporter, health_service) = tonic_health::server::health_reporter();
     health_reporter
@@ -154,7 +171,7 @@ pub async fn serve(config: ServerConfig, state: AppState) -> anyhow::Result<()> 
         .add_service(QueryServiceServer::new(QueryApi(state.clone())))
         .add_service(TramServiceServer::new(TramApi(state.clone())))
         .add_service(DocumentServiceServer::new(DocumentApi(state.clone())))
-        .add_service(UploadServiceServer::new(upload).max_decoding_message_size(20 * 1024 * 1024))
+        .add_service(UploadServiceServer::new(upload).max_decoding_message_size(36 * 1024 * 1024))
         .add_service(ExecutionServiceServer::new(execution))
         .add_service(crate::proto::blueprint_service_server::BlueprintServiceServer::new(blueprints))
         .add_service(BuildServiceServer::new(BuildApi(state.clone())))

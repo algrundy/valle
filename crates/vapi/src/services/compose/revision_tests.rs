@@ -80,6 +80,23 @@ pub(super) fn deploy(revision: u64, digest: &str, key: &str) -> CommitCompositio
 }
 
 #[tokio::test]
+async fn a_pasted_source_url_reopens_with_the_draft_and_stays_out_of_deployments() {
+    let api = ComposerApi::new(AppState::default());
+    let original = complete_composition();
+    let mut edited = original.clone();
+    edited.symbols[0].source_url = Some("https://example.org/files/report.zip".into());
+
+    let saved = save(&api, &edited, layout(10.0), 0).await;
+    assert_eq!(saved.revision, 1);
+    let reopened = load(&api, 0).await.composition.unwrap();
+    assert_eq!(reopened, edited);
+
+    let base = lower(&original).unwrap();
+    let with_url = lower(&reopened).unwrap();
+    assert_eq!(base.source, with_url.source);
+}
+
+#[tokio::test]
 async fn a_save_reopens_with_its_layout_and_moving_a_node_changes_no_digest() {
     let api = ComposerApi::new(AppState::default());
     let composition = complete_composition();

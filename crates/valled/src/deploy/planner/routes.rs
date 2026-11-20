@@ -19,7 +19,7 @@ use uuid::Uuid;
 use valang::{RouteDelivery as AuthoredDelivery, RouteManifest, SystemManifest, WorldManifest};
 use valle_core::{
     components::ContractId,
-    plans::{OutboundRoute, ReplicaPolicy, RouteDelivery, TramPlan},
+    plans::{OutboundRoute, PageIndexOutput, ReplicaPolicy, RouteDelivery, TramPlan},
 };
 
 use crate::deploy::{names::runner_input_subject, planner::aux::runner_id};
@@ -182,6 +182,71 @@ pub fn attach(
                 .cmp(&right.route_id)
                 .then_with(|| left.source_binding_id.cmp(&right.source_binding_id))
         });
+    }
+    Ok(())
+}
+
+/// Pins each `page-index` opt-in onto the runner hosting its producer.
+///
+/// The selection must name a system this world binds, and an output that
+/// both the system and its deployed binding emit. Anything else fails the
+/// plan, so a stale or mistyped selection never deploys as "indexing off".
+pub fn attach_page_index(
+    world: &WorldManifest,
+    bound: &BTreeMap<&str, &SystemManifest>,
+    runners: &mut [(TramPlan, ReplicaPolicy)],
+) -> anyhow::Result<()> {
+    for pin in &world.page_index {
+        let system = bound.get(pin.from.as_str()).ok_or_else(|| {
+            anyhow::anyhow!(
+                "page-index selects `{}` from `{}`, which world `{}` does not bind",
+                pin.contract,
+                pin.from,
+                world.id
+            )
+        })?;
+        anyhow::ensure!(
+            pin.contract == valle_core::workflow::PAGE_INDEX_CONTRACT,
+            "page-index can only select `{}` outputs, not `{}`",
+            valle_core::workflow::PAGE_INDEX_CONTRACT,
+            pin.contract
+        );
+        anyhow::ensure!(
+            system
+                .writes
+                .iter()
+                .any(|reference| reference.name == pin.contract && reference.version.is_none()),
+            "page-index selects `{}`, which system `{}` does not write",
+            pin.contract,
+            pin.from
+        );
+        let contract = ContractId::declared(&pin.contract)?;
+        let index = runners
+            .iter()
+            .position(|(plan, _)| plan.bindings.iter().any(|binding| binding.id == pin.from))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "page-index names system `{}`, which no runner hosts",
+                    pin.from
+                )
+            })?;
+        let plan = &mut runners[index].0;
+        anyhow::ensure!(
+            plan.bindings[binding_index(plan, &pin.from)]
+                .emits
+                .contains(&contract),
+            "page-index selects `{}`, which binding `{}` does not emit",
+            pin.contract,
+            pin.from
+        );
+        plan.page_index.push(PageIndexOutput {
+            binding_id: pin.from.clone(),
+            contract,
+        });
+    }
+    for (plan, _) in runners.iter_mut() {
+        plan.page_index.sort();
+        plan.page_index.dedup();
     }
     Ok(())
 }

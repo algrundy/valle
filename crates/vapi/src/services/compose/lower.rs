@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     catalog,
+    catalog::ComponentMap,
     proto::{Composition, Diagnostic, Severity},
     services::compose::{
-        aux::{comma, settings_block, slug, symbol_anchor},
+        aux::{comma, page_index_output, settings_block, slug, symbol_anchor},
         proto::Lowering,
         validation::{aux::resolve_port, composition::is_entry},
     },
-    catalog::ComponentMap,
 };
 
 /// Turns a drawing into Valang.
@@ -51,9 +51,10 @@ pub fn lower_with_components(
     let mut routes: BTreeSet<(String, String, String)> = BTreeSet::new();
     let mut fed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for link in &composition.links {
-        let (Some(producer), Some(consumer)) =
-            (names.get(&link.from_symbol_id), names.get(&link.to_symbol_id))
-        else {
+        let (Some(producer), Some(consumer)) = (
+            names.get(&link.from_symbol_id),
+            names.get(&link.to_symbol_id),
+        ) else {
             continue;
         };
         let Some(port) = release_of(&link.from_symbol_id).and_then(|release| {
@@ -68,6 +69,7 @@ pub fn lower_with_components(
         routes.insert((producer.clone(), consumer.clone(), contract));
     }
 
+    let mut page_index: BTreeSet<(String, String)> = BTreeSet::new();
     let mut source = String::new();
     for symbol in &symbols {
         let release = catalog::find(&symbol.catalog_ref, components).ok_or_else(|| Diagnostic {
@@ -80,7 +82,8 @@ pub fn lower_with_components(
         let item = release.catalog();
         let component = catalog::component_reference(release);
         let name = &names[&symbol.id];
-        let resident = item.execution_mode == valle_core::components::ComponentExecutionMode::Resident;
+        let resident =
+            item.execution_mode == valle_core::components::ComponentExecutionMode::Resident;
 
         source.push_str(&format!("system {name} {{\n"));
         source.push_str("    version: 1.0.0\n");
@@ -126,7 +129,11 @@ pub fn lower_with_components(
         }
         source.push_str(&format!("    run-on: {}\n", item.default_pool));
 
-        let settings = settings_block(symbol)?;
+        if let Some(contract) = page_index_output(symbol, &item.outputs)? {
+            page_index.insert((name.clone(), contract));
+        }
+
+        let settings = settings_block(&bindings_for_system(symbol, name))?;
         if !settings.is_empty() {
             source.push_str("    with: {\n");
             for line in settings {
@@ -170,6 +177,15 @@ pub fn lower_with_components(
         }
         source.push_str("    ]\n");
     }
+    // Only an explicit opt-in adds this field, so older compositions lower
+    // to the exact source (and digest) they always did.
+    if !page_index.is_empty() {
+        source.push_str("    page-index: [\n");
+        for (from, contract) in &page_index {
+            source.push_str(&format!("        {{from: {from}, contract: {contract}}}\n"));
+        }
+        source.push_str("    ]\n");
+    }
     source.push_str("}\n");
 
     let digest = blake3::hash(source.as_bytes()).to_hex().to_string();
@@ -204,6 +220,32 @@ pub fn world_scope(composition: &Composition) -> Result<Option<&'static str>, Di
             remedy: "Choose public or tenant visibility for this world.".into(),
         }),
     }
+}
+
+/// A binding keyed by its symbol's own id belongs to that symbol's system;
+/// runtimes select bindings by system name, which lowering derives from the
+/// label. Re-key it so a renamed symbol keeps its binding. Bindings under any
+/// other key, or when the system name is already taken, are left as written.
+fn bindings_for_system(symbol: &crate::proto::Symbol, name: &str) -> crate::proto::Symbol {
+    use prost_types::value::Kind;
+    let mut symbol = symbol.clone();
+    if symbol.id == name {
+        return symbol;
+    }
+    let Some(Kind::StructValue(bindings)) = symbol
+        .settings
+        .as_mut()
+        .and_then(|settings| settings.fields.get_mut("bindings"))
+        .and_then(|value| value.kind.as_mut())
+    else {
+        return symbol;
+    };
+    if !bindings.fields.contains_key(name) {
+        if let Some(binding) = bindings.fields.remove(&symbol.id) {
+            bindings.fields.insert(name.to_owned(), binding);
+        }
+    }
+    symbol
 }
 
 #[cfg(test)]

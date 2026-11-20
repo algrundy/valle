@@ -85,6 +85,7 @@ pub fn runner(
         // Outbound routes are resolved against the whole world and attached
         // by `planner::routes` once pooled systems have been grouped.
         routes: Vec::new(),
+        page_index: Vec::new(),
         transport: TransportPlan {
             input: InputTransport::Nats {
                 subject: runner_input_subject(deployment_id, runner_id),

@@ -1,6 +1,7 @@
 # Proxy-only internet egress for the Sact acquisition runners (Vhttp, Vbrowser).
 #
-# Runner pods (Valled labels them `valle.dev/runner-id`) may open connections
+# Valled labels acquisition pods by native service, e.g.
+# `valle.dev/service=sact.vhttp`. Those pods may open connections
 # only to: cluster DNS, the Vworker sidecar's NATS and MinIO, and Vproxy's
 # runner-egress listener. Every other destination, including the internet, is
 # dropped, so the only route out is Vproxy's authenticated CONNECT tunnel to
@@ -14,16 +15,16 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: acquisition-runners-proxy-only-egress
+  name: acquisition-services-proxy-only-egress
   namespace: valle-dev
   labels:
     app.kubernetes.io/part-of: valle
 spec:
   podSelector:
     matchExpressions:
-      - key: valle.dev/runner-id
+      - key: valle.dev/service
         operator: In
-        values: ["vhttp", "vbrowser"]
+        values: ["sact.vhttp", "sact.vbrowser"]
   policyTypes: ["Egress"]
   egress:
     # Cluster DNS (the runners resolve only in-cluster names; Vproxy resolves

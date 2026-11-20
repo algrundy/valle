@@ -115,8 +115,10 @@ SET status = $3, last_error = $4
 WHERE deployment_id = $1 AND worker_id = $2
 "#;
 
+// Runtime observations can arrive after stop intent or cleanup. They must
+// never overwrite the status written by those lifecycle operations.
 pub const SET_DEPLOYMENT_RUNTIME_STATUS: &str =
-    "UPDATE system_deployments SET status = $2 WHERE id = $1";
+    "UPDATE system_deployments SET status = $2 WHERE id = $1 AND desired_state = 'running'";
 
 pub const DELETE_RUNTIME_INSTANCES: &str =
     "DELETE FROM runtime_instances WHERE deployment_id = $1 AND worker_id = $2";

@@ -89,7 +89,7 @@ def upload_schema():
 # generated configuration against the pinned schema.
 VHTTP_BINDINGS_SETTING = {
     'name': 'bindings', 'label': 'Target bindings',
-    'description': 'Sealed target connection, exact allowed paths, limits, and optional verified PDF publication.',
+    'description': 'Sealed target connection, exact allowed paths, limits, and optional verified PDF or ZIP publication.',
     'kind': 'object', 'required': True, 'default_value': None, 'choices': [], 'sensitive': False,
     'apply_mode': 'deployment'}
 
@@ -103,12 +103,12 @@ def descriptor(image, schema):
             'startup': {'executable': 'node', 'arguments': ['/app/services/node/http-target/main.ts', 'serve']},
             'http': {'port': VHTTP_PORT, 'liveness_path': '/health/live', 'readiness_path': '/health/ready'},
             'configuration_schema': schema, 'required_resources': ['minio', 'http_target'],
-            'accepts': ['target-job-v1'], 'emits': ['target-capture-v1', 'document.pdf'],
+            'accepts': ['target-job-v1'], 'emits': ['target-capture-v1', 'document.pdf', 'document.zip'],
             'catalog': {'reference': 'catalog/vhttp', 'display_name': 'HTTP target',
-                        'description': 'Bounded fetches from one sealed origin, with optional verified PDF publication.',
+                        'description': 'Bounded fetches from one sealed origin, with optional verified PDF or ZIP publication.',
                         'kind': 'service', 'execution_mode': 'resident', 'role': 'acquisition', 'default_pool': 'acquisition',
                         'inputs': [port('target-job-v1', True)],
-                        'outputs': [port('target-capture-v1', False), port('document.pdf', False)],
+                        'outputs': [port('target-capture-v1', False), port('document.pdf', False), port('document.zip', False)],
                         'configuration': [VHTTP_BINDINGS_SETTING], 'tags': ['acquisition']}}
 
 

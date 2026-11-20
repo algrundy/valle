@@ -60,6 +60,8 @@ service ComposerService {
   rpc GetCompositionSubmission(GetCompositionSubmissionRequest) returns (CompositionSubmission);
   // Current running systems in a space, including their runtime observations.
   rpc ListDeployedSystems(ListDeployedSystemsRequest) returns (ListDeployedSystemsResponse);
+  rpc RetireDeployment(RetireDeploymentRequest) returns (RetireDeploymentResponse);
+  rpc ListCompositionDrafts(ListCompositionDraftsRequest) returns (ListCompositionDraftsResponse);
 
   // Mode → blueprint. A high-level mode fills a pack template's parameters;
   // the result is an ordinary saved `Composition` revision, planned and
@@ -69,6 +71,9 @@ service ComposerService {
   // A mode form opened on an existing revision reads its current values
   // here, including ones set in the builder that the form cannot express.
   rpc ReadTemplateParameters(ReadTemplateParametersRequest) returns (ReadTemplateParametersResponse);
+  // Checks a pasted source URL against the configured target connections and,
+  // for an approved host and path, returns the target binding that fetches it.
+  rpc ResolveTargetUrl(ResolveTargetUrlRequest) returns (ResolveTargetUrlResponse);
 }
 
 // ---------------------------------------------------------------------------
@@ -127,6 +132,8 @@ message Symbol {
   google.protobuf.Struct settings = 5;
   // Optional second caption under the label ("ASTROLABE"). Display only.
   string annotation = 6;
+  // The URL the editor used to resolve the target binding. Draft display only.
+  optional string source_url = 7;
 }
 
 // A directed connection between two symbols. What flows across it is named,
@@ -477,6 +484,57 @@ message CompositionDeployment {
   string source_digest = 8;
   // Set when this deployment came from a saved composer revision.
   CompositionSource source = 9;
+  repeated CompositionDeploymentRoute routes = 10;
+  DeploymentActivity activity = 11;
+  bool can_retire = 12;
+  // Set only by ListDeployedSystems, for an active deployment whose single
+  // entry takes target-job-v1. Read from the binding pinned in its plan.
+  PipelineTarget target = 13;
+}
+
+// What a target-capable deployment can fetch. ScheduleTarget enforces the
+// same pinned binding.
+message PipelineTarget {
+  // The entry system that receives target jobs.
+  string entry_system_id = 1;
+  // The sealed origin connection the binding fetches from.
+  string connection_id = 2;
+  // Exact paths, or prefixes ending in "/", a target job may request.
+  repeated string allowed_paths = 3;
+  repeated string methods = 4;
+}
+
+message CompositionDeploymentRoute {
+  string id = 1;
+  string from_runner_id = 2;
+  string to_runner_id = 3;
+  string contract = 4;
+  string from_binding_id = 5;
+  string to_binding_id = 6;
+}
+
+message DeploymentActivity {
+  // Valled job admissions with a deployment-scoped dispatch subject.
+  uint64 admitted_jobs = 1;
+  google.protobuf.Timestamp last_admitted_at = 2;
+}
+
+message RetireDeploymentRequest {
+  string space_id = 1;
+  string deployment_id = 2;
+}
+message RetireDeploymentResponse { string status = 1; }
+
+message ListCompositionDraftsRequest { string space_id = 1; }
+message ListCompositionDraftsResponse {
+  repeated CompositionDraft drafts = 1;
+  bool truncated = 2;
+}
+message CompositionDraft {
+  string composition_id = 1;
+  string title = 2;
+  uint64 revision = 3;
+  google.protobuf.Timestamp updated_at = 4;
 }
 
 message ListDeployedSystemsRequest { string space_id = 1; }
@@ -553,4 +611,27 @@ message ReadTemplateParametersResponse {
   // Parameters whose current value the mode form cannot express (set in the
   // builder). They are kept unless the form explicitly replaces them.
   repeated string advanced_parameters = 4;
+}
+
+message ResolveTargetUrlRequest {
+  string space_id = 1;
+  string url = 2;
+}
+
+message ResolveTargetUrlResponse {
+  // "supported", "unknown_host", "blocked_path" or "invalid_url".
+  string status = 1;
+  // Plain-language result: what will be fetched, or what needs setup.
+  string message = 2;
+  // The configured connection whose origin or public URL matched.
+  string connection_id = 3;
+  // The sealed origin, as scheme://host, and the exact path fetched there.
+  string origin = 4;
+  string path = 5;
+  // The connection archives every capture before it is used.
+  bool require_archive = 6;
+  // Set when supported: the binding for this connection and path.
+  google.protobuf.Struct binding = 7;
+  // For a blocked path: the paths the connection already admits.
+  repeated string allowed_paths = 8;
 }

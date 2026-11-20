@@ -7,7 +7,8 @@ evidence for that run; verify the present deployment before relying on it.
 
 | Need | Guide |
 | --- | --- |
-| Run the Texas investigation and see where to resume | [Investigation happy path](investigation-happy-path.md) |
+| Run the Texas pipeline and get a cited answer from Wallace | [Page search happy path](page-search-happy-path.md) |
+| See what the investigation proved and where to resume | [Investigation checkpoint](investigation-happy-path.md) |
 | Understand the pieces and try the Texas hypothesis in Vux | [Investigation walkthrough](../../vux/docs/investigation-workflow.md) |
 | Bulk PDF ingestion, recovery and an explicit Wallace handoff | [Bulk reports](bulk-reports.md) |
 | Deploy versioned fact definitions and the resident fact service | [Fact service](fact-service.md) |
@@ -19,14 +20,19 @@ evidence for that run; verify the present deployment before relying on it.
 | Choose a script without mixing controller modes | [Script index](../scripts/README.md) |
 | Maintain these guides | [Documentation maintenance](documenting-code.md) |
 
-## Designs and domain backlogs
+## Investigations to revisit
+
+| Investigation | Material to keep |
+| --- | --- |
+| C.H. Robinson | [Source map](../CH-ROBINSON-SOURCE-MAP.md), [working checkpoint](../CH-ROBINSON-INVESTIGATION-TODO.md), and [complaint pipeline](../crates/valled/examples/ch-robinson/README.md) |
+| YZY | [Investigation plan](../YZY-INVESTIGATION-TODO.md) and [cohort selection script](../scripts/select_yzy_owners.py) |
+
+## Design references and backlogs
 
 [Packs](packs-proposal.md), [two-lane extraction](../TWO_LANE_EXTRACTION.md),
-[acquisition](../todo.md), [C.H. Robinson](../CH-ROBINSON-INVESTIGATION-TODO.md),
-[its source map](../CH-ROBINSON-SOURCE-MAP.md),
-[YZY](../YZY-INVESTIGATION-TODO.md), [VAPI](vapi-todo.md) and
-[Vux review](vux-review-todo.md) retain design or investigation context.
-They are not a combined list of prerequisites for bulk PDF ingestion.
+[acquisition and security](../todo.md), [VAPI](vapi-todo.md), and
+[Vux review](vux-review-todo.md) record design decisions and earlier
+findings. Check the current implementation before picking up an item.
 
 ## Deployment references and unfinished runtime work
 

@@ -180,6 +180,7 @@ mod tests {
             &[
                 ("investigation".to_owned(), "sact.vextract@0.2.0".to_owned()),
                 ("investigation".to_owned(), "sact.vhttp@0.1.0".to_owned()),
+                ("investigation".to_owned(), "sact.vwriter@0.2.0".to_owned()),
             ]
         );
         assert!(
@@ -199,6 +200,7 @@ mod tests {
                 ("sensing-array".to_owned(), "sact.vrf@0.1.0".to_owned()),
                 ("investigation".to_owned(), "sact.vextract@0.2.0".to_owned()),
                 ("investigation".to_owned(), "sact.vhttp@0.1.0".to_owned()),
+                ("investigation".to_owned(), "sact.vwriter@0.2.0".to_owned()),
             ]
         );
     }

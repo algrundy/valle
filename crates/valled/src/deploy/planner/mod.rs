@@ -76,6 +76,7 @@ pub fn compile(
         // names the runner that will actually be deployed. This must stay
         // ahead of `deployed_runner`, which serializes and hashes the plan.
         routes::attach(world, &bound, deployment_id, &mut runners)?;
+        routes::attach_page_index(world, &bound, &mut runners)?;
 
         let runners = runners
             .into_iter()
@@ -203,7 +204,10 @@ pub fn native_service_configuration(
     let mut document = Map::new();
     document.insert("schema_version".into(), json!(1));
     document.insert("deployment_id".into(), json!(deployment_id));
-    document.insert("service_id".into(), json!(system.id));
+    document.insert(
+        "service_id".into(),
+        json!(descriptor.runtime_service_id.as_deref().unwrap_or(&system.id)),
+    );
     document.insert(
         "runtime".into(),
         json!({

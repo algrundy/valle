@@ -144,6 +144,31 @@ impl PostgresRepository {
         })
     }
 
+    pub async fn workspace_composition_plan(
+        &self,
+        space_id: &str,
+        world_id: &str,
+        deployment_id: Uuid,
+        require_active: bool,
+    ) -> Result<Option<DeploymentPlan>, ControlPlaneError> {
+        let plan = sqlx::query_scalar::<_, Option<sqlx::types::Json<DeploymentPlan>>>(
+            "SELECT d.deployment_plan FROM system_deployments d
+             WHERE d.id = $1 AND d.tenant_id = $2 AND d.system_id = $3
+             AND (NOT $4 OR (d.desired_state = 'running' AND d.activation_state = 'active'))
+             AND EXISTS (SELECT 1 FROM composition_submissions cs
+                 JOIN virlang_submissions s ON s.id = cs.submission_id
+                 WHERE s.manifest_digest = d.manifest_digest AND cs.space_id = $2
+                 AND cs.world_id = d.system_id)",
+        )
+        .bind(deployment_id)
+        .bind(space_id)
+        .bind(world_id)
+        .bind(require_active)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(plan.flatten().map(|plan| plan.0))
+    }
+
     /// Resolves the active deployment plan for a world, if one is currently active.
     pub async fn resolve_active_deployment_plan(
         &self,

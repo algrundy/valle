@@ -45,6 +45,7 @@ fn descriptor(
     let accepts = BTreeSet::from([ContractId::declared(accepts)?]);
     let emits = BTreeSet::from([ContractId::declared(emits)?]);
     Ok(NativeServiceDescriptor {
+        runtime_service_id: None,
         service_id: ComponentId::declared(id)?,
         version: ComponentVersion::declared("0.2.0")?,
         image: OciImageReference::pinned(

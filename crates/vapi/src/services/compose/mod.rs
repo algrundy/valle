@@ -30,8 +30,11 @@ mod store_db_tests;
 #[cfg(test)]
 mod submission_tests;
 pub(crate) mod templates;
+pub(crate) mod targets;
 #[cfg(test)]
 mod template_tests;
+#[cfg(test)]
+mod page_index_tests;
 #[cfg(test)]
 mod tests;
 mod validation;
@@ -71,6 +74,7 @@ pub struct ComposerApi {
     pub state: AppState,
     store: Arc<dyn CompositionStore>,
     inbox: Option<Arc<dyn submissions::SubmissionInbox>>,
+    allow_retirement: bool,
     vgate: Option<Arc<VgateClient>>,
     packs: Arc<PackRegistry>,
     schemas: Arc<dyn SchemaSource>,
@@ -82,6 +86,7 @@ impl ComposerApi {
             state,
             store: Arc::new(MemoryCompositionStore::default()),
             inbox: None,
+            allow_retirement: false,
             vgate: None,
             packs: Arc::new(PackRegistry::default()),
             schemas: Arc::new(NoSchemas),
@@ -244,6 +249,11 @@ impl ComposerApi {
         Err(Status::failed_precondition(
             "VGate is not configured for the component catalog.",
         ))
+    }
+
+    pub fn with_local_retirement(mut self, enabled: bool) -> Self {
+        self.allow_retirement = enabled;
+        self
     }
 
     pub fn with_inbox(mut self, inbox: Arc<dyn submissions::SubmissionInbox>) -> Self {
@@ -556,6 +566,7 @@ impl ComposerService for ComposerApi {
                     activation_state: String::new(),
                     source_digest: status.source_digest.clone(),
                     source: source.clone(),
+                    ..Default::default()
                 })
                 .collect(),
         }))
@@ -687,6 +698,57 @@ impl ComposerService for ComposerApi {
         }))
     }
 
+    async fn resolve_target_url(
+        &self,
+        request: Request<crate::proto::ResolveTargetUrlRequest>,
+    ) -> Result<Response<crate::proto::ResolveTargetUrlResponse>, Status> {
+        let request = request.into_inner();
+        validate_ids(&request.space_id, "target-url")?;
+        if request.url.len() > 2048 {
+            return Err(Status::invalid_argument("The URL is longer than 2048 bytes"));
+        }
+        let Ok(path) = std::env::var(targets::CONNECTIONS_ENV) else {
+            return Ok(Response::new(crate::proto::ResolveTargetUrlResponse {
+                status: "unknown_host".into(),
+                message: "This Valle has no target connections configured. An operator needs to add one before a pipeline can fetch a URL.".into(),
+                ..Default::default()
+            }));
+        };
+        let connections = targets::load(&path).map_err(|error| {
+            tracing::warn!(%error, "target connections could not be loaded");
+            Status::unavailable("Target connections could not be loaded")
+        })?;
+        Ok(Response::new(targets::resolve(&connections, &request.url)))
+    }
+
+    async fn list_composition_drafts(
+        &self,
+        request: Request<crate::proto::ListCompositionDraftsRequest>,
+    ) -> Result<Response<crate::proto::ListCompositionDraftsResponse>, Status> {
+        let space = request.into_inner().space_id;
+        validate_ids(&space, "draft-list")?;
+        let mut drafts = self.store.list(&space).await?;
+        let truncated = drafts.len() > store::DRAFT_LIST_LIMIT;
+        drafts.truncate(store::DRAFT_LIST_LIMIT);
+        Ok(Response::new(crate::proto::ListCompositionDraftsResponse { drafts, truncated }))
+    }
+
+    async fn retire_deployment(
+        &self,
+        request: Request<crate::proto::RetireDeploymentRequest>,
+    ) -> Result<Response<crate::proto::RetireDeploymentResponse>, Status> {
+        if !self.allow_retirement {
+            return Err(Status::permission_denied("Deployment retirement requires local operator mode"));
+        }
+        let request = request.into_inner();
+        validate_ids(&request.space_id, &request.deployment_id)?;
+        let id = uuid::Uuid::parse_str(&request.deployment_id)
+            .map_err(|_| Status::invalid_argument("A valid deployment ID is required"))?;
+        let status = self.inbox()?.retire_deployment(&request.space_id, id).await?
+            .ok_or_else(|| Status::not_found("No deployment in this workspace has that ID"))?;
+        Ok(Response::new(crate::proto::RetireDeploymentResponse { status }))
+    }
+
     async fn list_deployed_systems(
         &self,
         request: Request<ListDeployedSystemsRequest>,
@@ -695,12 +757,13 @@ impl ComposerService for ComposerApi {
         if space_id.trim().is_empty() {
             return Err(Status::invalid_argument("a space id is required"));
         }
-        let deployments = self
-            .inbox()?
+        let inbox = self.inbox()?;
+        let mut deployments: Vec<crate::proto::CompositionDeployment> = inbox
             .running_deployments(&space_id)
             .await?
             .into_iter()
-            .map(|row| crate::proto::CompositionDeployment {
+            .map(|row| (row.retirable(chrono::Utc::now()), row))
+            .map(|(retirable, row)| crate::proto::CompositionDeployment {
                 deployment_id: row.deployment.deployment_id.to_string(),
                 world_id: row.deployment.system_id,
                 status: row.deployment.status,
@@ -710,8 +773,23 @@ impl ComposerService for ComposerApi {
                     .rollback_of
                     .map(|id| id.to_string())
                     .unwrap_or_default(),
+                can_retire: self.allow_retirement && retirable,
                 activation_state: row.activation_state,
                 source_digest: row.source_digest,
+                routes: row.routes.into_iter().map(|(from, route)| crate::proto::CompositionDeploymentRoute {
+                    id: route.route_id,
+                    from_runner_id: from,
+                    to_runner_id: route.target_tram_id,
+                    contract: route.contract.as_str().to_owned(),
+                    from_binding_id: route.source_binding_id,
+                    to_binding_id: route.target_binding_id,
+                }).collect(),
+                activity: Some(crate::proto::DeploymentActivity {
+                    admitted_jobs: row.admitted_jobs as u64,
+                    last_admitted_at: row.last_admitted_at.map(|time| prost_types::Timestamp {
+                        seconds: time.timestamp(), nanos: time.timestamp_subsec_nanos() as i32,
+                    }),
+                }),
                 source: row.composition.as_ref().map(source_proto),
                 runners: row
                     .deployment
@@ -724,8 +802,16 @@ impl ComposerService for ComposerApi {
                         last_error: runner.last_error.unwrap_or_default(),
                     })
                     .collect(),
+                ..Default::default()
             })
             .collect();
+        for deployment in &mut deployments {
+            if deployment.activation_state != "active" {
+                continue;
+            }
+            let Ok(id) = uuid::Uuid::parse_str(&deployment.deployment_id) else { continue };
+            deployment.target = inbox.deployment_target(&space_id, &deployment.world_id, id).await?;
+        }
         Ok(Response::new(ListDeployedSystemsResponse { deployments }))
     }
 }
