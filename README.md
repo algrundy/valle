@@ -1,5 +1,10 @@
 
-abandoned. was building an intel pipeline but realized the center of gravity was wrong
+abandoned. was building an intel pipeline but realized the center of gravity was wrong. this was the core. used some of it.
+
+
+Built it user focused then I got really interested in AI while building this. This was a platform with an agent when I was more interested in an agent who has a platform.
+
+
 
 
 # Valle
