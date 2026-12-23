@@ -1,3 +1,7 @@
+
+abandoned. was building an intel pipeline but realized the center of gravity was wrong
+
+
 # Valle
 
 Valle compiles world descriptions, deploys pinned workers and native services,
